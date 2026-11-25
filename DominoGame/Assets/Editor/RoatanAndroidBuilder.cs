@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
 #if UNITY_ANDROID
 using UnityEditor.Android;
@@ -198,10 +199,34 @@ public static class RoatanAndroidBuilder
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
     }
 
+    public static void BuildAndroidApkFromCommandLine()
+    {
+        BuildAndroidApk();
+    }
+
+#if UNITY_ANDROID
+    [InitializeOnLoadMethod]
+    private static void InitializeAndroidSdkCompatibility()
+    {
+        try
+        {
+            string configuredSdkRoot = NormalizeSdkPath(GetConfiguredUnityAndroidSdkRoot());
+            if (!string.IsNullOrWhiteSpace(configuredSdkRoot) && IsUnityCompatibleAndroidSdk(configuredSdkRoot))
+            {
+                SyncUnityAndroidSdkManagerCache(configuredSdkRoot, logDetails: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[RoatanAndroidBuilder] Failed initializing Android SDK component cache: {ex.Message}");
+        }
+    }
+#endif
+
     public static void ConfigureHighestInstalledTargetSdkVersion()
     {
-        string configuredSdkRoot = GetConfiguredUnityAndroidSdkRoot();
-        string embeddedSdkRoot = GetUnityEmbeddedAndroidSdkRoot();
+        string configuredSdkRoot = NormalizeSdkPath(GetConfiguredUnityAndroidSdkRoot());
+        string embeddedSdkRoot = NormalizeSdkPath(GetUnityEmbeddedAndroidSdkRoot());
 
         // 1. Check Unity's active/embedded SDK platforms first
         string activeSdkRoot = !string.IsNullOrWhiteSpace(configuredSdkRoot) && Directory.Exists(configuredSdkRoot)
@@ -209,8 +234,10 @@ public static class RoatanAndroidBuilder
             : embeddedSdkRoot;
         int activeBestApi = ResolveBestApiLevelInSdk(activeSdkRoot, PreferredMaxTargetApiLevel);
 
-        if (activeBestApi >= PreferredMinTargetApiLevel)
+        if (activeBestApi >= PreferredMinTargetApiLevel && IsUnityCompatibleAndroidSdk(activeSdkRoot))
         {
+            ApplyUnityAndroidSdkRoot(activeSdkRoot, embeddedSdkRoot);
+            SyncUnityAndroidSdkManagerCache(activeSdkRoot, logDetails: true);
             PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)activeBestApi;
             Debug.Log($"[RoatanAndroidBuilder] Configured Android targetSdkVersion=API {activeBestApi} from active Android SDK '{activeSdkRoot}'.");
             return;
@@ -228,9 +255,8 @@ public static class RoatanAndroidBuilder
             int candidateBestApi = ResolveBestApiLevelInSdk(candidateSdkRoot, PreferredMaxTargetApiLevel);
             if (candidateBestApi >= PreferredMinTargetApiLevel)
             {
-#if UNITY_ANDROID
-                AndroidExternalToolsSettings.sdkRootPath = candidateSdkRoot;
-#endif
+                ApplyUnityAndroidSdkRoot(candidateSdkRoot, embeddedSdkRoot);
+                SyncUnityAndroidSdkManagerCache(candidateSdkRoot, logDetails: true);
                 PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)candidateBestApi;
                 Debug.Log($"[RoatanAndroidBuilder] Active/embedded Android SDK '{activeSdkRoot}' only had API {activeBestApi}; switched Android SDK to '{candidateSdkRoot}' and configured targetSdkVersion=API {candidateBestApi}.");
                 return;
@@ -238,6 +264,11 @@ public static class RoatanAndroidBuilder
         }
 
         // 3. Fall back to the highest API level installed in the active/embedded SDK (or AndroidApiLevelAuto if none detected)
+        if (!string.IsNullOrWhiteSpace(activeSdkRoot) && Directory.Exists(activeSdkRoot))
+        {
+            SyncUnityAndroidSdkManagerCache(activeSdkRoot, logDetails: true);
+        }
+
         if (activeBestApi > 0)
         {
             PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)activeBestApi;
@@ -248,6 +279,351 @@ public static class RoatanAndroidBuilder
             PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
             Debug.LogWarning("[RoatanAndroidBuilder] Could not enumerate installed Android SDK platforms; falling back to AndroidSdkVersions.AndroidApiLevelAuto.");
         }
+    }
+
+    private static string NormalizeSdkPath(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Path.GetFullPath(rawPath.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception)
+        {
+            return rawPath.Trim().TrimEnd('\\', '/');
+        }
+    }
+
+    private static void ApplyUnityAndroidSdkRoot(string sdkRoot, string embeddedSdkRoot)
+    {
+        string normalizedSdkRoot = NormalizeSdkPath(sdkRoot);
+        if (string.IsNullOrWhiteSpace(normalizedSdkRoot) || !Directory.Exists(normalizedSdkRoot))
+        {
+            return;
+        }
+
+        bool isEmbedded = !string.IsNullOrWhiteSpace(embeddedSdkRoot)
+            && string.Equals(normalizedSdkRoot, NormalizeSdkPath(embeddedSdkRoot), StringComparison.OrdinalIgnoreCase);
+
+#if UNITY_ANDROID
+        if (isEmbedded)
+        {
+            EditorPrefs.SetBool("SdkUseEmbedded", true);
+            AndroidExternalToolsSettings.sdkRootPath = string.Empty;
+        }
+        else
+        {
+            EditorPrefs.SetBool("SdkUseEmbedded", false);
+            EditorPrefs.SetString("AndroidSdkRoot", normalizedSdkRoot);
+            AndroidExternalToolsSettings.sdkRootPath = normalizedSdkRoot;
+        }
+#endif
+    }
+
+    /// <summary>
+    /// Android SDK Command-line Tools 23.0+ delegates sdkmanager --list to the new Android CLI,
+    /// which prints space-delimited columns instead of the legacy pipe-delimited ('|') format
+    /// parsed by Unity 2022.3's internal UnityEditor.Android.SDKManager. That causes Unity to read
+    /// Platform Tools / Build Tools / Platform versions as 0.0.
+    ///
+    /// This method reads the real installed component versions directly from each SDK directory's
+    /// source.properties and primes Unity's SDKManager cache for the active SDKRootDir so builds
+    /// succeed cleanly with zero SDK popups.
+    /// </summary>
+    private static void SyncUnityAndroidSdkManagerCache(string expectedSdkRoot, bool logDetails)
+    {
+#if UNITY_ANDROID
+        try
+        {
+            Assembly androidExtAsm = typeof(AndroidExternalToolsSettings).Assembly;
+            Type sdkRootType = androidExtAsm.GetType("UnityEditor.Android.AndroidSDKRoot");
+            Type sdkToolsType = androidExtAsm.GetType("UnityEditor.Android.AndroidSDKTools");
+            Type sdkManagerType = androidExtAsm.GetType("UnityEditor.Android.SDKManager");
+
+            if (sdkRootType == null || sdkToolsType == null || sdkManagerType == null)
+            {
+                return;
+            }
+
+            // Ensure Unity's AndroidSDKRoot has synced EditorPrefs before instantiating AndroidSDKTools
+            MethodInfo sdkRootGetInstance = sdkRootType.GetMethod("GetInstance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);
+            object sdkRootInstance = sdkRootGetInstance?.Invoke(null, null);
+            MethodInfo syncPrefsMethod = sdkRootInstance?.GetType().GetMethod("SyncPreferences", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            syncPrefsMethod?.Invoke(sdkRootInstance, null);
+
+            MethodInfo sdkToolsGetInstance = sdkToolsType.GetMethod("GetInstance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);
+            object sdkToolsInstance = sdkToolsGetInstance?.Invoke(null, null);
+            if (sdkToolsInstance == null)
+            {
+                return;
+            }
+
+            string unitySdkRootDir = sdkToolsType.GetField("SDKRootDir", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(sdkToolsInstance) as string;
+            string scanRoot = !string.IsNullOrWhiteSpace(unitySdkRootDir) && Directory.Exists(unitySdkRootDir)
+                ? unitySdkRootDir
+                : NormalizeSdkPath(expectedSdkRoot);
+
+            if (string.IsNullOrWhiteSpace(scanRoot) || !Directory.Exists(scanRoot))
+            {
+                return;
+            }
+
+            Version platformToolsVersion = ReadPlatformToolsVersion(scanRoot);
+            List<Version> cmdlineToolsVersions = ReadCmdlineToolsVersions(scanRoot);
+            List<Version> buildToolsVersions = ReadBuildToolsVersions(scanRoot);
+            List<int> platformApiLevels = GetInstalledSdkApiLevels(scanRoot);
+
+            if (platformToolsVersion == null && cmdlineToolsVersions.Count == 0 && buildToolsVersions.Count == 0 && platformApiLevels.Count == 0)
+            {
+                return;
+            }
+
+            MethodInfo sdkManagerGetInstance = sdkManagerType.GetMethod("GetInstance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);
+            object sdkManagerInstance = sdkManagerGetInstance?.Invoke(null, null);
+            if (sdkManagerInstance == null)
+            {
+                return;
+            }
+
+            Type searchTypeEnum = sdkManagerType.GetNestedType("SearchType", BindingFlags.Public | BindingFlags.NonPublic);
+            Type componentEnum = sdkManagerType.GetNestedType("Component", BindingFlags.Public | BindingFlags.NonPublic);
+            if (searchTypeEnum == null || componentEnum == null)
+            {
+                return;
+            }
+
+            MethodInfo addVersionMethod = sdkManagerType.GetMethod(
+                "AddVersionToList",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                null,
+                new[] { searchTypeEnum, componentEnum, typeof(Version) },
+                null);
+            MethodInfo invalidateCacheMethod = sdkManagerType.GetMethod(
+                "InvalidateCache",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                null,
+                new[] { typeof(string) },
+                null);
+
+            if (addVersionMethod == null)
+            {
+                return;
+            }
+
+            object searchInstalled = Enum.Parse(searchTypeEnum, "Installed");
+            object searchAvailable = Enum.Parse(searchTypeEnum, "Available");
+            object compPlatform = Enum.Parse(componentEnum, "Platform");
+            object compBuildTools = Enum.Parse(componentEnum, "BuildTools");
+            object compPlatformTools = Enum.Parse(componentEnum, "PlatformTools");
+            object compCmdLineTools = Enum.Parse(componentEnum, "CmdLineTools");
+
+            // Reset lists and pin m_SDKRootDir to the exact string AndroidSDKTools uses
+            // (SDKManager.UpdatePackagesList compares m_SDKRootDir with AndroidSDKTools.SDKRootDir via ordinal String.Equals)
+            string exactRootKey = !string.IsNullOrWhiteSpace(unitySdkRootDir) ? unitySdkRootDir : scanRoot;
+            if (invalidateCacheMethod != null)
+            {
+                invalidateCacheMethod.Invoke(sdkManagerInstance, new object[] { exactRootKey });
+            }
+            else
+            {
+                FieldInfo rootField = sdkManagerType.GetField("m_SDKRootDir", BindingFlags.NonPublic | BindingFlags.Instance);
+                rootField?.SetValue(sdkManagerInstance, exactRootKey);
+            }
+
+            void AddBoth(object component, Version ver)
+            {
+                if (ver == null) return;
+                addVersionMethod.Invoke(sdkManagerInstance, new object[] { searchInstalled, component, ver });
+                addVersionMethod.Invoke(sdkManagerInstance, new object[] { searchAvailable, component, ver });
+            }
+
+            if (platformToolsVersion != null)
+            {
+                AddBoth(compPlatformTools, platformToolsVersion);
+            }
+
+            foreach (Version ver in cmdlineToolsVersions)
+            {
+                AddBoth(compCmdLineTools, ver);
+            }
+
+            foreach (Version ver in buildToolsVersions)
+            {
+                AddBoth(compBuildTools, ver);
+            }
+
+            foreach (int apiLevel in platformApiLevels)
+            {
+                AddBoth(compPlatform, new Version(apiLevel, 0));
+            }
+
+            if (logDetails)
+            {
+                string ptLabel = platformToolsVersion != null ? platformToolsVersion.ToString() : "none";
+                string ctLabel = cmdlineToolsVersions.Count > 0 ? cmdlineToolsVersions.Max().ToString() : "none";
+                string btLabel = buildToolsVersions.Count > 0 ? buildToolsVersions.Max().ToString() : "none";
+                string plLabel = platformApiLevels.Count > 0 ? string.Join(", ", platformApiLevels) : "none";
+                Debug.Log($"[RoatanAndroidBuilder] Primed Unity SDKManager cache for '{exactRootKey}' (platform-tools={ptLabel}, cmdline-tools={ctLabel}, build-tools={btLabel}, platforms=[{plLabel}]).");
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[RoatanAndroidBuilder] Could not prime Unity SDKManager cache via reflection: {ex.Message}");
+        }
+#endif
+    }
+
+    private static Version ReadPlatformToolsVersion(string sdkRoot)
+    {
+        string[] candidateDirs =
+        {
+            Path.Combine(sdkRoot, "platform-tools"),
+            Path.Combine(sdkRoot, "platform-tools", "platform-tools")
+        };
+
+        string adbName = Application.platform == RuntimePlatform.WindowsEditor ? "adb.exe" : "adb";
+
+        foreach (string dir in candidateDirs)
+        {
+            if (!Directory.Exists(dir) || !File.Exists(Path.Combine(dir, adbName)))
+            {
+                continue;
+            }
+
+            if (TryReadPackageRevision(Path.Combine(dir, "source.properties"), out Version ver))
+            {
+                return ver;
+            }
+        }
+
+        return null;
+    }
+
+    private static List<Version> ReadCmdlineToolsVersions(string sdkRoot)
+    {
+        List<Version> versions = new List<Version>();
+        string cmdlineDir = Path.Combine(sdkRoot, "cmdline-tools");
+
+        if (Directory.Exists(cmdlineDir))
+        {
+            foreach (string subDir in Directory.GetDirectories(cmdlineDir))
+            {
+                if (TryReadPackageRevision(Path.Combine(subDir, "source.properties"), out Version ver))
+                {
+                    versions.Add(ver);
+                }
+                else if (TryParseSdkVersion(Path.GetFileName(subDir), out Version dirVer))
+                {
+                    versions.Add(dirVer);
+                }
+            }
+        }
+
+        if (versions.Count == 0)
+        {
+            string legacyToolsProps = Path.Combine(sdkRoot, "tools", "source.properties");
+            if (TryReadPackageRevision(legacyToolsProps, out Version legacyVer))
+            {
+                versions.Add(legacyVer);
+            }
+        }
+
+        return versions;
+    }
+
+    private static List<Version> ReadBuildToolsVersions(string sdkRoot)
+    {
+        List<Version> versions = new List<Version>();
+        string buildToolsDir = Path.Combine(sdkRoot, "build-tools");
+        if (!Directory.Exists(buildToolsDir))
+        {
+            return versions;
+        }
+
+        foreach (string subDir in Directory.GetDirectories(buildToolsDir))
+        {
+            string folderName = Path.GetFileName(subDir);
+            if (TryReadPackageRevision(Path.Combine(subDir, "source.properties"), out Version propVer))
+            {
+                versions.Add(propVer);
+            }
+            else if (TryParseSdkVersion(folderName, out Version dirVer))
+            {
+                versions.Add(dirVer);
+            }
+        }
+
+        return versions;
+    }
+
+    private static bool TryReadPackageRevision(string sourcePropertiesPath, out Version version)
+    {
+        version = null;
+        if (string.IsNullOrWhiteSpace(sourcePropertiesPath) || !File.Exists(sourcePropertiesPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (string rawLine in File.ReadAllLines(sourcePropertiesPath))
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith("#"))
+                {
+                    continue;
+                }
+
+                int eqIdx = line.IndexOf('=');
+                if (eqIdx <= 0)
+                {
+                    continue;
+                }
+
+                string key = line.Substring(0, eqIdx).Trim();
+                if (!key.Equals("Pkg.Revision", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string val = line.Substring(eqIdx + 1).Trim();
+                return TryParseSdkVersion(val, out version);
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseSdkVersion(string raw, out Version version)
+    {
+        version = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        string cleaned = raw.Trim();
+        int splitIdx = cleaned.IndexOfAny(new[] { ' ', '-', '_' });
+        if (splitIdx > 0)
+        {
+            cleaned = cleaned.Substring(0, splitIdx);
+        }
+
+        if (int.TryParse(cleaned, out int singleMajor) && singleMajor > 0)
+        {
+            version = new Version(singleMajor, 0);
+            return true;
+        }
+
+        return Version.TryParse(cleaned, out version);
     }
 
     private static string GetConfiguredUnityAndroidSdkRoot()
@@ -303,7 +679,7 @@ public static class RoatanAndroidBuilder
             candidates.Add(Path.Combine(localAppData, "Android", "Sdk"));
         }
 
-        string normalizedActive = string.IsNullOrWhiteSpace(activeSdkRoot) ? string.Empty : Path.GetFullPath(activeSdkRoot);
+        string normalizedActive = NormalizeSdkPath(activeSdkRoot);
         HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(normalizedActive))
         {
@@ -317,7 +693,7 @@ public static class RoatanAndroidBuilder
                 continue;
             }
 
-            string normalized = Path.GetFullPath(rawPath);
+            string normalized = NormalizeSdkPath(rawPath);
             if (seen.Add(normalized))
             {
                 yield return normalized;
@@ -333,8 +709,9 @@ public static class RoatanAndroidBuilder
         }
 
         bool hasPlatforms = Directory.Exists(Path.Combine(sdkRoot, "platforms"));
-        bool hasPlatformTools = Directory.Exists(Path.Combine(sdkRoot, "platform-tools"));
-        bool hasBuildTools = Directory.Exists(Path.Combine(sdkRoot, "build-tools"));
+        bool hasPlatformTools = ReadPlatformToolsVersion(sdkRoot) != null
+            || Directory.Exists(Path.Combine(sdkRoot, "platform-tools"));
+        bool hasBuildTools = ReadBuildToolsVersions(sdkRoot).Count > 0;
         bool hasCmdlineTools = Directory.Exists(Path.Combine(sdkRoot, "cmdline-tools"))
             || Directory.Exists(Path.Combine(sdkRoot, "tools"));
 
@@ -723,4 +1100,152 @@ public static class RoatanAndroidBuilder
 
         return "unknown";
     }
+
+    internal static string ResolveAapt2ExecutableForTargetApi(string sdkRoot, int targetApiLevel)
+    {
+        string normalizedRoot = NormalizeSdkPath(sdkRoot);
+        if (string.IsNullOrWhiteSpace(normalizedRoot) || !Directory.Exists(normalizedRoot))
+        {
+            return string.Empty;
+        }
+
+        string buildToolsDir = Path.Combine(normalizedRoot, "build-tools");
+        if (!Directory.Exists(buildToolsDir))
+        {
+            return string.Empty;
+        }
+
+        string aapt2Name = Application.platform == RuntimePlatform.WindowsEditor ? "aapt2.exe" : "aapt2";
+        List<(Version version, string exePath)> candidates = new List<(Version, string)>();
+
+        foreach (string subDir in Directory.GetDirectories(buildToolsDir))
+        {
+            string exePath = Path.Combine(subDir, aapt2Name);
+            if (!File.Exists(exePath))
+            {
+                continue;
+            }
+
+            Version ver = null;
+            if (!TryReadPackageRevision(Path.Combine(subDir, "source.properties"), out ver))
+            {
+                TryParseSdkVersion(Path.GetFileName(subDir), out ver);
+            }
+
+            if (ver != null)
+            {
+                candidates.Add((ver, exePath));
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        candidates.Sort((a, b) => b.version.CompareTo(a.version));
+
+        // 1. Prefer a build-tools version whose major matches targetApiLevel (e.g. 35.0.0 for API 35)
+        if (targetApiLevel > 0)
+        {
+            foreach (var candidate in candidates)
+            {
+                if (candidate.version.Major == targetApiLevel)
+                {
+                    return candidate.exePath;
+                }
+            }
+
+            // 2. Otherwise prefer the lowest build-tools >= targetApiLevel
+            var newer = candidates
+                .Where(c => c.version.Major > targetApiLevel)
+                .OrderBy(c => c.version)
+                .FirstOrDefault();
+            if (!string.IsNullOrEmpty(newer.exePath))
+            {
+                return newer.exePath;
+            }
+        }
+
+        // 3. Fallback to highest installed build-tools >= 34
+        var modern = candidates.FirstOrDefault(c => c.version.Major >= 34);
+        return modern.exePath ?? string.Empty;
+    }
 }
+
+#if UNITY_ANDROID
+/// <summary>
+/// Unity 2022.3 ships with Android Gradle Plugin 7.1.2 whose bundled aapt2 cannot parse
+/// Android 15 (API 35) sparse resource tables in platforms/android-35/android.jar
+/// ("RES_TABLE_TYPE_TYPE entry offsets overlap actual entry data").
+/// Pointing android.aapt2FromMavenOverride in the exported gradle.properties to the active
+/// Android SDK's modern build-tools aapt2 binary fixes API 35 linking cleanly with zero
+/// machine-specific paths committed to git.
+/// </summary>
+public class RoatanApi35GradleAapt2Postprocessor : IPostGenerateGradleAndroidProject
+{
+    public int callbackOrder => 20;
+
+    public void OnPostGenerateGradleAndroidProject(string unityLibraryPath)
+    {
+        try
+        {
+            int targetApi = (int)PlayerSettings.Android.targetSdkVersion;
+            if (targetApi > 0 && targetApi < 34)
+            {
+                return;
+            }
+
+            string gradleRoot = Path.GetFullPath(Path.Combine(unityLibraryPath, ".."));
+            string gradlePropertiesPath = Path.Combine(gradleRoot, "gradle.properties");
+            if (!File.Exists(gradlePropertiesPath))
+            {
+                return;
+            }
+
+            string sdkRoot = AndroidExternalToolsSettings.sdkRootPath;
+            if (string.IsNullOrWhiteSpace(sdkRoot) || !Directory.Exists(sdkRoot))
+            {
+                sdkRoot = EditorPrefs.GetString("AndroidSdkRoot", string.Empty);
+            }
+
+            int desiredApi = targetApi > 0 ? targetApi : RoatanAndroidBuilder.PreferredMaxTargetApiLevel;
+            string aapt2Path = RoatanAndroidBuilder.ResolveAapt2ExecutableForTargetApi(sdkRoot, desiredApi);
+            if (string.IsNullOrWhiteSpace(aapt2Path) || !File.Exists(aapt2Path))
+            {
+                Debug.LogWarning($"[RoatanAndroidBuilder] Could not find modern build-tools aapt2 for API {desiredApi} under SDK '{sdkRoot}'.");
+                return;
+            }
+
+            string escapedAapt2Path = aapt2Path.Replace("\\", "\\\\").Replace(":", "\\:");
+            List<string> lines = File.ReadAllLines(gradlePropertiesPath).ToList();
+
+            UpsertProperty(lines, "android.aapt2FromMavenOverride", escapedAapt2Path);
+            UpsertProperty(lines, "android.suppressUnsupportedCompileSdk", desiredApi.ToString());
+
+            File.WriteAllLines(gradlePropertiesPath, lines);
+            Debug.Log($"[RoatanAndroidBuilder] Configured Gradle aapt2 override for API {desiredApi}: '{aapt2Path}'.");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[RoatanAndroidBuilder] Failed configuring Gradle aapt2 override: {ex.Message}");
+        }
+    }
+
+    private static void UpsertProperty(List<string> lines, string key, string value)
+    {
+        string prefix = key + "=";
+        string entry = prefix + value;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (lines[i].TrimStart().StartsWith(prefix, StringComparison.Ordinal))
+            {
+                lines[i] = entry;
+                return;
+            }
+        }
+
+        lines.Add(entry);
+    }
+}
+#endif
