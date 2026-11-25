@@ -55,39 +55,108 @@ public class RoatanDeepLinkManifestPostprocessor : IPostGenerateGradleAndroidPro
                 return;
             }
 
-            // Avoid duplicate injection
-            if (targetActivity.InnerXml.Contains("roatandomino"))
+            bool modified = false;
+
+            // Inject roatandomino://auth deep-link intent-filter if not already present
+            if (!targetActivity.InnerXml.Contains("roatandomino"))
             {
-                return;
+                XmlElement intentFilter = doc.CreateElement("intent-filter");
+
+                XmlElement action = doc.CreateElement("action");
+                action.SetAttribute("name", androidNs, "android.intent.action.VIEW");
+                intentFilter.AppendChild(action);
+
+                XmlElement catDefault = doc.CreateElement("category");
+                catDefault.SetAttribute("name", androidNs, "android.intent.category.DEFAULT");
+                intentFilter.AppendChild(catDefault);
+
+                XmlElement catBrowsable = doc.CreateElement("category");
+                catBrowsable.SetAttribute("name", androidNs, "android.intent.category.BROWSABLE");
+                intentFilter.AppendChild(catBrowsable);
+
+                XmlElement data = doc.CreateElement("data");
+                data.SetAttribute("scheme", androidNs, "roatandomino");
+                data.SetAttribute("host", androidNs, "auth");
+                intentFilter.AppendChild(data);
+
+                targetActivity.AppendChild(intentFilter);
+                modified = true;
+                Debug.Log("[RoatanDeepLink] Injected roatandomino://auth intent-filter into AndroidManifest.xml.");
             }
 
-            XmlElement intentFilter = doc.CreateElement("intent-filter");
+            // Android 12+ (API 31+) requires android:exported on any component declaring an <intent-filter>
+            int exportedFixes = EnsureExportedOnIntentFilterComponents(doc, androidNs);
+            if (exportedFixes > 0)
+            {
+                modified = true;
+                Debug.Log($"[RoatanDeepLink] Added android:exported=\"true\" to {exportedFixes} manifest component(s) with <intent-filter> in '{manifestPath}'.");
+            }
 
-            XmlElement action = doc.CreateElement("action");
-            action.SetAttribute("name", androidNs, "android.intent.action.VIEW");
-            intentFilter.AppendChild(action);
+            if (modified)
+            {
+                doc.Save(manifestPath);
+            }
 
-            XmlElement catDefault = doc.CreateElement("category");
-            catDefault.SetAttribute("name", androidNs, "android.intent.category.DEFAULT");
-            intentFilter.AppendChild(catDefault);
-
-            XmlElement catBrowsable = doc.CreateElement("category");
-            catBrowsable.SetAttribute("name", androidNs, "android.intent.category.BROWSABLE");
-            intentFilter.AppendChild(catBrowsable);
-
-            XmlElement data = doc.CreateElement("data");
-            data.SetAttribute("scheme", androidNs, "roatandomino");
-            data.SetAttribute("host", androidNs, "auth");
-            intentFilter.AppendChild(data);
-
-            targetActivity.AppendChild(intentFilter);
-            doc.Save(manifestPath);
-            Debug.Log("[RoatanDeepLink] Injected roatandomino://auth intent-filter into AndroidManifest.xml.");
+            // Also validate launcher module AndroidManifest.xml if present in the exported Gradle project
+            string launcherManifestPath = Path.GetFullPath(Path.Combine(path, "..", "launcher", "src", "main", "AndroidManifest.xml"));
+            if (File.Exists(launcherManifestPath) && !string.Equals(launcherManifestPath, Path.GetFullPath(manifestPath), StringComparison.OrdinalIgnoreCase))
+            {
+                XmlDocument launcherDoc = new XmlDocument();
+                launcherDoc.Load(launcherManifestPath);
+                int launcherExportedFixes = EnsureExportedOnIntentFilterComponents(launcherDoc, androidNs);
+                if (launcherExportedFixes > 0)
+                {
+                    launcherDoc.Save(launcherManifestPath);
+                    Debug.Log($"[RoatanDeepLink] Added android:exported=\"true\" to {launcherExportedFixes} manifest component(s) with <intent-filter> in '{launcherManifestPath}'.");
+                }
+            }
         }
         catch (Exception ex)
         {
-            Debug.LogWarning($"[RoatanDeepLink] Failed to inject deep-link intent-filter: {ex.Message}");
+            Debug.LogWarning($"[RoatanDeepLink] Failed to postprocess AndroidManifest.xml: {ex.Message}");
         }
+    }
+
+    private static int EnsureExportedOnIntentFilterComponents(XmlDocument doc, string androidNs)
+    {
+        if (doc == null)
+        {
+            return 0;
+        }
+
+        int updatedCount = 0;
+        string[] componentTags = { "activity", "activity-alias", "service", "receiver" };
+        foreach (string tag in componentTags)
+        {
+            XmlNodeList components = doc.GetElementsByTagName(tag);
+            foreach (XmlNode node in components)
+            {
+                if (node is XmlElement el && HasIntentFilter(el))
+                {
+                    string existingExported = el.GetAttribute("exported", androidNs);
+                    if (string.IsNullOrWhiteSpace(existingExported))
+                    {
+                        el.SetAttribute("exported", androidNs, "true");
+                        updatedCount++;
+                    }
+                }
+            }
+        }
+
+        return updatedCount;
+    }
+
+    private static bool HasIntentFilter(XmlElement component)
+    {
+        foreach (XmlNode child in component.ChildNodes)
+        {
+            if (child is XmlElement childEl && string.Equals(childEl.LocalName, "intent-filter", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 #endif

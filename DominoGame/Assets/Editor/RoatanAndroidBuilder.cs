@@ -4,6 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using UnityEditor;
+#if UNITY_ANDROID
+using UnityEditor.Android;
+#endif
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
@@ -18,6 +21,8 @@ public static class RoatanAndroidBuilder
     public const string SecondaryFallbackScenePath = "Assets/Scenes/MenuScene.unity";
     public const string AppIconAssetPath = "Assets/Resources/Images/RoatanAppIcon.png";
     public const string DefaultKeystoreFileName = "roatan-domino-release.keystore";
+    public const int PreferredMaxTargetApiLevel = 35;
+    public const int PreferredMinTargetApiLevel = 34;
 
     [MenuItem("Roatan Domino/Verify Release Keystore Setup")]
     public static void VerifyReleaseKeystoreSetup()
@@ -89,7 +94,9 @@ public static class RoatanAndroidBuilder
         };
 
         string signingLabel = releaseSigned ? "RELEASE-SIGNED" : "DEBUG-SIGNED";
-        Debug.Log($"[RoatanAndroidBuilder] Starting Android ARM64/IL2CPP APK build ({signingLabel}) -> {fullOutputPath} ({scenes.Length} scenes: {string.Join(", ", scenes)})...");
+        int targetSdkApi = (int)PlayerSettings.Android.targetSdkVersion;
+        string targetSdkLabel = targetSdkApi > 0 ? $"API {targetSdkApi}" : "Auto (Highest Installed)";
+        Debug.Log($"[RoatanAndroidBuilder] Starting Android ARM64/IL2CPP APK build ({signingLabel} | targetSdk={targetSdkLabel}) -> {fullOutputPath} ({scenes.Length} scenes: {string.Join(", ", scenes)})...");
 
         BuildReport report;
         try
@@ -184,11 +191,215 @@ public static class RoatanAndroidBuilder
         // Android settings compatible with modern 64-bit Android phones, APKPure, and Play Store
         PlayerSettings.Android.bundleVersionCode = 1;
         PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel24;
-        PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
+        ConfigureHighestInstalledTargetSdkVersion();
         PlayerSettings.Android.forceInternetPermission = true;
         PlayerSettings.insecureHttpOption = InsecureHttpOption.NotAllowed;
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+    }
+
+    public static void ConfigureHighestInstalledTargetSdkVersion()
+    {
+        string configuredSdkRoot = GetConfiguredUnityAndroidSdkRoot();
+        string embeddedSdkRoot = GetUnityEmbeddedAndroidSdkRoot();
+
+        // 1. Check Unity's active/embedded SDK platforms first
+        string activeSdkRoot = !string.IsNullOrWhiteSpace(configuredSdkRoot) && Directory.Exists(configuredSdkRoot)
+            ? configuredSdkRoot
+            : embeddedSdkRoot;
+        int activeBestApi = ResolveBestApiLevelInSdk(activeSdkRoot, PreferredMaxTargetApiLevel);
+
+        if (activeBestApi >= PreferredMinTargetApiLevel)
+        {
+            PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)activeBestApi;
+            Debug.Log($"[RoatanAndroidBuilder] Configured Android targetSdkVersion=API {activeBestApi} from active Android SDK '{activeSdkRoot}'.");
+            return;
+        }
+
+        // 2. Fall back to external installed Android SDKs (ANDROID_SDK_ROOT, ANDROID_HOME, %LOCALAPPDATA%\Android\Sdk)
+        //    if the active/embedded SDK does not yet contain API 34/35.
+        foreach (string candidateSdkRoot in GetFallbackAndroidSdkRoots(activeSdkRoot, embeddedSdkRoot))
+        {
+            if (!IsUnityCompatibleAndroidSdk(candidateSdkRoot))
+            {
+                continue;
+            }
+
+            int candidateBestApi = ResolveBestApiLevelInSdk(candidateSdkRoot, PreferredMaxTargetApiLevel);
+            if (candidateBestApi >= PreferredMinTargetApiLevel)
+            {
+#if UNITY_ANDROID
+                AndroidExternalToolsSettings.sdkRootPath = candidateSdkRoot;
+#endif
+                PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)candidateBestApi;
+                Debug.Log($"[RoatanAndroidBuilder] Active/embedded Android SDK '{activeSdkRoot}' only had API {activeBestApi}; switched Android SDK to '{candidateSdkRoot}' and configured targetSdkVersion=API {candidateBestApi}.");
+                return;
+            }
+        }
+
+        // 3. Fall back to the highest API level installed in the active/embedded SDK (or AndroidApiLevelAuto if none detected)
+        if (activeBestApi > 0)
+        {
+            PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)activeBestApi;
+            Debug.LogWarning($"[RoatanAndroidBuilder] Android SDK '{activeSdkRoot}' highest installed platform is API {activeBestApi} (below preferred API {PreferredMinTargetApiLevel}-{PreferredMaxTargetApiLevel}). Install platforms;android-34 or platforms;android-35 via sdkmanager to clear Google Play Protect warnings.");
+        }
+        else
+        {
+            PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
+            Debug.LogWarning("[RoatanAndroidBuilder] Could not enumerate installed Android SDK platforms; falling back to AndroidSdkVersions.AndroidApiLevelAuto.");
+        }
+    }
+
+    private static string GetConfiguredUnityAndroidSdkRoot()
+    {
+#if UNITY_ANDROID
+        try
+        {
+            return AndroidExternalToolsSettings.sdkRootPath;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+#else
+        return string.Empty;
+#endif
+    }
+
+    private static string GetUnityEmbeddedAndroidSdkRoot()
+    {
+        if (string.IsNullOrWhiteSpace(EditorApplication.applicationContentsPath))
+        {
+            return string.Empty;
+        }
+
+        return Path.Combine(EditorApplication.applicationContentsPath, "PlaybackEngines", "AndroidPlayer", "SDK");
+    }
+
+    private static IEnumerable<string> GetFallbackAndroidSdkRoots(string activeSdkRoot, string embeddedSdkRoot)
+    {
+        List<string> candidates = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(embeddedSdkRoot))
+        {
+            candidates.Add(embeddedSdkRoot);
+        }
+
+        string envSdkRoot = GetEnvVar("ANDROID_SDK_ROOT");
+        if (!string.IsNullOrWhiteSpace(envSdkRoot))
+        {
+            candidates.Add(envSdkRoot);
+        }
+
+        string envAndroidHome = GetEnvVar("ANDROID_HOME");
+        if (!string.IsNullOrWhiteSpace(envAndroidHome))
+        {
+            candidates.Add(envAndroidHome);
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            candidates.Add(Path.Combine(localAppData, "Android", "Sdk"));
+        }
+
+        string normalizedActive = string.IsNullOrWhiteSpace(activeSdkRoot) ? string.Empty : Path.GetFullPath(activeSdkRoot);
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(normalizedActive))
+        {
+            seen.Add(normalizedActive);
+        }
+
+        foreach (string rawPath in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath) || !Directory.Exists(rawPath))
+            {
+                continue;
+            }
+
+            string normalized = Path.GetFullPath(rawPath);
+            if (seen.Add(normalized))
+            {
+                yield return normalized;
+            }
+        }
+    }
+
+    private static bool IsUnityCompatibleAndroidSdk(string sdkRoot)
+    {
+        if (string.IsNullOrWhiteSpace(sdkRoot) || !Directory.Exists(sdkRoot))
+        {
+            return false;
+        }
+
+        bool hasPlatforms = Directory.Exists(Path.Combine(sdkRoot, "platforms"));
+        bool hasPlatformTools = Directory.Exists(Path.Combine(sdkRoot, "platform-tools"));
+        bool hasBuildTools = Directory.Exists(Path.Combine(sdkRoot, "build-tools"));
+        bool hasCmdlineTools = Directory.Exists(Path.Combine(sdkRoot, "cmdline-tools"))
+            || Directory.Exists(Path.Combine(sdkRoot, "tools"));
+
+        return hasPlatforms && hasPlatformTools && hasBuildTools && hasCmdlineTools;
+    }
+
+    private static int ResolveBestApiLevelInSdk(string sdkRoot, int preferredMaxApiLevel)
+    {
+        List<int> installed = GetInstalledSdkApiLevels(sdkRoot);
+        if (installed.Count == 0)
+        {
+            return 0;
+        }
+
+        // Prefer the highest installed API level up to preferredMaxApiLevel (e.g. API 35 or API 34)
+        foreach (int apiLevel in installed)
+        {
+            if (apiLevel <= preferredMaxApiLevel)
+            {
+                return apiLevel;
+            }
+        }
+
+        // If only newer platforms (e.g. API 36+) are installed, use the lowest compatible one above the preferred cap
+        return installed[installed.Count - 1];
+    }
+
+    private static List<int> GetInstalledSdkApiLevels(string sdkRoot)
+    {
+        List<int> apiLevels = new List<int>();
+        if (string.IsNullOrWhiteSpace(sdkRoot))
+        {
+            return apiLevels;
+        }
+
+        string platformsDir = Path.Combine(sdkRoot, "platforms");
+        if (!Directory.Exists(platformsDir))
+        {
+            return apiLevels;
+        }
+
+        try
+        {
+            foreach (string dir in Directory.GetDirectories(platformsDir))
+            {
+                string folderName = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(folderName) || !folderName.StartsWith("android-", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string suffix = folderName.Substring("android-".Length);
+                if (int.TryParse(suffix, out int apiLevel) && apiLevel > 0 && File.Exists(Path.Combine(dir, "android.jar")))
+                {
+                    apiLevels.Add(apiLevel);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[RoatanAndroidBuilder] Failed scanning Android SDK platforms in '{platformsDir}': {ex.Message}");
+        }
+
+        apiLevels.Sort((a, b) => b.CompareTo(a));
+        return apiLevels;
     }
 
     private static void ConfigureAppIcon()
