@@ -34,7 +34,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
     public Vector2 LastPlacedTilePos { get; private set; }
     public BoardSafeMargins SafeMargins => boardSafeMargins;
 
-    [SerializeField] private BoardSafeMargins boardSafeMargins = new BoardSafeMargins(48f, 48f, 210f, 120f);
+    [SerializeField] private BoardSafeMargins boardSafeMargins = new BoardSafeMargins(48f, 48f, 230f, 136f);
 
     private RectTransform viewportRect;
     private RectTransform boardContent;
