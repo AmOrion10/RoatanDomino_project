@@ -52,6 +52,10 @@ public static class RoatanVisualAssets
     public static Sprite IconGoogleSprite { get; private set; }
     public static Sprite IconFacebookSprite { get; private set; }
     public static Sprite IconDownloadUpdateSprite { get; private set; }
+    public static Sprite IconGearSprite { get; private set; }
+
+    public static RoatanThemeDefinition ActiveTheme { get; private set; } = RoatanThemeCatalog.ClassicRoatan;
+    public static event Action<RoatanThemeDefinition> ThemeApplied;
 
     private static readonly Dictionary<string, Sprite> DominoFaceCache = new Dictionary<string, Sprite>();
 
@@ -125,6 +129,16 @@ public static class RoatanVisualAssets
         IconGoogleSprite = CreateGoogleIconSprite(96);
         IconFacebookSprite = CreateFacebookIconSprite(96);
         IconDownloadUpdateSprite = CreateDownloadUpdateIconSprite(96);
+        IconGearSprite = CreateGearIconSprite(96);
+        ActiveTheme = RoatanThemeCatalog.GetUnlockedOrDefault(RoatanGameSettings.SelectedThemeId);
+    }
+
+    public static void ApplyTheme(string themeId)
+    {
+        EnsureInitialized();
+        RoatanThemeDefinition resolved = RoatanThemeCatalog.GetUnlockedOrDefault(themeId);
+        ActiveTheme = resolved;
+        ThemeApplied?.Invoke(resolved);
     }
 
     public static Sprite GetDominoSprite(int topPip, int bottomPip)
@@ -1444,5 +1458,164 @@ public static class RoatanVisualAssets
             float d = Mathf.Min(shaft, Mathf.Min(head, Mathf.Min(trayBase, Mathf.Min(trayLeft, trayRight))));
             return AaMask(d, aa);
         });
+    }
+
+    private static Sprite CreateGearIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            Vector2 c = p - new Vector2(0.5f, 0.5f);
+            float dist = c.magnitude;
+            float angle = Mathf.Atan2(c.y, c.x);
+
+            // Outer toothed wheel (8 bold teeth)
+            float teethWave = Mathf.Cos(angle * 8f);
+            float outerR = 0.34f + Mathf.Clamp01(teethWave * 2.2f) * 0.085f;
+            float wheel = AaMask(dist - outerR, aa);
+
+            // Inner cutout ring
+            float hole = AaMask(dist - 0.145f, aa);
+            return Mathf.Clamp01(wheel * (1f - hole));
+        });
+    }
+}
+
+public sealed class RoatanThemeDefinition
+{
+    public string Id { get; }
+    public string DisplayName { get; }
+    public string Subtitle { get; }
+    public bool IsUnlocked { get; }
+    public string BadgeText { get; }
+    public Color TableCenterColor { get; }
+    public Color TableEdgeColor { get; }
+    public Color WoodOuterColor { get; }
+    public Color WoodInnerColor { get; }
+    public Color AccentGoldColor { get; }
+    public Color TileFaceColor { get; }
+    public Color CardBgColor { get; }
+
+    public RoatanThemeDefinition(
+        string id,
+        string displayName,
+        string subtitle,
+        bool isUnlocked,
+        string badgeText,
+        Color tableCenterColor,
+        Color tableEdgeColor,
+        Color woodOuterColor,
+        Color woodInnerColor,
+        Color accentGoldColor,
+        Color tileFaceColor,
+        Color cardBgColor)
+    {
+        Id = id;
+        DisplayName = displayName;
+        Subtitle = subtitle;
+        IsUnlocked = isUnlocked;
+        BadgeText = badgeText;
+        TableCenterColor = tableCenterColor;
+        TableEdgeColor = tableEdgeColor;
+        WoodOuterColor = woodOuterColor;
+        WoodInnerColor = woodInnerColor;
+        AccentGoldColor = accentGoldColor;
+        TileFaceColor = tileFaceColor;
+        CardBgColor = cardBgColor;
+    }
+}
+
+/// <summary>
+/// Theme catalog foundation for Roatan Domino.
+/// Classic Roatan is unlocked by default; premium swatches are registered here
+/// so future VIP theme switching plugs directly into the palette system.
+/// </summary>
+public static class RoatanThemeCatalog
+{
+    public const string ClassicRoatanId = "classic_roatan";
+    public const string MahoganyGoldId = "mahogany_gold";
+    public const string CaribbeanNightId = "caribbean_night";
+    public const string ObsidianBonesId = "obsidian_bones";
+
+    public static readonly RoatanThemeDefinition ClassicRoatan = new RoatanThemeDefinition(
+        id: ClassicRoatanId,
+        displayName: "Classic Roatan",
+        subtitle: "Classic Roatan Teal & Ivory",
+        isUnlocked: true,
+        badgeText: "ACTIVE",
+        tableCenterColor: new Color(0.08f, 0.53f, 0.54f, 1f),
+        tableEdgeColor: new Color(0.03f, 0.25f, 0.30f, 1f),
+        woodOuterColor: new Color(0.36f, 0.20f, 0.10f, 1f),
+        woodInnerColor: new Color(0.24f, 0.13f, 0.06f, 1f),
+        accentGoldColor: new Color(0.98f, 0.76f, 0.16f, 1f),
+        tileFaceColor: new Color(0.98f, 0.96f, 0.91f, 1f),
+        cardBgColor: new Color(0.055f, 0.118f, 0.204f, 0.97f));
+
+    public static readonly RoatanThemeDefinition MahoganyGold = new RoatanThemeDefinition(
+        id: MahoganyGoldId,
+        displayName: "Mahogany & Gold",
+        subtitle: "Rich Mahogany & Burnished Gold",
+        isUnlocked: false,
+        badgeText: "VIP / COMING SOON",
+        tableCenterColor: new Color(0.38f, 0.15f, 0.09f, 1f),
+        tableEdgeColor: new Color(0.18f, 0.07f, 0.04f, 1f),
+        woodOuterColor: new Color(0.56f, 0.34f, 0.12f, 1f),
+        woodInnerColor: new Color(0.32f, 0.17f, 0.06f, 1f),
+        accentGoldColor: new Color(1.00f, 0.82f, 0.28f, 1f),
+        tileFaceColor: new Color(0.98f, 0.93f, 0.82f, 1f),
+        cardBgColor: new Color(0.17f, 0.09f, 0.07f, 0.97f));
+
+    public static readonly RoatanThemeDefinition CaribbeanNight = new RoatanThemeDefinition(
+        id: CaribbeanNightId,
+        displayName: "Caribbean Night",
+        subtitle: "Midnight Reef & Lagoon Cyan",
+        isUnlocked: false,
+        badgeText: "VIP / COMING SOON",
+        tableCenterColor: new Color(0.05f, 0.18f, 0.36f, 1f),
+        tableEdgeColor: new Color(0.02f, 0.07f, 0.18f, 1f),
+        woodOuterColor: new Color(0.10f, 0.24f, 0.38f, 1f),
+        woodInnerColor: new Color(0.05f, 0.12f, 0.22f, 1f),
+        accentGoldColor: new Color(0.24f, 0.88f, 0.96f, 1f),
+        tileFaceColor: new Color(0.92f, 0.97f, 1.00f, 1f),
+        cardBgColor: new Color(0.04f, 0.09f, 0.20f, 0.97f));
+
+    public static readonly RoatanThemeDefinition ObsidianBones = new RoatanThemeDefinition(
+        id: ObsidianBonesId,
+        displayName: "Obsidian Bones",
+        subtitle: "Obsidian Felt & Gold Bones",
+        isUnlocked: false,
+        badgeText: "VIP / COMING SOON",
+        tableCenterColor: new Color(0.13f, 0.15f, 0.18f, 1f),
+        tableEdgeColor: new Color(0.05f, 0.06f, 0.08f, 1f),
+        woodOuterColor: new Color(0.24f, 0.24f, 0.26f, 1f),
+        woodInnerColor: new Color(0.11f, 0.11f, 0.13f, 1f),
+        accentGoldColor: new Color(0.96f, 0.78f, 0.30f, 1f),
+        tileFaceColor: new Color(0.16f, 0.18f, 0.21f, 1f),
+        cardBgColor: new Color(0.08f, 0.09f, 0.12f, 0.97f));
+
+    public static readonly RoatanThemeDefinition[] Themes =
+    {
+        ClassicRoatan,
+        MahoganyGold,
+        CaribbeanNight,
+        ObsidianBones
+    };
+
+    public static RoatanThemeDefinition FindById(string themeId)
+    {
+        if (string.IsNullOrWhiteSpace(themeId)) return null;
+        for (int i = 0; i < Themes.Length; i++)
+        {
+            if (string.Equals(Themes[i].Id, themeId.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return Themes[i];
+            }
+        }
+        return null;
+    }
+
+    public static RoatanThemeDefinition GetUnlockedOrDefault(string themeId)
+    {
+        RoatanThemeDefinition found = FindById(themeId);
+        return (found != null && found.IsUnlocked) ? found : ClassicRoatan;
     }
 }

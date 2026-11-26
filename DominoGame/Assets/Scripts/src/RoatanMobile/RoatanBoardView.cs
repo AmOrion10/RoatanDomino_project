@@ -556,6 +556,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
     public void PlaySlamImpact(Vector2 boardLocalPos, bool highImpact)
     {
+        RoatanGameSettings.TriggerHapticFeedback(heavy: true);
         if (effectsLayer != null)
         {
             StartCoroutine(SpawnShockwaveAndDustCoroutine(boardLocalPos, highImpact));
@@ -870,7 +871,10 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
         Image img = slotObj.AddComponent<Image>();
         img.sprite = RoatanVisualAssets.GlowSlotSprite;
-        img.color = new Color(1f, 0.88f, 0.30f, 0.95f);
+        Color accent = RoatanVisualAssets.ActiveTheme != null
+            ? RoatanVisualAssets.ActiveTheme.AccentGoldColor
+            : new Color(1f, 0.88f, 0.30f, 0.95f);
+        img.color = new Color(accent.r, accent.g, accent.b, 0.95f);
 
         Button btn = slotObj.AddComponent<Button>();
         btn.targetGraphic = img;

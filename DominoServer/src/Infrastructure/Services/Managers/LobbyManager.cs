@@ -59,12 +59,12 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
         }
     }
 
-    public Lobby CreateLobby(IClient creator, int maxNumberOfPlayer, bool lobbyPublic, string name, bool ranked = false, string? code = null, TableStyle? tableStyle = null, MatchFormat? matchFormat = null, bool? oneOnePlayoff = null)
+    public Lobby CreateLobby(IClient creator, int maxNumberOfPlayer, bool lobbyPublic, string name, bool ranked = false, string? code = null, TableStyle? tableStyle = null, MatchFormat? matchFormat = null, bool? oneOnePlayoff = null, int? turnTimerSeconds = null, int? autoSkipSeconds = null, BotSpeedMode? botSpeedMode = null)
     {
         int effectiveMax = NormalizeMaxPlayers(maxNumberOfPlayer, matchFormat);
         code ??= codeGenerator.GenerateCodeForLobby();
         LobbyPlayer lobbyCreator = new(creator.User!) { SeatIndex = 0 };
-        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff)
+        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff, isHouseTable: false, turnTimerSeconds: turnTimerSeconds, autoSkipSeconds: autoSkipSeconds, botSpeedMode: botSpeedMode)
         {
             PlayersInLobby = [lobbyCreator],
             ChatId = chatManager.CreateChat("Table")

@@ -58,7 +58,10 @@ public class LobbyFrameHandlers(
             Name = dto.Name,
             TableStyle = dto.TableStyle,
             MatchFormat = dto.MatchFormat,
-            OneOnePlayoff = dto.OneOnePlayoff
+            OneOnePlayoff = dto.OneOnePlayoff,
+            TurnTimerSeconds = dto.TurnTimerSeconds,
+            AutoSkipSeconds = dto.AutoSkipSeconds,
+            BotSpeedMode = dto.BotSpeedMode
         });
         ResponseObjectDto<LobbyDto> response = DtoBuilder.GetLobbyDto(lobby);
         Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));

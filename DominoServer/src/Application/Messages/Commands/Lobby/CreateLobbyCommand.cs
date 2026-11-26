@@ -16,6 +16,9 @@ public class CreateLobbyCommand : ICommand<Domain.Lobby>
     public TableStyle? TableStyle { get; set; }
     public MatchFormat? MatchFormat { get; set; }
     public bool? OneOnePlayoff { get; set; }
+    public int? TurnTimerSeconds { get; set; }
+    public int? AutoSkipSeconds { get; set; }
+    public BotSpeedMode? BotSpeedMode { get; set; }
 }
 
 public class CreateLobbyCommandHandler(ILobbyManager lobbyManager) : ICommandHandler<CreateLobbyCommand, Domain.Lobby>
@@ -34,6 +37,9 @@ public class CreateLobbyCommandHandler(ILobbyManager lobbyManager) : ICommandHan
             request.Name,
             tableStyle: request.TableStyle,
             matchFormat: request.MatchFormat,
-            oneOnePlayoff: request.OneOnePlayoff));
+            oneOnePlayoff: request.OneOnePlayoff,
+            turnTimerSeconds: request.TurnTimerSeconds,
+            autoSkipSeconds: request.AutoSkipSeconds,
+            botSpeedMode: request.BotSpeedMode));
     }
 }

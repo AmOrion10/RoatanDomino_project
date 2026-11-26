@@ -36,6 +36,15 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
         [JsonProperty(PropertyName = "oop", NullValueHandling = NullValueHandling.Ignore)]
         public bool? OneOnePlayoff { get; set; }
 
+        [JsonProperty(PropertyName = "tts", NullValueHandling = NullValueHandling.Ignore)]
+        public int? TurnTimerSeconds { get; set; }
+
+        [JsonProperty(PropertyName = "ass", NullValueHandling = NullValueHandling.Ignore)]
+        public int? AutoSkipSeconds { get; set; }
+
+        [JsonProperty(PropertyName = "bsm", NullValueHandling = NullValueHandling.Ignore)]
+        public BotSpeedMode? BotSpeedMode { get; set; }
+
         [JsonProperty(PropertyName = "sp", NullValueHandling = NullValueHandling.Ignore)]
         public List<string> SeatedPlayers { get; set; } = new List<string>();
 

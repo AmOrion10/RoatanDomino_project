@@ -13,7 +13,10 @@ public class Lobby(
     TableStyle? tableStyle = null,
     MatchFormat? matchFormat = null,
     bool? oneOnePlayoff = null,
-    bool isHouseTable = false)
+    bool isHouseTable = false,
+    int? turnTimerSeconds = null,
+    int? autoSkipSeconds = null,
+    BotSpeedMode? botSpeedMode = null)
 {
     public int Id { get; } = id;
     public LobbyPlayer Creator { get; set; } = creator;
@@ -28,6 +31,18 @@ public class Lobby(
     public MatchFormat? MatchFormat { get; } = matchFormat;
     public bool? OneOnePlayoff { get; } = oneOnePlayoff;
     public bool IsHouseTable { get; } = isHouseTable;
+    public int? TurnTimerSeconds { get; } = turnTimerSeconds.HasValue
+        ? MatchTimingConfig.NormalizeOnlineTurnTimer(turnTimerSeconds)
+        : null;
+    public int? AutoSkipSeconds { get; } = autoSkipSeconds.HasValue
+        ? MatchTimingConfig.NormalizeAutoSkipSeconds(autoSkipSeconds)
+        : null;
+    public BotSpeedMode? BotSpeedMode { get; } = botSpeedMode.HasValue
+        ? MatchTimingConfig.NormalizeBotSpeed(botSpeedMode)
+        : null;
+    public int EffectiveTurnTimerSeconds => MatchTimingConfig.NormalizeOnlineTurnTimer(TurnTimerSeconds);
+    public int EffectiveAutoSkipSeconds => MatchTimingConfig.NormalizeAutoSkipSeconds(AutoSkipSeconds);
+    public BotSpeedMode EffectiveBotSpeedMode => MatchTimingConfig.NormalizeBotSpeed(BotSpeedMode);
     public int ChatId { get; set; }
     public bool IsTeamChallenge { get; set; }
     public long? TeamChallengeId { get; set; }

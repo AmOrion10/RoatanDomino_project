@@ -25,6 +25,13 @@ public class UpdatePlayerTurnGameTimerCommandHandler(IGameManager gameManager) :
                 continue;
             }
 
+            // Precise sub-second bot turns are driven by GameServerUpdater.CheckForPreciseBotAndInstantSkipTurns
+            // unless BotTurnDelayRemainingSeconds was already satisfied or Duration reaches 0
+            if (!game.IsLegacyDrawAdvance && game.Players.Count > 0 && game.PlayerPlaying.IsBotControlled && game.BotTurnDelayRemainingSeconds > 0.0)
+            {
+                continue;
+            }
+
             int newTimerDuration = game.PlayerTurnTimer.Duration - request.TimeElapsed;
             if (newTimerDuration <= 0)
             {

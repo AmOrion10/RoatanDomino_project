@@ -102,6 +102,7 @@ public static class RoatanLocalization
         ["menu_back"] = new[] { "< Menu", "< Menú", "< Menu", "< Menü" },
         ["home_back"] = new[] { "< Home", "< Inicio", "< Accueil", "< Start" },
         ["fit"] = new[] { "Fit", "Ajustar", "Centrer", "Anpassen" },
+        ["settings"] = new[] { "Settings", "Ajustes", "Paramètres", "Einstellungen" },
         ["draw_tile"] = new[] { "Draw Tile ({0} left)", "Robar Ficha ({0})", "Piocher ({0})", "Ziehen ({0})" },
         ["pass_turn"] = new[] { "Pass Turn (Paso!)", "Pasar Turno (¡Paso!)", "Passer (Paso!)", "Passen (Paso!)" },
         ["blocked_reason"] = new[] { "Board Blocked (Trancado!)", "¡Mesa Trancada!", "Jeu Bloqué (Trancado!)", "Blockiert (Trancado!)" },

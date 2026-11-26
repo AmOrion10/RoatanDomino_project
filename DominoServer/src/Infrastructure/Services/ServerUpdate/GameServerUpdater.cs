@@ -36,8 +36,59 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         await CheckForTimerBeforeStart();
         await CheckForGeneralTimerInGames();
+        await CheckForPreciseBotAndInstantSkipTurns(deltaTime);
         await CheckForPlayerTurnTimer();
         await CheckForDisconnectGraceTimers();
+    }
+
+    private async Task CheckForPreciseBotAndInstantSkipTurns(TimeSpan deltaTime)
+    {
+        double dt = Math.Max(0.0, deltaTime.TotalSeconds);
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        List<Game> activeGames = gameManager.GetGamesWithPlayerTurnTimerStarted();
+
+        List<Game> readyToExecute = [];
+        foreach (Game game in activeGames)
+        {
+            if (game.IsLegacyDrawAdvance || game.IsMatchOver || game.Players.Count == 0) continue;
+            if (game.IsCurrentPlayerTurnPausedForReconnect()) continue;
+
+            if (game.PlayerPlaying.IsBotControlled)
+            {
+                if (game.BotTurnDelayRemainingSeconds <= 0.0 && game.PlayerTurnTimer.Duration > 0)
+                {
+                    game.BotTurnDelayRemainingSeconds = game.ActiveBotTurnDelaySeconds > 0.0
+                        ? game.ActiveBotTurnDelaySeconds
+                        : game.PlayerTurnTimer.Duration;
+                }
+
+                game.BotTurnDelayRemainingSeconds = Math.Max(0.0, game.BotTurnDelayRemainingSeconds - dt);
+                if (game.BotTurnDelayRemainingSeconds <= 0.0)
+                {
+                    game.PlayerTurnTimer.HasStarted = false;
+                    game.PlayerTurnTimer.Duration = 0;
+                    readyToExecute.Add(game);
+                }
+            }
+            else if (game.IsCurrentPlayerAutoPassTurn() && game.AutoSkipSeconds == 0 && game.PlayerTurnTimer.Duration <= 0)
+            {
+                game.PlayerTurnTimer.HasStarted = false;
+                game.PlayerTurnTimer.Duration = 0;
+                readyToExecute.Add(game);
+            }
+        }
+
+        if (readyToExecute.Count == 0) return;
+
+        IMessageDispatcher dispatcher = scope.ServiceProvider.GetRequiredService<IMessageDispatcher>();
+        IClientManager? cm = scope.ServiceProvider.GetService<IClientManager>();
+        foreach (Game game in readyToExecute)
+        {
+            List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(game.Id));
+            long previousPlayerId = game.PlayerPlaying.Id;
+            await HandleRoatanTurnTimerExpired(dispatcher, game, clientsInGame, previousPlayerId, cm);
+        }
     }
     
     private async Task CheckForTimerBeforeStart()

@@ -83,6 +83,9 @@ public class RoatanMatchEngine
     public TurnDirection TurnDirection { get; set; }
     public bool IsTeam2v2 { get; }
     public BotDifficulty Difficulty { get; }
+    public float ConfiguredTurnTimeoutSeconds { get; set; } = TurnTimeoutSeconds;
+    public float ConfiguredAutoPassTimeoutSeconds { get; set; } = AutoPassTimeoutSeconds;
+    public BotSpeedMode ConfiguredBotSpeedMode { get; set; } = BotSpeedMode.Natural;
     public List<MatchPlayer> Players { get; } = new List<MatchPlayer>();
     public MatchPlayer CurrentPlayer => Players[currentPlayerIndex];
     public int CurrentPlayerIndex => currentPlayerIndex;
@@ -615,7 +618,7 @@ public class RoatanMatchEngine
 
     public float GetActiveTurnTimeoutSeconds()
     {
-        return IsCurrentPlayerAutoPassTurn() ? AutoPassTimeoutSeconds : TurnTimeoutSeconds;
+        return IsCurrentPlayerAutoPassTurn() ? ConfiguredAutoPassTimeoutSeconds : ConfiguredTurnTimeoutSeconds;
     }
 
     public void RecordManualAction(int playerId)

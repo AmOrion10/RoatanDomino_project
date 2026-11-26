@@ -27,7 +27,8 @@ public class RoatanTableTalkUI : MonoBehaviour
     private Transform parentRoot;
     private Action<string> onHumanEmote;
 
-    // Quick-Emote Wheel overlay
+    // Quick-Emote Wheel overlay (with outside-tap dismiss backdrop + circular X close button)
+    private GameObject emoteWheelBackdrop;
     private GameObject emoteWheelPanel;
 
     // Per-seat tracked speech bubbles (reused & watchdog-protected so none can ever stick)
@@ -60,7 +61,7 @@ public class RoatanTableTalkUI : MonoBehaviour
     private Action<PoserChoice> activePoserCallback;
     private bool poserChoiceResolved;
 
-    public bool IsEmoteWheelOpen => emoteWheelPanel != null && emoteWheelPanel.activeSelf;
+    public bool IsEmoteWheelOpen => emoteWheelBackdrop != null && emoteWheelBackdrop.activeSelf;
 
     public void Initialize(Transform matchScreenRoot, TMP_FontAsset font, Action<string> onHumanEmoteSelected)
     {
@@ -116,10 +117,21 @@ public class RoatanTableTalkUI : MonoBehaviour
 
     public void ToggleEmoteWheel()
     {
-        if (emoteWheelPanel == null) return;
-        bool next = !emoteWheelPanel.activeSelf;
-        emoteWheelPanel.SetActive(next);
-        if (next) emoteWheelPanel.transform.SetAsLastSibling();
+        if (emoteWheelBackdrop == null) return;
+        bool next = !emoteWheelBackdrop.activeSelf;
+        emoteWheelBackdrop.SetActive(next);
+        if (next)
+        {
+            emoteWheelBackdrop.transform.SetAsLastSibling();
+        }
+    }
+
+    public void CloseEmoteWheel()
+    {
+        if (emoteWheelBackdrop != null)
+        {
+            emoteWheelBackdrop.SetActive(false);
+        }
     }
 
     /// <summary>
@@ -151,7 +163,7 @@ public class RoatanTableTalkUI : MonoBehaviour
     public void HideAllOverlays()
     {
         ClearAllBubbles();
-        if (emoteWheelPanel != null) emoteWheelPanel.SetActive(false);
+        CloseEmoteWheel();
         if (choosePoserOverlay != null) choosePoserOverlay.SetActive(false);
         if (choosePoserRoutine != null)
         {
@@ -272,7 +284,25 @@ public class RoatanTableTalkUI : MonoBehaviour
 
     private void BuildEmoteWheel()
     {
-        emoteWheelPanel = CreateCard(parentRoot, "QuickEmoteWheel", new Color(0.05f, 0.16f, 0.22f, 0.96f), Vector2.zero, new Vector2(860f, 456f));
+        // Full-screen subtle tap-outside scrim so tapping outside the popover (or tapping Table Talk again) dismisses cleanly
+        emoteWheelBackdrop = new GameObject("QuickEmoteBackdrop");
+        emoteWheelBackdrop.transform.SetParent(parentRoot, false);
+        RectTransform scrimRect = emoteWheelBackdrop.AddComponent<RectTransform>();
+        scrimRect.anchorMin = Vector2.zero;
+        scrimRect.anchorMax = Vector2.one;
+        scrimRect.offsetMin = Vector2.zero;
+        scrimRect.offsetMax = Vector2.zero;
+        Image scrimImg = emoteWheelBackdrop.AddComponent<Image>();
+        scrimImg.color = new Color(0f, 0f, 0f, 0.24f);
+        Button scrimBtn = emoteWheelBackdrop.AddComponent<Button>();
+        scrimBtn.transition = Selectable.Transition.None;
+        scrimBtn.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseEmoteWheel();
+        });
+
+        emoteWheelPanel = CreateCard(emoteWheelBackdrop.transform, "QuickEmoteWheel", new Color(0.05f, 0.16f, 0.22f, 0.97f), Vector2.zero, new Vector2(860f, 476f));
         RectTransform wheelRect = emoteWheelPanel.GetComponent<RectTransform>();
         wheelRect.anchorMin = new Vector2(0.5f, 0f);
         wheelRect.anchorMax = new Vector2(0.5f, 0f);
@@ -292,7 +322,38 @@ public class RoatanTableTalkUI : MonoBehaviour
         bImg.color = RoatanVisualAssets.IslandGold;
         bImg.raycastTarget = false;
 
-        CreateText(emoteWheelPanel.transform, "WheelTitle", "TABLE TALK  •  QUICK EMOTES", 25, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, 192f), new Vector2(780f, 42f));
+        CreateText(emoteWheelPanel.transform, "WheelTitle", "TABLE TALK  •  QUICK EMOTES", 25, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-30f, 198f), new Vector2(680f, 44f));
+
+        // High-contrast circular X close button in the top-right header of the popover
+        GameObject closeObj = new GameObject("BtnCloseTableTalk");
+        closeObj.transform.SetParent(emoteWheelPanel.transform, false);
+        RectTransform closeRect = closeObj.AddComponent<RectTransform>();
+        closeRect.anchoredPosition = new Vector2(384f, 198f);
+        closeRect.sizeDelta = new Vector2(60f, 60f);
+        Image closeBg = closeObj.AddComponent<Image>();
+        closeBg.sprite = RoatanVisualAssets.CircleSprite;
+        closeBg.color = new Color(0.16f, 0.22f, 0.30f, 1f);
+
+        GameObject closeRing = new GameObject("CloseRing");
+        closeRing.transform.SetParent(closeObj.transform, false);
+        RectTransform crRect = closeRing.AddComponent<RectTransform>();
+        crRect.anchorMin = Vector2.zero;
+        crRect.anchorMax = Vector2.one;
+        crRect.offsetMin = Vector2.zero;
+        crRect.offsetMax = Vector2.zero;
+        Image crImg = closeRing.AddComponent<Image>();
+        crImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        crImg.color = RoatanVisualAssets.BrightGold;
+        crImg.raycastTarget = false;
+
+        Button closeBtn = closeObj.AddComponent<Button>();
+        closeBtn.targetGraphic = closeBg;
+        closeBtn.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseEmoteWheel();
+        });
+        CreateText(closeObj.transform, "CloseX", "X", 28, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(56f, 56f));
 
         // 2 rows x 3 columns + prominent centered 7th pill ("Key / Capicú!")
         Vector2[] offsets =
@@ -316,7 +377,7 @@ public class RoatanTableTalkUI : MonoBehaviour
                 isKeyEmote ? 26 : 24,
                 () =>
                 {
-                    emoteWheelPanel.SetActive(false);
+                    CloseEmoteWheel();
                     RoatanSoundFX.Instance?.PlayEmoteCallout();
                     ShowSpeechBubble(HumanSeatIndex, "You", phrase, new Vector2(0f, -430f));
                     onHumanEmote?.Invoke(phrase);
@@ -325,7 +386,7 @@ public class RoatanTableTalkUI : MonoBehaviour
             if (lbl != null) lbl.color = isKeyEmote ? new Color(1f, 0.96f, 0.78f, 1f) : Color.white;
         }
 
-        emoteWheelPanel.SetActive(false);
+        emoteWheelBackdrop.SetActive(false);
     }
 
     private void BuildCelebrationBanner()

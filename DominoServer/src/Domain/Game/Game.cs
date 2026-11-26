@@ -36,6 +36,11 @@ public class Game
     public TableStyle TableStyle { get; }
     public MatchFormat MatchFormat { get; }
     public bool OneOnePlayoff { get; }
+    public int TurnTimerSeconds { get; }
+    public int AutoSkipSeconds { get; }
+    public BotSpeedMode BotSpeedMode { get; }
+    public double ActiveBotTurnDelaySeconds { get; private set; }
+    public double BotTurnDelayRemainingSeconds { get; set; }
     public TurnDirection TurnDirection { get; set; }
     public bool IsTeam2v2 { get; }
     public bool IsLegacyDrawAdvance { get; }
@@ -142,6 +147,7 @@ public class Game
 
     private GameGridDto gridDto = new(NumberOfRows, NumberOfCols);
     private DominoPlacer placer;
+    private readonly Random botTimingRng;
     private int currentPlayerIndex;
     private bool currentHandScored;
     private bool lastDominoOutWasKey;
@@ -168,9 +174,13 @@ public class Game
         bool isTeam2v2 = false,
         TurnDirection turnDirection = TurnDirection.CounterClockwise,
         bool isLegacyDrawAdvance = false,
-        bool oneOnePlayoff = false)
+        bool oneOnePlayoff = false,
+        int? turnTimerSeconds = null,
+        int? autoSkipSeconds = null,
+        BotSpeedMode? botSpeedMode = null)
     {
         Stack = new DominoStack(seed);
+        botTimingRng = seed.HasValue ? new Random(seed.Value ^ 0x5A3C19) : new Random();
         Id = id;
         Players = players;
         placer = new DominoPlacer(gridDto);
@@ -178,6 +188,9 @@ public class Game
         TableStyle = tableStyle;
         MatchFormat = matchFormat;
         OneOnePlayoff = oneOnePlayoff;
+        TurnTimerSeconds = MatchTimingConfig.NormalizeOnlineTurnTimer(turnTimerSeconds, (int)TurnActionTimeoutSeconds);
+        AutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(autoSkipSeconds, (int)AutoPassTimeoutSeconds);
+        BotSpeedMode = MatchTimingConfig.NormalizeBotSpeed(botSpeedMode, BotSpeedMode.Natural);
         TurnDirection = turnDirection;
         IsLegacyDrawAdvance = isLegacyDrawAdvance;
 
@@ -531,9 +544,10 @@ public class Game
                     PlayerPlaying.MatchOptimalMovesCount++;
                 }
 
+                double maxTrackedTurn = Math.Max(1.0, TurnTimerSeconds);
                 double elapsedSeconds = isAutomated
-                    ? TurnActionTimeoutSeconds
-                    : Math.Clamp((DateTime.UtcNow - CurrentTurnStartedUtc).TotalSeconds, 0.2, TurnActionTimeoutSeconds);
+                    ? maxTrackedTurn
+                    : Math.Clamp((DateTime.UtcNow - CurrentTurnStartedUtc).TotalSeconds, 0.2, maxTrackedTurn);
                 PlayerPlaying.MatchTotalTurnSeconds += elapsedSeconds;
                 PlayerPlaying.MatchTimedTurns++;
 
@@ -686,19 +700,30 @@ public class Game
         return Players.Count > 0 && CanPass(PlayerPlaying.Id);
     }
 
+    public double GetBotTurnDelaySeconds(int playableMoveCount, double? unitRandom01 = null)
+    {
+        double roll = unitRandom01.HasValue ? unitRandom01.Value : botTimingRng.NextDouble();
+        return MatchTimingConfig.ComputeBotThinkDelaySeconds(BotSpeedMode, playableMoveCount, roll);
+    }
+
     public double GetActiveTurnTimeoutSeconds()
     {
-        return IsCurrentPlayerAutoPassTurn() ? AutoPassTimeoutSeconds : TurnActionTimeoutSeconds;
+        return IsCurrentPlayerAutoPassTurn() ? AutoSkipSeconds : TurnTimerSeconds;
     }
 
     public int GetActiveTurnDurationSeconds()
     {
         if (Players.Count > 0 && PlayerPlaying.IsBotControlled)
         {
-            return Math.Max(1, (int)Math.Round(BotTakeoverDelaySeconds));
+            int playableCount = GetPlayerPossibleMoves(PlayerPlaying).Count;
+            ActiveBotTurnDelaySeconds = GetBotTurnDelaySeconds(playableCount);
+            BotTurnDelayRemainingSeconds = ActiveBotTurnDelaySeconds;
+            return Math.Max(1, (int)Math.Round(ActiveBotTurnDelaySeconds, MidpointRounding.AwayFromZero));
         }
 
-        return (int)GetActiveTurnTimeoutSeconds();
+        ActiveBotTurnDelaySeconds = 0.0;
+        BotTurnDelayRemainingSeconds = 0.0;
+        return Math.Max(0, (int)GetActiveTurnTimeoutSeconds());
     }
 
     /// <summary>

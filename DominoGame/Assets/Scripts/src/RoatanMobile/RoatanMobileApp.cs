@@ -39,8 +39,35 @@ public class RoatanMobileApp : MonoBehaviour
     private GameObject howToPlayModal;
     private GameObject roundSummaryOverlay;
     private GameObject appUpdateModal;
+    private GameObject settingsModal;
     private RoatanOnlineController onlineController;
     private RoatanAppUpdateService appUpdateService;
+
+    // Settings Modal UI refs
+    private TMP_Text settingsTurnTimerValueLabel;
+    private TMP_Text settingsTurnTimerNoteLabel;
+    private TMP_Text settingsAutoSkipValueLabel;
+    private TMP_Text settingsBotSpeedDetailLabel;
+    private readonly Dictionary<BotSpeedMode, Image> settingsBotSpeedBtns = new Dictionary<BotSpeedMode, Image>();
+    private Image settingsSfxSwitchImg;
+    private TMP_Text settingsSfxStatusLabel;
+    private TMP_Text settingsSfxVolLabel;
+    private Image settingsSfxVolFillImg;
+    private Image settingsHapticsSwitchImg;
+    private TMP_Text settingsHapticsStatusLabel;
+    private Image settingsGlowSwitchImg;
+    private TMP_Text settingsGlowStatusLabel;
+    private Image settingsOneTapSwitchImg;
+    private TMP_Text settingsOneTapStatusLabel;
+    private Image settingsMuteTalkSwitchImg;
+    private TMP_Text settingsMuteTalkStatusLabel;
+    private Image settingsDmTeamSwitchImg;
+    private TMP_Text settingsDmTeamStatusLabel;
+    private TMP_Text settingsThemeFeedbackLabel;
+    private readonly Dictionary<string, Image> settingsThemeCardOutlines = new Dictionary<string, Image>();
+    private readonly Dictionary<string, TMP_Text> settingsThemeBadgeLabels = new Dictionary<string, TMP_Text>();
+    private Button settingsRecenterBoardBtn;
+    private Button settingsDoneBtn;
 
     // App Version Update UI refs
     private Image appUpdateModalOutline;
@@ -132,6 +159,7 @@ public class RoatanMobileApp : MonoBehaviour
     private TMP_Text humanBotIndicatorLabel;
     private Button resumeControlBtn;
     private Coroutine humanTimerRoutine;
+    private bool humanTurnIsAutoPass;
 
     // Opponent seat badges (Top = index 0, Upper-Left = index 1, Upper-Right = index 2)
     private readonly List<OpponentSeatUI> opponentSeats = new List<OpponentSeatUI>();
@@ -218,8 +246,10 @@ public class RoatanMobileApp : MonoBehaviour
         }
 
         RoatanLocalization.Initialize();
+        RoatanGameSettings.Initialize();
         LoadSavedMatchPreset();
         RoatanVisualAssets.EnsureInitialized();
+        RoatanVisualAssets.ApplyTheme(RoatanGameSettings.SelectedThemeId);
         gameObject.AddComponent<RoatanSoundFX>();
         appUpdateService = gameObject.AddComponent<RoatanAppUpdateService>();
         uiFont = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
@@ -233,11 +263,13 @@ public class RoatanMobileApp : MonoBehaviour
         BuildHowToPlayModal();
         BuildRoundSummaryOverlay();
         BuildAppUpdateModal();
+        BuildSettingsModal();
 
         onlineController = gameObject.AddComponent<RoatanOnlineController>();
         onlineController.Initialize(safeAreaRoot, uiFont, ShowHomeScreen, OnOnlineMatchRejoined);
 
         RoatanLocalization.LanguageChanged += OnLanguageChanged;
+        RoatanGameSettings.SettingsChanged += OnGameSettingsChanged;
         SceneManager.activeSceneChanged += OnSceneChanged;
     }
 
@@ -300,8 +332,79 @@ public class RoatanMobileApp : MonoBehaviour
     private void OnDestroy()
     {
         RoatanLocalization.LanguageChanged -= OnLanguageChanged;
+        RoatanGameSettings.SettingsChanged -= OnGameSettingsChanged;
         RoatanOnlineController.ServerEndpointChanged -= SyncDrawerServerEndpointFromPrefs;
         SceneManager.activeSceneChanged -= OnSceneChanged;
+    }
+
+    public void OpenSettingsModal()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
+        if (settingsModal == null) return;
+        if (settingsThemeFeedbackLabel != null)
+        {
+            settingsThemeFeedbackLabel.text = "Classic Roatan is active. Premium VIP themes are coming soon!";
+            settingsThemeFeedbackLabel.color = new Color(0.76f, 0.90f, 0.94f);
+        }
+        bool inOfflineMatch = matchScreen != null && matchScreen.activeSelf;
+        if (settingsRecenterBoardBtn != null)
+        {
+            settingsRecenterBoardBtn.gameObject.SetActive(inOfflineMatch);
+        }
+        if (settingsDoneBtn != null)
+        {
+            RectTransform dr = settingsDoneBtn.GetComponent<RectTransform>();
+            dr.anchoredPosition = inOfflineMatch ? new Vector2(180f, -748f) : new Vector2(0f, -748f);
+            dr.sizeDelta = inOfflineMatch ? new Vector2(520f, 88f) : new Vector2(880f, 88f);
+        }
+        RefreshSettingsModalUI();
+        settingsModal.transform.SetAsLastSibling();
+        settingsModal.SetActive(true);
+    }
+
+    public void CloseSettingsModal()
+    {
+        if (settingsModal != null)
+        {
+            settingsModal.SetActive(false);
+        }
+    }
+
+    private void OnGameSettingsChanged()
+    {
+        RefreshSettingsModalUI();
+        RefreshSoundLabels();
+
+        if (engine != null)
+        {
+            engine.ConfiguredTurnTimeoutSeconds = RoatanGameSettings.TurnTimerSeconds;
+            engine.ConfiguredAutoPassTimeoutSeconds = RoatanGameSettings.AutoSkipSeconds;
+            engine.ConfiguredBotSpeedMode = RoatanGameSettings.BotSpeedMode;
+
+            if (matchScreen != null && matchScreen.activeSelf)
+            {
+                RebuildHumanHand();
+                if (waitingForHumanInput && !engine.CurrentPlayer.IsBot && !engine.CurrentPlayer.IsBotControlled)
+                {
+                    if (!humanTurnIsAutoPass)
+                    {
+                        if (RoatanGameSettings.TurnTimerSeconds <= 0)
+                        {
+                            StopHumanTurnTimer();
+                        }
+                        else
+                        {
+                            StartHumanTurnTimer(isAutoPass: false);
+                        }
+                    }
+                    else
+                    {
+                        StartHumanTurnTimer(isAutoPass: true);
+                    }
+                }
+            }
+        }
     }
 
     private void OnSceneChanged(Scene oldScene, Scene newScene)
@@ -373,6 +476,9 @@ public class RoatanMobileApp : MonoBehaviour
             bots,
             isTeam2v2: isTeam2v2,
             oneOnePlayoff: selectedFormat == MatchFormat.SIX_LOV && selectedOneOnePlayoff);
+        engine.ConfiguredTurnTimeoutSeconds = RoatanGameSettings.TurnTimerSeconds;
+        engine.ConfiguredAutoPassTimeoutSeconds = RoatanGameSettings.AutoSkipSeconds;
+        engine.ConfiguredBotSpeedMode = RoatanGameSettings.BotSpeedMode;
         botBrain = new RoatanBotBrain();
 
         onlineController?.HideOnline();
@@ -516,7 +622,8 @@ public class RoatanMobileApp : MonoBehaviour
                     UpdateStatusBanner("Bot Auto-Playing your turn... Tap any tile or Resume Control.");
 
                     float elapsed = 0f;
-                    while (elapsed < RoatanMatchEngine.BotTakeoverPacingSeconds && active.IsBotControlled)
+                    float takeoverDelay = RoatanGameSettings.GetBotThinkDelaySeconds(moves.Count);
+                    while (elapsed < takeoverDelay && active.IsBotControlled)
                     {
                         elapsed += Time.deltaTime;
                         yield return null;
@@ -560,11 +667,14 @@ public class RoatanMobileApp : MonoBehaviour
                 boardView.ClearSlots();
                 waitingForHumanInput = true;
                 RebuildHumanHand();
+                RoatanGameSettings.TriggerHapticFeedback(heavy: false);
 
                 if (moves.Count > 0)
                 {
                     actionButton.gameObject.SetActive(false);
-                    UpdateStatusBanner($"Your turn! Tap a glowing domino ({moves.Count} playable)");
+                    UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                        ? $"Your turn! Tap a domino ({moves.Count} playable • One-Tap ON)"
+                        : $"Your turn! Tap a glowing domino ({moves.Count} playable)");
                     StartHumanTurnTimer(isAutoPass: false);
                 }
                 else if (engine.CanCurrentPlayerDraw())
@@ -577,10 +687,13 @@ public class RoatanMobileApp : MonoBehaviour
                 }
                 else
                 {
+                    int autoSkipSec = RoatanGameSettings.AutoSkipSeconds;
                     actionButton.gameObject.SetActive(true);
                     actionButton.GetComponent<Image>().color = RoatanVisualAssets.SunsetCoral;
-                    actionButtonLabel.text = $"Pass ({(int)RoatanMatchEngine.AutoPassTimeoutSeconds}s)";
-                    UpdateStatusBanner("No valid move — tap Pass or wait 5s for Auto-Pass (no penalty)");
+                    actionButtonLabel.text = autoSkipSec <= 0 ? "Auto-Pass..." : $"Pass ({autoSkipSec}s)";
+                    UpdateStatusBanner(autoSkipSec <= 0
+                        ? "No valid move — Instant Auto-Pass (no penalty)"
+                        : $"No valid move — tap Pass or wait {autoSkipSec}s for Auto-Pass (no penalty)");
                     StartHumanTurnTimer(isAutoPass: true);
                 }
 
@@ -594,7 +707,7 @@ public class RoatanMobileApp : MonoBehaviour
             RebuildHumanHand();
 
             UpdateStatusBanner($"{active.Name} ({RoatanLocalization.DifficultyLabel(engine.Difficulty)}) is thinking...");
-            float thinkTime = engine.Difficulty == BotDifficulty.Beginner ? 0.7f : (engine.Difficulty == BotDifficulty.Novice ? 0.85f : 0.95f);
+            float thinkTime = RoatanGameSettings.GetBotThinkDelaySeconds(moves.Count);
             yield return new WaitForSeconds(thinkTime);
 
             if (moves.Count > 0)
@@ -689,7 +802,7 @@ public class RoatanMobileApp : MonoBehaviour
                                selectedHandDomino.Side1 == domino.Side1 &&
                                selectedHandDomino.Side2 == domino.Side2;
 
-        if (tileMoves.Count == 1 && alreadySelected)
+        if (tileMoves.Count == 1 && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
         {
             ExecuteHumanMove(tileMoves[0], isSlam: slamArmed);
             return;
@@ -857,9 +970,12 @@ public class RoatanMobileApp : MonoBehaviour
             }
             else
             {
+                int autoSkipSec = RoatanGameSettings.AutoSkipSeconds;
                 actionButton.GetComponent<Image>().color = RoatanVisualAssets.SunsetCoral;
-                actionButtonLabel.text = $"Pass ({(int)RoatanMatchEngine.AutoPassTimeoutSeconds}s)";
-                UpdateStatusBanner("Boneyard empty — tap Pass or wait 5s for Auto-Pass");
+                actionButtonLabel.text = autoSkipSec <= 0 ? "Auto-Pass..." : $"Pass ({autoSkipSec}s)";
+                UpdateStatusBanner(autoSkipSec <= 0
+                    ? "Boneyard empty — Instant Auto-Pass"
+                    : $"Boneyard empty — tap Pass or wait {autoSkipSec}s for Auto-Pass");
                 StartHumanTurnTimer(isAutoPass: true);
             }
         }
@@ -1300,6 +1416,14 @@ public class RoatanMobileApp : MonoBehaviour
     private void StartHumanTurnTimer(bool isAutoPass)
     {
         StopHumanTurnTimer();
+        humanTurnIsAutoPass = isAutoPass;
+
+        if (!isAutoPass && RoatanGameSettings.TurnTimerSeconds <= 0)
+        {
+            if (humanTimerBadgeObj != null) humanTimerBadgeObj.SetActive(false);
+            return;
+        }
+
         humanTimerRoutine = StartCoroutine(HumanTurnTimerCoroutine(isAutoPass));
     }
 
@@ -1319,10 +1443,18 @@ public class RoatanMobileApp : MonoBehaviour
     private IEnumerator HumanTurnTimerCoroutine(bool isAutoPass)
     {
         float remaining = isAutoPass
-            ? RoatanMatchEngine.AutoPassTimeoutSeconds
-            : RoatanMatchEngine.TurnTimeoutSeconds;
+            ? RoatanGameSettings.AutoSkipSeconds
+            : RoatanGameSettings.TurnTimerSeconds;
 
-        if (humanTimerBadgeObj != null) humanTimerBadgeObj.SetActive(true);
+        if (isAutoPass && remaining <= 0f)
+        {
+            if (humanTimerBadgeObj != null) humanTimerBadgeObj.SetActive(false);
+            yield return new WaitForSeconds(0.28f);
+        }
+        else
+        {
+            if (humanTimerBadgeObj != null) humanTimerBadgeObj.SetActive(true);
+        }
 
         while (remaining > 0f && waitingForHumanInput && engine != null && !engine.CurrentPlayer.IsBot && !engine.CurrentPlayer.IsBotControlled)
         {
@@ -1449,6 +1581,8 @@ public class RoatanMobileApp : MonoBehaviour
     private void ShowBotEmoteBubble(RoatanMatchEngine.MatchPlayer bot, string phrase)
     {
         if (tableTalkUI == null || engine == null || bot == null) return;
+        bool isPartner = engine.IsTeam2v2 && engine.Players.Count > 0 && bot.TeamId == engine.Players[0].TeamId;
+        if (RoatanGameSettings.MuteOpponentTableTalk && !isPartner) return;
         List<RoatanMatchEngine.MatchPlayer> bots = engine.Players.Where(p => p.IsBot).ToList();
         int idx = bots.FindIndex(b => b.Id == bot.Id);
         if (idx < 0) return;
@@ -1594,7 +1728,7 @@ public class RoatanMobileApp : MonoBehaviour
         if (howToPlayBtnLabel != null) howToPlayBtnLabel.text = RoatanLocalization.T("how_to_play");
         if (onlineModeBtnLabel != null) onlineModeBtnLabel.text = "PLAY ONLINE";
         if (matchBackBtnLabel != null) matchBackBtnLabel.text = RoatanLocalization.T("menu_back");
-        if (matchFitBtnLabel != null) matchFitBtnLabel.text = RoatanLocalization.T("fit");
+        if (matchFitBtnLabel != null) matchFitBtnLabel.text = RoatanLocalization.T("settings");
         if (summaryMenuBtnLabel != null) summaryMenuBtnLabel.text = "Leave";
         if (rulesGotItLabel != null) rulesGotItLabel.text = RoatanLocalization.T("got_it");
 
@@ -1919,7 +2053,7 @@ public class RoatanMobileApp : MonoBehaviour
                 0f,
                 isSelected ? metrics.SelectedOffsetY : (isPlayable ? metrics.PlayableOffsetY : metrics.IdleOffsetY));
 
-            if (isPlayable || isSelected)
+            if (isSelected || (isPlayable && RoatanGameSettings.PlayableGlowEnabled))
             {
                 GameObject ringObj = new GameObject("GlowRing");
                 ringObj.transform.SetParent(tileBtnObj.transform, false);
@@ -2398,8 +2532,18 @@ public class RoatanMobileApp : MonoBehaviour
         CreateText(statsCard.transform, "StatsHdr", "OFFLINE RECORD & STATS", 26, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(24f, 68f), new Vector2(490f, 40f));
         drawerStatsLabel = CreateText(statsCard.transform, "StatsBody", "Wins: 0\nMatches Played: 0\nWin Rate: 0%", 28, FontStyles.Bold, Color.white, new Vector2(0f, -24f), new Vector2(560f, 134f));
 
-        // 2. Sound ON/OFF Toggle
-        Button soundBtn = CreatePillButton(drawer.transform, "BtnDrawerSound", RoatanLocalization.T("sound_on"), RoatanVisualAssets.DarkTealButton, new Vector2(0f, 490f), new Vector2(624f, 82f), 30, () =>
+        // 2. Prominent SETTINGS Button (Match Timers, Bot Speed, Audio, Haptics, Aids, Privacy, Themes)
+        Button drawerSettingsBtn = CreatePillButton(drawer.transform, "BtnDrawerSettings", "", new Color(0.08f, 0.34f, 0.42f, 1f), new Vector2(0f, 492f), new Vector2(624f, 88f), 32, () =>
+        {
+            OpenSettingsModal();
+        });
+        CreateOutline(drawerSettingsBtn.transform, RoatanVisualAssets.BrightGold);
+        CreateIcon(drawerSettingsBtn.transform, "SettingsGearIco", RoatanVisualAssets.IconGearSprite, RoatanVisualAssets.BrightGold, new Vector2(-246f, 0f), new Vector2(44f, 44f));
+        TMP_Text drawerSettingsTxt = CreateText(drawerSettingsBtn.transform, "SettingsLabel", "SETTINGS", 33, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(22f, 0f), new Vector2(470f, 56f));
+        drawerSettingsTxt.raycastTarget = false;
+
+        // 3. Sound ON/OFF Toggle
+        Button soundBtn = CreatePillButton(drawer.transform, "BtnDrawerSound", RoatanLocalization.T("sound_on"), RoatanVisualAssets.DarkTealButton, new Vector2(0f, 394f), new Vector2(624f, 78f), 29, () =>
         {
             RoatanSoundFX.Instance?.ToggleMute();
             RoatanSoundFX.Instance?.PlayTap();
@@ -2408,8 +2552,8 @@ public class RoatanMobileApp : MonoBehaviour
         CreateOutline(soundBtn.transform, new Color(0.32f, 0.56f, 0.64f, 0.55f));
         homeSoundBtnLabel = soundBtn.GetComponentInChildren<TMP_Text>();
 
-        // 3. How to Play (opens Tabbed Rule Guide)
-        Button howBtn = CreatePillButton(drawer.transform, "BtnDrawerHowToPlay", RoatanLocalization.T("how_to_play"), RoatanVisualAssets.BrightLagoon, new Vector2(0f, 396f), new Vector2(624f, 82f), 30, () =>
+        // 4. How to Play (opens Tabbed Rule Guide)
+        Button howBtn = CreatePillButton(drawer.transform, "BtnDrawerHowToPlay", RoatanLocalization.T("how_to_play"), RoatanVisualAssets.BrightLagoon, new Vector2(0f, 304f), new Vector2(624f, 78f), 29, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             utilityDrawerOverlay.SetActive(false);
@@ -2419,15 +2563,15 @@ public class RoatanMobileApp : MonoBehaviour
         });
         howToPlayBtnLabel = howBtn.GetComponentInChildren<TMP_Text>();
 
-        // 4. Language quick cycle inside drawer too
-        Button langDrawerBtn = CreatePillButton(drawer.transform, "BtnDrawerLang", "", RoatanVisualAssets.DarkTealButton, new Vector2(0f, 304f), new Vector2(624f, 78f), 26, CycleLanguage);
+        // 5. Language quick cycle inside drawer too
+        Button langDrawerBtn = CreatePillButton(drawer.transform, "BtnDrawerLang", "", RoatanVisualAssets.DarkTealButton, new Vector2(0f, 214f), new Vector2(624f, 76f), 26, CycleLanguage);
         CreateOutline(langDrawerBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
         CreateIcon(langDrawerBtn.transform, "DrawerGlobe", RoatanVisualAssets.IconGlobeSprite, RoatanVisualAssets.IslandGold, new Vector2(-248f, 0f), new Vector2(38f, 38f));
         TMP_Text drawerLangTxt = CreateText(langDrawerBtn.transform, "LangLabel", "Switch Language (EN/ES/FR/DE)", 26, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(510f, 54f));
         drawerLangTxt.raycastTarget = false;
 
-        // 5. Manual "CHECK FOR UPDATES" Button (with installed version/build code & '!' badge when optional update detected)
-        Button checkUpdateBtn = CreatePillButton(drawer.transform, "BtnCheckForUpdates", "", new Color(0.07f, 0.25f, 0.34f, 1f), new Vector2(0f, 186f), new Vector2(624f, 116f), 29, OnManualCheckForUpdatesClicked);
+        // 6. Manual "CHECK FOR UPDATES" Button (with installed version/build code & '!' badge when optional update detected)
+        Button checkUpdateBtn = CreatePillButton(drawer.transform, "BtnCheckForUpdates", "", new Color(0.07f, 0.25f, 0.34f, 1f), new Vector2(0f, 100f), new Vector2(624f, 112f), 29, OnManualCheckForUpdatesClicked);
         CreateOutline(checkUpdateBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.85f));
         CreateIcon(checkUpdateBtn.transform, "UpdateDownloadIcon", RoatanVisualAssets.IconDownloadUpdateSprite, RoatanVisualAssets.BrightGold, new Vector2(-246f, 0f), new Vector2(46f, 46f));
         TMP_Text checkUpdateTitle = CreateText(checkUpdateBtn.transform, "UpdateBtnTitle", "CHECK FOR UPDATES", 30, FontStyles.Bold, Color.white, new Vector2(26f, 20f), new Vector2(490f, 44f));
@@ -2445,13 +2589,13 @@ public class RoatanMobileApp : MonoBehaviour
         drawerUpdateBadgeObj = CreateExclamationBadge(checkUpdateBtn.transform, "DrawerUpdateBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 1f), new Vector2(-8f, -6f), 40f);
         drawerUpdateBadgeObj.SetActive(false);
 
-        drawerUpdateStatusBannerObj = CreateCard(drawer.transform, "DrawerUpdateStatusBanner", new Color(0.06f, 0.30f, 0.22f, 0.96f), new Vector2(0f, 92f), new Vector2(624f, 52f));
+        drawerUpdateStatusBannerObj = CreateCard(drawer.transform, "DrawerUpdateStatusBanner", new Color(0.06f, 0.30f, 0.22f, 0.96f), new Vector2(0f, 10f), new Vector2(624f, 52f));
         drawerUpdateStatusBannerBg = drawerUpdateStatusBannerObj.GetComponent<Image>();
         drawerUpdateStatusLabel = CreateText(drawerUpdateStatusBannerObj.transform, "UpdateStatusTxt", "", 22, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(596f, 42f));
         drawerUpdateStatusBannerObj.SetActive(false);
 
-        // 6. Enlarged Online Server Endpoint Configuration (Production / Tunnel / Localhost)
-        GameObject serverCard = CreateCard(drawer.transform, "DrawerServerCard", new Color(0.06f, 0.19f, 0.27f, 0.96f), new Vector2(0f, -212f), new Vector2(624f, 490f));
+        // 7. Enlarged Online Server Endpoint Configuration (Production / Tunnel / Localhost)
+        GameObject serverCard = CreateCard(drawer.transform, "DrawerServerCard", new Color(0.06f, 0.19f, 0.27f, 0.96f), new Vector2(0f, -296f), new Vector2(624f, 490f));
         CreateOutline(serverCard.transform, new Color(0.32f, 0.56f, 0.64f, 0.55f));
         CreateIcon(serverCard.transform, "ServerGlobe", RoatanVisualAssets.IconGlobeSprite, RoatanVisualAssets.IslandGold, new Vector2(-224f, 204f), new Vector2(34f, 34f));
         CreateText(serverCard.transform, "ServerHdr", "ONLINE SERVER URL", 27, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(20f, 204f), new Vector2(480f, 42f));
@@ -2644,7 +2788,7 @@ public class RoatanMobileApp : MonoBehaviour
         topRect.sizeDelta = new Vector2(0f, 110f);
         topRect.anchoredPosition = new Vector2(0f, -6f);
 
-        Button backBtn = CreatePillButton(topBar.transform, "BtnBack", RoatanLocalization.T("menu_back"), RoatanVisualAssets.DeepNavyCard, new Vector2(-412f, 0f), new Vector2(174f, 78f), 28, () =>
+        Button backBtn = CreatePillButton(topBar.transform, "BtnBack", RoatanLocalization.T("menu_back"), RoatanVisualAssets.DeepNavyCard, new Vector2(-426f, 0f), new Vector2(156f, 78f), 27, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             ShowHomeScreen();
@@ -2652,19 +2796,21 @@ public class RoatanMobileApp : MonoBehaviour
         CreateOutline(backBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.50f));
         matchBackBtnLabel = backBtn.GetComponentInChildren<TMP_Text>();
 
-        GameObject pillCard = CreateCard(topBar.transform, "MatchHeaderCard", RoatanVisualAssets.DeepNavyCard, new Vector2(-34f, 0f), new Vector2(546f, 78f));
+        GameObject pillCard = CreateCard(topBar.transform, "MatchHeaderCard", RoatanVisualAssets.DeepNavyCard, new Vector2(-62f, 0f), new Vector2(520f, 78f));
         CreateOutline(pillCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
-        matchHeaderPill = CreateText(pillCard.transform, "HeaderText", "", 25, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(520f, 66f));
+        matchHeaderPill = CreateText(pillCard.transform, "HeaderText", "", 24, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(496f, 66f));
 
-        Button fitBtn = CreatePillButton(topBar.transform, "BtnFit", RoatanLocalization.T("fit"), RoatanVisualAssets.DeepNavyCard, new Vector2(312f, 0f), new Vector2(118f, 78f), 27, () =>
-        {
-            RoatanSoundFX.Instance?.PlayTap();
-            boardView?.RecenterBoard();
-        });
-        CreateOutline(fitBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.50f));
-        matchFitBtnLabel = fitBtn.GetComponentInChildren<TMP_Text>();
+        Button settingsBtn = CreatePillButton(topBar.transform, "BtnMatchSettings", "", RoatanVisualAssets.DeepNavyCard, new Vector2(292f, 0f), new Vector2(166f, 78f), 24, OpenSettingsModal);
+        CreateOutline(settingsBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));
+        CreateIcon(settingsBtn.transform, "GearIco", RoatanVisualAssets.IconGearSprite, RoatanVisualAssets.BrightGold, new Vector2(-54f, 0f), new Vector2(32f, 32f));
+        matchFitBtnLabel = CreateText(settingsBtn.transform, "SettingsTxt", RoatanLocalization.T("settings"), 24, FontStyles.Bold, Color.white, new Vector2(20f, 0f), new Vector2(114f, 52f));
+        matchFitBtnLabel.enableWordWrapping = false;
+        matchFitBtnLabel.enableAutoSizing = true;
+        matchFitBtnLabel.fontSizeMin = 18;
+        matchFitBtnLabel.fontSizeMax = 24;
+        matchFitBtnLabel.raycastTarget = false;
 
-        Button sfxBtn = CreatePillButton(topBar.transform, "BtnMatchSfx", "SFX", RoatanVisualAssets.DeepNavyCard, new Vector2(442f, 0f), new Vector2(124f, 78f), 26, () =>
+        Button sfxBtn = CreatePillButton(topBar.transform, "BtnMatchSfx", "SFX", RoatanVisualAssets.DeepNavyCard, new Vector2(444f, 0f), new Vector2(120f, 78f), 25, () =>
         {
             RoatanSoundFX.Instance?.ToggleMute();
             RoatanSoundFX.Instance?.PlayTap();
@@ -3197,6 +3343,525 @@ public class RoatanMobileApp : MonoBehaviour
         CreateOutline(appUpdateLaterBtn.transform, new Color(0.32f, 0.46f, 0.58f, 0.55f));
 
         appUpdateModal.SetActive(false);
+    }
+
+    private void BuildSettingsModal()
+    {
+        settingsModal = CreateStretchPanel(safeAreaRoot, "RoatanSettingsModal", new Color(0f, 0f, 0f, 0.80f));
+
+        // Backdrop dismiss
+        Button scrimBtn = settingsModal.AddComponent<Button>();
+        scrimBtn.transition = Selectable.Transition.None;
+        scrimBtn.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseSettingsModal();
+        });
+
+        GameObject card = CreateCard(settingsModal.transform, "SettingsCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(968f, 1620f));
+        CreateOutline(card.transform, RoatanVisualAssets.BrightGold);
+
+        // Header bar
+        CreateIcon(card.transform, "HeaderGear", RoatanVisualAssets.IconGearSprite, RoatanVisualAssets.BrightGold, new Vector2(-404f, 748f), new Vector2(46f, 46f));
+        TMP_Text titleTxt = CreateText(card.transform, "SettingsTitle", "SETTINGS", 44, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(-34f, 748f), new Vector2(640f, 64f));
+        titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        CreateCircleButton(card.transform, "BtnCloseSettings", "X", new Color(0.16f, 0.21f, 0.28f, 1f), new Vector2(414f, 748f), 74f, 34, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseSettingsModal();
+        });
+
+        // Scrollable categorized sections container
+        GameObject scrollObj = new GameObject("SettingsScroll");
+        scrollObj.transform.SetParent(card.transform, false);
+        RectTransform srRect = scrollObj.AddComponent<RectTransform>();
+        srRect.anchorMin = Vector2.zero;
+        srRect.anchorMax = Vector2.one;
+        srRect.offsetMin = new Vector2(24f, 118f);
+        srRect.offsetMax = new Vector2(-24f, -118f);
+        scrollObj.AddComponent<RectMask2D>();
+        ScrollRect sr = scrollObj.AddComponent<ScrollRect>();
+        sr.horizontal = false;
+        sr.vertical = true;
+        sr.scrollSensitivity = 36f;
+
+        GameObject contentObj = new GameObject("SettingsContent");
+        contentObj.transform.SetParent(scrollObj.transform, false);
+        RectTransform contentRect = contentObj.AddComponent<RectTransform>();
+        contentRect.anchorMin = new Vector2(0f, 1f);
+        contentRect.anchorMax = new Vector2(1f, 1f);
+        contentRect.pivot = new Vector2(0.5f, 1f);
+        contentRect.sizeDelta = new Vector2(0f, 1800f);
+
+        VerticalLayoutGroup vlg = contentObj.AddComponent<VerticalLayoutGroup>();
+        vlg.spacing = 18f;
+        vlg.padding = new RectOffset(8, 8, 8, 16);
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = false;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+        contentObj.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        sr.content = contentRect;
+        sr.viewport = srRect;
+
+        // ==================== 1. MATCH TIMERS & BOT SPEED ====================
+        GameObject timersCard = CreateSettingsSectionCard(contentRect, "CardTimersAndBots", "MATCH TIMERS & BOT SPEED", RoatanVisualAssets.IconClockSprite, 456f);
+
+        // Turn Timer stepper (5s increments: OFF, 5s..60s)
+        CreateSettingsStepperRow(
+            timersCard.transform,
+            "RowTurnTimer",
+            "Turn Timer",
+            "Offline: OFF or 5s–60s (5s steps)",
+            122f,
+            () => { RoatanSoundFX.Instance?.PlayTap(); RoatanGameSettings.StepTurnTimer(-1); },
+            () => { RoatanSoundFX.Instance?.PlayTap(); RoatanGameSettings.StepTurnTimer(1); },
+            out settingsTurnTimerValueLabel,
+            out settingsTurnTimerNoteLabel);
+
+        // Auto-Skip Timer stepper (5s increments: 0s Instant..30s)
+        CreateSettingsStepperRow(
+            timersCard.transform,
+            "RowAutoSkip",
+            "Auto-Skip Timer",
+            "0s = Instant pass when blocked (no penalty)",
+            20f,
+            () => { RoatanSoundFX.Instance?.PlayTap(); RoatanGameSettings.StepAutoSkipTimer(-1); },
+            () => { RoatanSoundFX.Instance?.PlayTap(); RoatanGameSettings.StepAutoSkipTimer(1); },
+            out settingsAutoSkipValueLabel,
+            out _);
+
+        // Bot Play Speed 3-button segmented toggle (Fast | Natural | Relaxed)
+        TMP_Text botHdr = CreateText(timersCard.transform, "BotSpeedHdr", "Bot Play Speed", 26, FontStyles.Bold, Color.white, new Vector2(-180f, -70f), new Vector2(480f, 36f));
+        botHdr.alignment = TextAlignmentOptions.MidlineLeft;
+        settingsBotSpeedDetailLabel = CreateText(timersCard.transform, "BotSpeedDetail", "Natural (1.1s – 2.2s per move)", 21, FontStyles.Italic, new Color(0.76f, 0.92f, 0.96f), new Vector2(170f, -70f), new Vector2(460f, 34f));
+        settingsBotSpeedDetailLabel.alignment = TextAlignmentOptions.MidlineRight;
+
+        BotSpeedMode[] speedModes = { BotSpeedMode.Fast, BotSpeedMode.Natural, BotSpeedMode.Relaxed };
+        string[] speedLabels = { "Fast", "Natural", "Relaxed" };
+        float[] speedXs = { -280f, 0f, 280f };
+        for (int i = 0; i < speedModes.Length; i++)
+        {
+            BotSpeedMode capturedMode = speedModes[i];
+            Button sb = CreatePillButton(timersCard.transform, $"BtnBotSpeed_{capturedMode}", speedLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(speedXs[i], -148f), new Vector2(266f, 76f), 27, () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetBotSpeedMode(capturedMode);
+            });
+            CreateOutline(sb.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
+            settingsBotSpeedBtns[capturedMode] = sb.GetComponent<Image>();
+        }
+
+        // ==================== 2. AUDIO & HAPTICS ====================
+        GameObject audioCard = CreateSettingsSectionCard(contentRect, "CardAudioHaptics", "AUDIO & HAPTICS", RoatanVisualAssets.IconBroadcastSprite, 356f);
+
+        CreateSettingsToggleRow(
+            audioCard.transform,
+            "RowSfxToggle",
+            "Sound Effects (SFX)",
+            "Synced with in-match SFX button",
+            94f,
+            () =>
+            {
+                RoatanGameSettings.SetSfxEnabled(!RoatanGameSettings.SfxEnabled);
+                if (RoatanGameSettings.SfxEnabled) RoatanSoundFX.Instance?.PlayTap();
+            },
+            out settingsSfxSwitchImg,
+            out settingsSfxStatusLabel);
+
+        // SFX Volume stepper (25% steps, 0%..100%)
+        GameObject volRow = CreateCard(audioCard.transform, "RowSfxVolume", RoatanVisualAssets.DeepNavyField, new Vector2(0f, -8f), new Vector2(848f, 88f));
+        CreateOutline(volRow.transform, new Color(0.28f, 0.46f, 0.58f, 0.48f));
+        TMP_Text volTitle = CreateText(volRow.transform, "VolTitle", "SFX Volume", 26, FontStyles.Bold, Color.white, new Vector2(-296f, 12f), new Vector2(220f, 36f));
+        volTitle.alignment = TextAlignmentOptions.MidlineLeft;
+        settingsSfxVolLabel = CreateText(volRow.transform, "VolPct", "100%", 23, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(-296f, -20f), new Vector2(220f, 30f));
+        settingsSfxVolLabel.alignment = TextAlignmentOptions.MidlineLeft;
+
+        Button volMinusBtn = CreatePillButton(volRow.transform, "BtnVolMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(-88f, 0f), new Vector2(78f, 60f), 38, () =>
+        {
+            RoatanGameSettings.StepSfxVolume(-1);
+            RoatanSoundFX.Instance?.PlayTap();
+        });
+        CreateOutline(volMinusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.65f));
+
+        GameObject volBarBg = CreateCard(volRow.transform, "VolBarBg", new Color(0.08f, 0.16f, 0.24f, 1f), new Vector2(126f, 0f), new Vector2(304f, 24f));
+        GameObject volFillObj = new GameObject("VolFill");
+        volFillObj.transform.SetParent(volBarBg.transform, false);
+        RectTransform vfRect = volFillObj.AddComponent<RectTransform>();
+        vfRect.anchorMin = Vector2.zero;
+        vfRect.anchorMax = Vector2.one;
+        vfRect.offsetMin = Vector2.zero;
+        vfRect.offsetMax = Vector2.zero;
+        settingsSfxVolFillImg = volFillObj.AddComponent<Image>();
+        settingsSfxVolFillImg.sprite = RoatanVisualAssets.RoundedCardSprite;
+        settingsSfxVolFillImg.type = Image.Type.Filled;
+        settingsSfxVolFillImg.fillMethod = Image.FillMethod.Horizontal;
+        settingsSfxVolFillImg.color = RoatanVisualAssets.BrightGold;
+
+        Button volPlusBtn = CreatePillButton(volRow.transform, "BtnVolPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(340f, 0f), new Vector2(78f, 60f), 36, () =>
+        {
+            RoatanGameSettings.StepSfxVolume(1);
+            RoatanSoundFX.Instance?.PlayTap();
+        });
+        CreateOutline(volPlusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.65f));
+
+        CreateSettingsToggleRow(
+            audioCard.transform,
+            "RowHapticsToggle",
+            "Turn & Slam Haptics",
+            "Light vibration on your turn start & tile slam",
+            -110f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetHapticsEnabled(!RoatanGameSettings.HapticsEnabled);
+            },
+            out settingsHapticsSwitchImg,
+            out settingsHapticsStatusLabel);
+
+        // ==================== 3. GAMEPLAY AIDS ====================
+        GameObject aidsCard = CreateSettingsSectionCard(contentRect, "CardGameplayAids", "GAMEPLAY AIDS", RoatanVisualAssets.IconDominoMiniSprite, 256f);
+
+        CreateSettingsToggleRow(
+            aidsCard.transform,
+            "RowPlayableGlow",
+            "Playable Tile Glow",
+            "Gold highlight ring on legal tiles in your hand",
+            44f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetPlayableGlowEnabled(!RoatanGameSettings.PlayableGlowEnabled);
+            },
+            out settingsGlowSwitchImg,
+            out settingsGlowStatusLabel);
+
+        CreateSettingsToggleRow(
+            aidsCard.transform,
+            "RowOneTapPlay",
+            "One-Tap Single-End Play",
+            "Play immediately when tile fits only one board end",
+            -58f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetOneTapAutoPlaySingleEnd(!RoatanGameSettings.OneTapAutoPlaySingleEnd);
+            },
+            out settingsOneTapSwitchImg,
+            out settingsOneTapStatusLabel);
+
+        // ==================== 4. SOCIAL & PRIVACY ====================
+        GameObject socialCard = CreateSettingsSectionCard(contentRect, "CardSocialPrivacy", "SOCIAL & PRIVACY", RoatanVisualAssets.IconShieldSprite, 256f);
+
+        CreateSettingsToggleRow(
+            socialCard.transform,
+            "RowMuteTalk",
+            "Opponent Table Talk",
+            "Hide incoming opponent Table Talk popups",
+            44f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetMuteOpponentTableTalk(!RoatanGameSettings.MuteOpponentTableTalk);
+            },
+            out settingsMuteTalkSwitchImg,
+            out settingsMuteTalkStatusLabel);
+
+        CreateSettingsToggleRow(
+            socialCard.transform,
+            "RowDmPrivacy",
+            "Direct Messages",
+            "Restrict direct messages to crew teammates only",
+            -58f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetDirectMessagesTeammatesOnly(!RoatanGameSettings.DirectMessagesTeammatesOnly);
+            },
+            out settingsDmTeamSwitchImg,
+            out settingsDmTeamStatusLabel);
+
+        // ==================== 5. TABLE & TILE THEMES (PREVIEW) ====================
+        GameObject themesCard = CreateSettingsSectionCard(contentRect, "CardThemesPreview", "TABLE & TILE THEMES (PREVIEW)", RoatanVisualAssets.IconTrophySprite, 412f);
+
+        Vector2[] swatchPositions =
+        {
+            new Vector2(-214f, 64f),
+            new Vector2(214f, 64f),
+            new Vector2(-214f, -72f),
+            new Vector2(214f, -72f)
+        };
+
+        settingsThemeCardOutlines.Clear();
+        settingsThemeBadgeLabels.Clear();
+        for (int i = 0; i < RoatanThemeCatalog.Themes.Length && i < swatchPositions.Length; i++)
+        {
+            RoatanThemeDefinition theme = RoatanThemeCatalog.Themes[i];
+            RoatanThemeDefinition capturedTheme = theme;
+
+            GameObject swObj = CreateCard(themesCard.transform, $"ThemeSwatch_{theme.Id}", theme.CardBgColor, swatchPositions[i], new Vector2(412f, 120f));
+            Image swOutline = CreateOutline(swObj.transform, theme.IsUnlocked ? RoatanVisualAssets.BrightGold : new Color(0.42f, 0.52f, 0.62f, 0.55f));
+            settingsThemeCardOutlines[theme.Id] = swOutline;
+
+            // Mini visual swatch (felt circle + wood/gold rim + mini domino tile tint)
+            GameObject feltSwatch = CreateCard(swObj.transform, "FeltSwatch", theme.TableCenterColor, new Vector2(-148f, 0f), new Vector2(82f, 82f));
+            feltSwatch.GetComponent<Image>().raycastTarget = false;
+            CreateOutline(feltSwatch.transform, theme.AccentGoldColor);
+            GameObject miniTile = CreateCard(feltSwatch.transform, "TileChip", theme.TileFaceColor, Vector2.zero, new Vector2(26f, 48f));
+            miniTile.GetComponent<Image>().raycastTarget = false;
+            miniTile.GetComponent<RectTransform>().localRotation = Quaternion.Euler(0f, 0f, -14f);
+
+            if (!theme.IsUnlocked)
+            {
+                CreateIcon(swObj.transform, "LockIcon", RoatanVisualAssets.IconLockSprite, RoatanVisualAssets.BrightGold, new Vector2(174f, 34f), new Vector2(28f, 28f));
+            }
+
+            TMP_Text tName = CreateText(swObj.transform, "ThemeName", theme.DisplayName, 24, FontStyles.Bold, Color.white, new Vector2(36f, 24f), new Vector2(270f, 34f));
+            tName.alignment = TextAlignmentOptions.MidlineLeft;
+            tName.raycastTarget = false;
+
+            TMP_Text tSub = CreateText(swObj.transform, "ThemeSub", theme.Subtitle, 17, FontStyles.Normal, new Color(0.80f, 0.90f, 0.94f), new Vector2(36f, -4f), new Vector2(270f, 26f));
+            tSub.alignment = TextAlignmentOptions.MidlineLeft;
+            tSub.enableWordWrapping = false;
+            tSub.enableAutoSizing = true;
+            tSub.fontSizeMin = 13;
+            tSub.fontSizeMax = 17;
+            tSub.raycastTarget = false;
+
+            GameObject badgePill = CreateCard(
+                swObj.transform,
+                "ThemeBadge",
+                theme.IsUnlocked ? RoatanVisualAssets.VibrantGreen : new Color(0.40f, 0.27f, 0.06f, 0.98f),
+                new Vector2(22f, -36f),
+                new Vector2(240f, 30f));
+            badgePill.GetComponent<Image>().raycastTarget = false;
+            TMP_Text badgeLbl = CreateText(
+                badgePill.transform,
+                "BadgeTxt",
+                theme.BadgeText,
+                16,
+                FontStyles.Bold,
+                theme.IsUnlocked ? Color.white : RoatanVisualAssets.BrightGold,
+                Vector2.zero,
+                new Vector2(228f, 26f));
+            badgeLbl.raycastTarget = false;
+            settingsThemeBadgeLabels[theme.Id] = badgeLbl;
+
+            Button swBtn = swObj.AddComponent<Button>();
+            swBtn.targetGraphic = swObj.GetComponent<Image>();
+            swBtn.onClick.AddListener(() =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                if (RoatanGameSettings.TrySelectTheme(capturedTheme.Id))
+                {
+                    if (settingsThemeFeedbackLabel != null)
+                    {
+                        settingsThemeFeedbackLabel.text = $"{capturedTheme.DisplayName} theme is active!";
+                        settingsThemeFeedbackLabel.color = new Color(0.45f, 0.95f, 0.65f);
+                    }
+                }
+                else
+                {
+                    if (settingsThemeFeedbackLabel != null)
+                    {
+                        settingsThemeFeedbackLabel.text = $"{capturedTheme.DisplayName} — VIP Premium Theme (Coming Soon!)";
+                        settingsThemeFeedbackLabel.color = RoatanVisualAssets.BrightGold;
+                    }
+                }
+            });
+        }
+
+        settingsThemeFeedbackLabel = CreateText(
+            themesCard.transform,
+            "ThemeFeedback",
+            "Classic Roatan is active. Premium VIP themes are coming soon!",
+            20,
+            FontStyles.Italic,
+            new Color(0.76f, 0.90f, 0.94f),
+            new Vector2(0f, -166f),
+            new Vector2(840f, 36f));
+
+        // Footer CTA Row (Optional Recenter Board during offline match + Done)
+        settingsRecenterBoardBtn = CreatePillButton(card.transform, "BtnSettingsRecenter", "Recenter Board", RoatanVisualAssets.DarkTealButton, new Vector2(-270f, -748f), new Vector2(340f, 88f), 28, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            boardView?.RecenterBoard();
+            CloseSettingsModal();
+        });
+        CreateOutline(settingsRecenterBoardBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));
+        settingsRecenterBoardBtn.gameObject.SetActive(false);
+
+        settingsDoneBtn = CreatePillButton(card.transform, "BtnSettingsDone", "DONE", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -748f), new Vector2(880f, 88f), 34, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseSettingsModal();
+        });
+        CreateOutline(settingsDoneBtn.transform, new Color(0.95f, 0.78f, 0.28f, 0.85f));
+
+        RefreshSettingsModalUI();
+        settingsModal.SetActive(false);
+    }
+
+    private GameObject CreateSettingsSectionCard(Transform parent, string name, string heading, Sprite icon, float preferredHeight)
+    {
+        GameObject card = CreateCard(parent, name, new Color(0.06f, 0.17f, 0.25f, 0.97f), Vector2.zero, new Vector2(896f, preferredHeight));
+        LayoutElement le = card.AddComponent<LayoutElement>();
+        le.preferredHeight = preferredHeight;
+        le.minHeight = preferredHeight;
+
+        Image outline = CreateOutline(card.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
+        outline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        float topY = preferredHeight * 0.5f - 32f;
+        if (icon != null)
+        {
+            CreateIcon(card.transform, "SecIcon", icon, RoatanVisualAssets.BrightGold, new Vector2(-404f, topY), new Vector2(32f, 32f));
+        }
+        TMP_Text hdr = CreateText(card.transform, "SecTitle", heading, 24, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(18f, topY), new Vector2(780f, 38f));
+        hdr.alignment = TextAlignmentOptions.MidlineLeft;
+        return card;
+    }
+
+    private void CreateSettingsStepperRow(
+        Transform parent,
+        string name,
+        string title,
+        string subtitle,
+        float posY,
+        UnityEngine.Events.UnityAction onMinus,
+        UnityEngine.Events.UnityAction onPlus,
+        out TMP_Text valueLabel,
+        out TMP_Text subtitleLabel)
+    {
+        GameObject row = CreateCard(parent, name, RoatanVisualAssets.DeepNavyField, new Vector2(0f, posY), new Vector2(848f, 88f));
+        CreateOutline(row.transform, new Color(0.28f, 0.46f, 0.58f, 0.48f));
+
+        TMP_Text titleTxt = CreateText(row.transform, "Title", title, 26, FontStyles.Bold, Color.white, new Vector2(-174f, 16f), new Vector2(456f, 36f));
+        titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        subtitleLabel = CreateText(row.transform, "Sub", subtitle, 19, FontStyles.Normal, new Color(0.74f, 0.88f, 0.92f), new Vector2(-174f, -18f), new Vector2(456f, 30f));
+        subtitleLabel.alignment = TextAlignmentOptions.MidlineLeft;
+
+        Button minusBtn = CreatePillButton(row.transform, "BtnMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(108f, 0f), new Vector2(82f, 64f), 38, onMinus);
+        CreateOutline(minusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));
+
+        GameObject valPill = CreateCard(row.transform, "ValPill", new Color(0.08f, 0.23f, 0.31f, 1f), new Vector2(236f, 0f), new Vector2(158f, 60f));
+        CreateOutline(valPill.transform, new Color(0.95f, 0.74f, 0.24f, 0.52f));
+        valueLabel = CreateText(valPill.transform, "ValTxt", "15s", 25, FontStyles.Bold, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(148f, 46f));
+        valueLabel.enableWordWrapping = false;
+        valueLabel.enableAutoSizing = true;
+        valueLabel.fontSizeMin = 18;
+        valueLabel.fontSizeMax = 25;
+
+        Button plusBtn = CreatePillButton(row.transform, "BtnPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(364f, 0f), new Vector2(82f, 64f), 36, onPlus);
+        CreateOutline(plusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));
+    }
+
+    private void CreateSettingsToggleRow(
+        Transform parent,
+        string name,
+        string title,
+        string subtitle,
+        float posY,
+        UnityEngine.Events.UnityAction onToggle,
+        out Image switchImg,
+        out TMP_Text statusLabel)
+    {
+        Button rowBtn = CreatePillButton(parent, name, "", RoatanVisualAssets.DeepNavyField, new Vector2(0f, posY), new Vector2(848f, 88f), 26, onToggle);
+        CreateOutline(rowBtn.transform, new Color(0.28f, 0.46f, 0.58f, 0.48f));
+
+        TMP_Text titleTxt = CreateText(rowBtn.transform, "Title", title, 26, FontStyles.Bold, Color.white, new Vector2(-132f, 16f), new Vector2(540f, 36f));
+        titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        titleTxt.raycastTarget = false;
+
+        TMP_Text subTxt = CreateText(rowBtn.transform, "Sub", subtitle, 19, FontStyles.Normal, new Color(0.74f, 0.88f, 0.92f), new Vector2(-132f, -18f), new Vector2(540f, 30f));
+        subTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        subTxt.raycastTarget = false;
+
+        statusLabel = CreateText(rowBtn.transform, "Status", "ON", 23, FontStyles.Bold, new Color(0.32f, 0.92f, 0.58f), new Vector2(218f, 0f), new Vector2(180f, 44f));
+        statusLabel.alignment = TextAlignmentOptions.MidlineRight;
+        statusLabel.raycastTarget = false;
+
+        switchImg = CreateIcon(rowBtn.transform, "Switch", RoatanVisualAssets.IconToggleOnSprite, Color.white, new Vector2(364f, 0f), new Vector2(96f, 48f));
+    }
+
+    private void RefreshSettingsModalUI()
+    {
+        if (settingsTurnTimerValueLabel != null)
+        {
+            int turnSec = RoatanGameSettings.TurnTimerSeconds;
+            settingsTurnTimerValueLabel.text = RoatanGameSettings.FormatTurnTimer(turnSec);
+            settingsTurnTimerValueLabel.color = turnSec <= 0 ? new Color(0.72f, 0.86f, 0.92f) : RoatanVisualAssets.BrightGold;
+        }
+        if (settingsTurnTimerNoteLabel != null)
+        {
+            settingsTurnTimerNoteLabel.text = RoatanGameSettings.TurnTimerSeconds <= 0
+                ? "OFF in offline matches • Online uses table rules"
+                : "Steps of 5s (OFF, 5s – 60s)";
+        }
+        if (settingsAutoSkipValueLabel != null)
+        {
+            settingsAutoSkipValueLabel.text = RoatanGameSettings.FormatAutoSkip(RoatanGameSettings.AutoSkipSeconds);
+        }
+        if (settingsBotSpeedDetailLabel != null)
+        {
+            settingsBotSpeedDetailLabel.text = RoatanGameSettings.FormatBotSpeedDetail(RoatanGameSettings.BotSpeedMode);
+        }
+        foreach (KeyValuePair<BotSpeedMode, Image> kv in settingsBotSpeedBtns)
+        {
+            if (kv.Value == null) continue;
+            bool active = kv.Key == RoatanGameSettings.BotSpeedMode;
+            kv.Value.color = active ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.InactiveSlate;
+            TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+            if (lbl != null)
+            {
+                lbl.color = active ? new Color(0.06f, 0.09f, 0.13f, 1f) : Color.white;
+            }
+        }
+
+        ApplySettingsToggleVisual(settingsSfxSwitchImg, settingsSfxStatusLabel, RoatanGameSettings.SfxEnabled, "ON", "OFF");
+        if (settingsSfxVolLabel != null)
+        {
+            settingsSfxVolLabel.text = $"{RoatanGameSettings.SfxVolumePercent}%";
+        }
+        if (settingsSfxVolFillImg != null)
+        {
+            settingsSfxVolFillImg.fillAmount = Mathf.Clamp01(RoatanGameSettings.SfxVolumePercent / 100f);
+            settingsSfxVolFillImg.color = RoatanGameSettings.SfxEnabled ? RoatanVisualAssets.BrightGold : new Color(0.45f, 0.52f, 0.58f, 1f);
+        }
+
+        ApplySettingsToggleVisual(settingsHapticsSwitchImg, settingsHapticsStatusLabel, RoatanGameSettings.HapticsEnabled, "ON", "OFF");
+        ApplySettingsToggleVisual(settingsGlowSwitchImg, settingsGlowStatusLabel, RoatanGameSettings.PlayableGlowEnabled, "ON", "OFF");
+        ApplySettingsToggleVisual(settingsOneTapSwitchImg, settingsOneTapStatusLabel, RoatanGameSettings.OneTapAutoPlaySingleEnd, "ON", "OFF");
+        ApplySettingsToggleVisual(settingsMuteTalkSwitchImg, settingsMuteTalkStatusLabel, !RoatanGameSettings.MuteOpponentTableTalk, "Allowed", "Muted");
+        ApplySettingsToggleVisual(settingsDmTeamSwitchImg, settingsDmTeamStatusLabel, RoatanGameSettings.DirectMessagesTeammatesOnly, "Teammates Only", "Everyone");
+
+        string activeThemeId = RoatanGameSettings.SelectedThemeId;
+        foreach (RoatanThemeDefinition t in RoatanThemeCatalog.Themes)
+        {
+            bool isSelected = t.IsUnlocked && string.Equals(t.Id, activeThemeId, StringComparison.OrdinalIgnoreCase);
+            if (settingsThemeCardOutlines.TryGetValue(t.Id, out Image outline) && outline != null)
+            {
+                outline.color = isSelected ? RoatanVisualAssets.BrightGold : new Color(0.42f, 0.52f, 0.62f, 0.55f);
+            }
+            if (settingsThemeBadgeLabels.TryGetValue(t.Id, out TMP_Text badge) && badge != null)
+            {
+                badge.text = isSelected ? "ACTIVE" : (t.IsUnlocked ? "UNLOCKED" : "VIP / COMING SOON");
+            }
+        }
+    }
+
+    private static void ApplySettingsToggleVisual(Image switchImg, TMP_Text statusLabel, bool isPositiveOn, string onText, string offText)
+    {
+        if (switchImg != null)
+        {
+            switchImg.sprite = isPositiveOn ? RoatanVisualAssets.IconToggleOnSprite : RoatanVisualAssets.IconToggleOffSprite;
+        }
+        if (statusLabel != null)
+        {
+            statusLabel.text = isPositiveOn ? onText : offText;
+            statusLabel.color = isPositiveOn ? new Color(0.32f, 0.92f, 0.58f) : new Color(0.74f, 0.82f, 0.88f);
+        }
     }
 
     private void OnManualCheckForUpdatesClicked()

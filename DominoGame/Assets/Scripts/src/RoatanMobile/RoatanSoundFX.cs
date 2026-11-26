@@ -12,7 +12,8 @@ public class RoatanSoundFX : MonoBehaviour
     private const float DefaultShuffleDurationSeconds = 5.0f;
 
     public static RoatanSoundFX Instance { get; private set; }
-    public bool IsMuted { get; private set; }
+    public bool IsMuted => !RoatanGameSettings.SfxEnabled;
+    public float VolumeMultiplier => RoatanGameSettings.SfxVolumeScalar;
 
     [SerializeField] private AudioClip[] tilePlaceClips;
     [SerializeField] private AudioClip[] tileSlamClips;
@@ -45,7 +46,9 @@ public class RoatanSoundFX : MonoBehaviour
         }
 
         Instance = this;
-        IsMuted = PlayerPrefs.GetInt(MutePrefKey, 0) == 1;
+        RoatanGameSettings.Initialize();
+        RoatanGameSettings.SettingsChanged -= OnSettingsChanged;
+        RoatanGameSettings.SettingsChanged += OnSettingsChanged;
 
         source = gameObject.AddComponent<AudioSource>();
         source.playOnAwake = false;
@@ -157,15 +160,30 @@ public class RoatanSoundFX : MonoBehaviour
         return matched.Count > 0 ? matched.ToArray() : null;
     }
 
+    private void OnDestroy()
+    {
+        RoatanGameSettings.SettingsChanged -= OnSettingsChanged;
+    }
+
+    private void OnSettingsChanged()
+    {
+        if (IsMuted || VolumeMultiplier <= 0.001f)
+        {
+            StopShuffleAndMix();
+        }
+        else if (shuffleSource != null && shuffleSource.isPlaying)
+        {
+            shuffleSource.volume = Mathf.Clamp01(0.88f * VolumeMultiplier);
+        }
+    }
+
     public void ToggleMute()
     {
-        IsMuted = !IsMuted;
+        RoatanGameSettings.SetSfxEnabled(IsMuted);
         if (IsMuted)
         {
             StopShuffleAndMix();
         }
-        PlayerPrefs.SetInt(MutePrefKey, IsMuted ? 1 : 0);
-        PlayerPrefs.Save();
     }
 
     public float GetShuffleClipDuration()
@@ -199,14 +217,15 @@ public class RoatanSoundFX : MonoBehaviour
 
     public void PlayShuffleAndMix()
     {
-        if (IsMuted || shuffleSource == null) return;
+        float volScale = VolumeMultiplier;
+        if (IsMuted || volScale <= 0.001f || shuffleSource == null) return;
         AudioClip clip = shuffleMixClip != null ? shuffleMixClip : fallbackShuffleClip;
         if (clip == null) return;
 
         shuffleSource.Stop();
         shuffleSource.pitch = 1.0f;
         shuffleSource.clip = clip;
-        shuffleSource.volume = 0.88f;
+        shuffleSource.volume = Mathf.Clamp01(0.88f * volScale);
         shuffleSource.Play();
     }
 
@@ -232,28 +251,31 @@ public class RoatanSoundFX : MonoBehaviour
 
     private void PlayClipWithSubtlePitch(AudioClip clip, float baseVolume, float minPitch, float maxPitch)
     {
-        if (IsMuted || clip == null || source == null) return;
+        float volScale = VolumeMultiplier;
+        if (IsMuted || volScale <= 0.001f || clip == null || source == null) return;
         source.pitch = Random.Range(minPitch, maxPitch);
-        float vol = Mathf.Clamp01(baseVolume * Random.Range(0.92f, 1.00f));
+        float vol = Mathf.Clamp01(baseVolume * volScale * Random.Range(0.92f, 1.00f));
         source.PlayOneShot(clip, vol);
     }
 
     private void PlayRandomized(AudioClip[] clips, float baseVolume)
     {
-        if (IsMuted || clips == null || clips.Length == 0 || source == null) return;
+        float volScale = VolumeMultiplier;
+        if (IsMuted || volScale <= 0.001f || clips == null || clips.Length == 0 || source == null) return;
         AudioClip chosen = clips[Random.Range(0, clips.Length)];
         if (chosen == null) return;
 
         source.pitch = Random.Range(0.94f, 1.06f);
-        float vol = Mathf.Clamp01(baseVolume * Random.Range(0.90f, 1.00f));
+        float vol = Mathf.Clamp01(baseVolume * volScale * Random.Range(0.90f, 1.00f));
         source.PlayOneShot(chosen, vol);
     }
 
     private void PlayFixed(AudioClip clip, float volume)
     {
-        if (IsMuted || clip == null || source == null) return;
+        float volScale = VolumeMultiplier;
+        if (IsMuted || volScale <= 0.001f || clip == null || source == null) return;
         source.pitch = 1.0f;
-        source.PlayOneShot(clip, volume);
+        source.PlayOneShot(clip, Mathf.Clamp01(volume * volScale));
     }
 
     private static AudioClip SynthesizeTableShuffleFallback()

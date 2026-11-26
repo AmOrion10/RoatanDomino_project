@@ -40,6 +40,15 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
         [JsonProperty(PropertyName = "oop")]
         public bool OneOnePlayoff { get; set; }
 
+        [JsonProperty(PropertyName = "tts", NullValueHandling = NullValueHandling.Ignore)]
+        public int? TurnTimerSeconds { get; set; }
+
+        [JsonProperty(PropertyName = "ass", NullValueHandling = NullValueHandling.Ignore)]
+        public int? AutoSkipSeconds { get; set; }
+
+        [JsonProperty(PropertyName = "bsm", NullValueHandling = NullValueHandling.Ignore)]
+        public BotSpeedMode? BotSpeedMode { get; set; }
+
         [JsonProperty(PropertyName = "hn")]
         public int HandNumber { get; set; }
 

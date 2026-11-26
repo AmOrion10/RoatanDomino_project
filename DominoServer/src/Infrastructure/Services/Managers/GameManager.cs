@@ -45,13 +45,25 @@ public class GameManager(IChatManager chatManager) : IGameManager
 
         GameMode mode = lobby.Ranked ? GameMode.Ranked : GameMode.UnRanked;
         Game game;
-        if (lobby.TableStyle.HasValue || lobby.MatchFormat.HasValue || lobby.OneOnePlayoff.HasValue || hasBots)
+        if (lobby.TableStyle.HasValue || lobby.MatchFormat.HasValue || lobby.OneOnePlayoff.HasValue ||
+            lobby.TurnTimerSeconds.HasValue || lobby.AutoSkipSeconds.HasValue || lobby.BotSpeedMode.HasValue || hasBots)
         {
             TableStyle tableStyle = lobby.TableStyle ?? TableStyle.DRAW;
             MatchFormat matchFormat = lobby.MatchFormat ?? MatchFormat.CUT_THROAT;
             bool isTeam2v2 = players.Count == 4 && matchFormat != MatchFormat.CUT_THROAT;
             bool oneOnePlayoff = lobby.OneOnePlayoff ?? false;
-            game = new Game(lobby.Id, players, mode, tableStyle, matchFormat, seed, isTeam2v2: isTeam2v2, oneOnePlayoff: oneOnePlayoff)
+            game = new Game(
+                lobby.Id,
+                players,
+                mode,
+                tableStyle,
+                matchFormat,
+                seed,
+                isTeam2v2: isTeam2v2,
+                oneOnePlayoff: oneOnePlayoff,
+                turnTimerSeconds: lobby.TurnTimerSeconds,
+                autoSkipSeconds: lobby.AutoSkipSeconds,
+                botSpeedMode: lobby.BotSpeedMode)
             {
                 ChatId = chatManager.CreateChat("Game"),
                 LobbyId = lobby.Id,
