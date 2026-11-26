@@ -16,6 +16,7 @@ public static class RoatanVisualAssets
     public static Sprite RoatanIslandMapSprite { get; private set; }
     public static Sprite SunsetReefGlowSprite { get; private set; }
     public static Sprite CoconutPalmSprite { get; private set; }
+    public static Sprite NotificationBellSprite { get; private set; }
 
     private static readonly Dictionary<string, Sprite> DominoFaceCache = new Dictionary<string, Sprite>();
 
@@ -27,6 +28,8 @@ public static class RoatanVisualAssets
     public static readonly Color IslandGold = new Color(0.95f, 0.74f, 0.24f, 1f);
     public static readonly Color AmberHighlight = new Color(0.95f, 0.62f, 0.12f, 1f);
     public static readonly Color SunsetCoral = new Color(0.91f, 0.38f, 0.28f, 1f);
+    public static readonly Color NotificationGold = new Color(1f, 0.722f, 0f, 1f);     // #FFB800
+    public static readonly Color NotificationCoral = new Color(1f, 0.322f, 0.322f, 1f); // #FF5252
     public static readonly Color PalmGreen = new Color(0.14f, 0.66f, 0.39f, 1f);
     public static readonly Color IvoryTile = new Color(0.98f, 0.96f, 0.91f, 1f);
     public static readonly Color DarkSlate = new Color(0.08f, 0.13f, 0.19f, 0.95f);
@@ -47,6 +50,7 @@ public static class RoatanVisualAssets
         RoatanIslandMapSprite = LoadOrCreateRoatanIslandMapSprite();
         SunsetReefGlowSprite = CreateSunsetReefGlowSprite(512, 256);
         CoconutPalmSprite = CreateCoconutPalmSprite(256, 256);
+        NotificationBellSprite = CreateNotificationBellSprite(96);
     }
 
     public static Sprite GetDominoSprite(int topPip, int bottomPip)
@@ -603,6 +607,66 @@ public static class RoatanVisualAssets
         tex.SetPixels(pixels);
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    private static Sprite CreateNotificationBellSprite(int size)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        Color[] pixels = new Color[size * size];
+
+        float aa = 1.6f / size;
+
+        for (int y = 0; y < size; y++)
+        {
+            float ny = (y + 0.5f) / size;
+            for (int x = 0; x < size; x++)
+            {
+                float nx = (x + 0.5f) / size;
+                float alpha = 0f;
+
+                // 1. Top hanger knob at crown of bell
+                float dKnob = Vector2.Distance(new Vector2(nx, ny), new Vector2(0.5f, 0.87f));
+                alpha = Mathf.Max(alpha, Mathf.Clamp01((0.068f - dKnob) / aa + 0.5f));
+
+                // 2. Upper rounded bell dome
+                if (ny >= 0.56f)
+                {
+                    float ex = (nx - 0.5f) / 0.24f;
+                    float ey = (ny - 0.56f) / 0.27f;
+                    float dDome = (Mathf.Sqrt(ex * ex + ey * ey) - 1f) * 0.255f;
+                    alpha = Mathf.Max(alpha, Mathf.Clamp01(-dDome / aa + 0.5f));
+                }
+
+                // 3. Smoothly flared bell body waist between dome and rim
+                if (ny >= 0.27f && ny <= 0.58f)
+                {
+                    float t = Mathf.Clamp01((0.56f - ny) / 0.29f);
+                    float halfW = 0.24f + 0.125f * t * t;
+                    float dx = Mathf.Abs(nx - 0.5f) - halfW;
+                    float dy = Mathf.Max(0.27f - ny, ny - 0.57f);
+                    float dBody = Mathf.Max(dx, dy);
+                    alpha = Mathf.Max(alpha, Mathf.Clamp01(-dBody / aa + 0.5f));
+                }
+
+                // 4. Rounded flared bottom lip / rim capsule
+                float lipClampedX = Mathf.Clamp(nx, 0.14f, 0.86f);
+                float dLip = Vector2.Distance(new Vector2(nx, ny), new Vector2(lipClampedX, 0.27f));
+                alpha = Mathf.Max(alpha, Mathf.Clamp01((0.048f - dLip) / aa + 0.5f));
+
+                // 5. Clapper bead cleanly separated below the bell rim
+                float dClapper = Vector2.Distance(new Vector2(nx, ny), new Vector2(0.5f, 0.135f));
+                alpha = Mathf.Max(alpha, Mathf.Clamp01((0.072f - dClapper) / aa + 0.5f));
+
+                // Subtle vertical sheen so tinting with gold/coral looks rich and dimensional
+                float shade = Mathf.Lerp(0.88f, 1.0f, Mathf.Clamp01((ny - 0.12f) / 0.78f));
+                pixels[y * size + x] = new Color(shade, shade, shade, alpha);
+            }
+        }
+
+        tex.SetPixels(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
     private static void StampSoftDisc(float[] alphaBuf, int w, int h, Vector2 center, float radius)

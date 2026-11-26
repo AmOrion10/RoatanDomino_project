@@ -365,6 +365,12 @@ public class RoatanOnlineController : MonoBehaviour
     private Image chatDmSubTabImg;
     private TMP_Text chatTeamSubTabLabel;
     private TMP_Text chatDmSubTabLabel;
+    private GameObject hubChatBellBadgeObj;
+    private Image hubChatBellGlowImg;
+    private Image hubChatBellIconImg;
+    private GameObject chatTeamUnreadBadgeObj;
+    private GameObject chatDmUnreadBadgeObj;
+    private float chatNotifPulsePhase;
     private TMP_Text chatActiveChannelHeader;
     private RectTransform chatDmPartnersContent;
     private GameObject chatDmPartnersStripObj;
@@ -1326,6 +1332,7 @@ public class RoatanOnlineController : MonoBehaviour
         unreadDmCountByUserId.Clear();
         activeDmPartnerUserId = 0;
         activeDmPartnerUsername = string.Empty;
+        UpdateChatTabUnreadBadges();
         editTeamDraftTeamId = -1;
         if (challengeTeamModal != null) challengeTeamModal.SetActive(false);
         if (incomingTeamChallengeModal != null) incomingTeamChallengeModal.SetActive(false);
@@ -2332,6 +2339,44 @@ public class RoatanOnlineController : MonoBehaviour
             if (readyPromptBannerBg != null)
             {
                 readyPromptBannerBg.color = Color.Lerp(new Color(0.76f, 0.34f, 0.12f, 0.96f), new Color(0.92f, 0.54f, 0.14f, 0.98f), wave);
+            }
+        }
+
+        // Subtle pulse & gentle ring animation on unread Chat bell icon and sub-tab '!' badges
+        if (hubView != null && hubView.activeSelf && (unreadTeamChatCount > 0 || GetTotalUnreadDmCount() > 0))
+        {
+            chatNotifPulsePhase += Time.deltaTime * 4.4f;
+            float pulse = 0.5f + 0.5f * Mathf.Sin(chatNotifPulsePhase);
+
+            if (hubChatBellBadgeObj != null && hubChatBellBadgeObj.activeSelf)
+            {
+                float badgeScale = 1.0f + 0.10f * pulse;
+                hubChatBellBadgeObj.transform.localScale = new Vector3(badgeScale, badgeScale, 1f);
+                if (hubChatBellIconImg != null)
+                {
+                    float swingDeg = Mathf.Sin(chatNotifPulsePhase * 1.5f) * 10f;
+                    hubChatBellIconImg.rectTransform.localRotation = Quaternion.Euler(0f, 0f, swingDeg);
+                    hubChatBellIconImg.color = Color.Lerp(RoatanVisualAssets.NotificationGold, new Color(1f, 0.88f, 0.36f, 1f), pulse * 0.65f);
+                }
+                if (hubChatBellGlowImg != null)
+                {
+                    Color glow = Color.Lerp(RoatanVisualAssets.NotificationCoral, RoatanVisualAssets.NotificationGold, pulse * 0.45f);
+                    glow.a = Mathf.Lerp(0.55f, 0.98f, pulse);
+                    hubChatBellGlowImg.color = glow;
+                }
+            }
+
+            if (hubChatViewObj != null && hubChatViewObj.activeSelf)
+            {
+                float subScale = 1.0f + 0.08f * pulse;
+                if (chatTeamUnreadBadgeObj != null && chatTeamUnreadBadgeObj.activeSelf)
+                {
+                    chatTeamUnreadBadgeObj.transform.localScale = new Vector3(subScale, subScale, 1f);
+                }
+                if (chatDmUnreadBadgeObj != null && chatDmUnreadBadgeObj.activeSelf)
+                {
+                    chatDmUnreadBadgeObj.transform.localScale = new Vector3(subScale, subScale, 1f);
+                }
             }
         }
 
@@ -4009,6 +4054,8 @@ public class RoatanOnlineController : MonoBehaviour
         Button chatTabBtn = CreatePillButton(listCard.transform, "TabSocialChat", "Chat", new Color(0.14f, 0.22f, 0.28f, 1f), new Vector2(228f, 314f), new Vector2(142f, 56f), 17, () => SelectHubBrowserTab(HubBrowserTab.Chat));
         hubChatTabImg = chatTabBtn.GetComponent<Image>();
         hubChatTabLabel = chatTabBtn.GetComponentInChildren<TMP_Text>();
+        hubChatBellBadgeObj = CreateChatBellBadge(chatTabBtn.transform, out hubChatBellGlowImg, out hubChatBellIconImg);
+        hubChatBellBadgeObj.SetActive(false);
 
         Button refreshBtn = CreatePillButton(listCard.transform, "BtnRefreshTables", "Refresh", new Color(0.10f, 0.34f, 0.42f, 1f), new Vector2(382f, 314f), new Vector2(124f, 56f), 16, () =>
         {
@@ -4044,6 +4091,8 @@ public class RoatanOnlineController : MonoBehaviour
         });
         chatTeamSubTabImg = chatTeamBtn.GetComponent<Image>();
         chatTeamSubTabLabel = chatTeamBtn.GetComponentInChildren<TMP_Text>();
+        chatTeamUnreadBadgeObj = CreateExclamationBadge(chatTeamBtn.transform, "TeamChatUnreadBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 0.5f), new Vector2(-24f, 0f), 30f);
+        chatTeamUnreadBadgeObj.SetActive(false);
 
         Button chatDmBtn = CreatePillButton(hubChatViewObj.transform, "BtnChatDmChannel", "Direct Messages", new Color(0.14f, 0.22f, 0.28f, 1f), new Vector2(224f, 276f), new Vector2(436f, 44f), 19, () =>
         {
@@ -4052,6 +4101,8 @@ public class RoatanOnlineController : MonoBehaviour
         });
         chatDmSubTabImg = chatDmBtn.GetComponent<Image>();
         chatDmSubTabLabel = chatDmBtn.GetComponentInChildren<TMP_Text>();
+        chatDmUnreadBadgeObj = CreateExclamationBadge(chatDmBtn.transform, "DmUnreadBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 0.5f), new Vector2(-24f, 0f), 30f);
+        chatDmUnreadBadgeObj.SetActive(false);
 
         GameObject chatHdrBar = CreateCard(hubChatViewObj.transform, "ChatChannelHeader", new Color(0.04f, 0.13f, 0.18f, 0.92f), new Vector2(0f, 224f), new Vector2(892f, 40f));
         chatActiveChannelHeader = CreateText(chatHdrBar.transform, "HeaderTxt", "TEAM CHAT", 18, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(856f, 32f));
@@ -4971,6 +5022,22 @@ public class RoatanOnlineController : MonoBehaviour
         {
             SetServerSettingsExpanded(false);
         }
+        if (target == hubView)
+        {
+            if (activeHubTab == HubBrowserTab.Chat)
+            {
+                if (chatShowingDirectMessages)
+                {
+                    EnsureActiveDmPartnerForViewing(preferUnreadPartner: false);
+                }
+                ClearCurrentChatChannelUnread();
+                RefreshChatTabUI();
+            }
+            else
+            {
+                UpdateChatTabUnreadBadges();
+            }
+        }
     }
 
     private void SelectAuthTab(bool isSignIn)
@@ -5090,7 +5157,7 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
-    private void SelectHubBrowserTab(HubBrowserTab tab)
+    private void SelectHubBrowserTab(HubBrowserTab tab, bool autoSelectUnreadDm = true)
     {
         activeHubTab = tab;
         if (hubTablesScrollObj != null) hubTablesScrollObj.SetActive(tab == HubBrowserTab.Tables);
@@ -5140,6 +5207,10 @@ public class RoatanOnlineController : MonoBehaviour
             if (myTeamDetails?.TeamInfo == null && !chatShowingDirectMessages)
             {
                 chatShowingDirectMessages = true;
+            }
+            if (chatShowingDirectMessages)
+            {
+                EnsureActiveDmPartnerForViewing(preferUnreadPartner: autoSelectUnreadDm);
             }
             ClearCurrentChatChannelUnread();
             RefreshChatTabUI();
@@ -6894,6 +6965,10 @@ public class RoatanOnlineController : MonoBehaviour
     private void SelectChatChannel(bool showDirectMessages)
     {
         chatShowingDirectMessages = showDirectMessages;
+        if (chatShowingDirectMessages)
+        {
+            EnsureActiveDmPartnerForViewing(preferUnreadPartner: true);
+        }
         ClearCurrentChatChannelUnread();
         RefreshChatTabUI();
     }
@@ -6912,7 +6987,7 @@ public class RoatanOnlineController : MonoBehaviour
         chatShowingDirectMessages = true;
         unreadDmCountByUserId[partnerUserId] = 0;
         ShowSubView(hubView);
-        SelectHubBrowserTab(HubBrowserTab.Chat);
+        SelectHubBrowserTab(HubBrowserTab.Chat, autoSelectUnreadDm: false);
         if (EnsureConnectedForRequest())
         {
             subscribedClient.AddToSendQueue(MessageFrameBuilder.GetChatHistoryFrame(new GetChatHistoryDto
@@ -7003,10 +7078,11 @@ public class RoatanOnlineController : MonoBehaviour
         if (msg == null) return;
         long selfId = subscribedClient?.User != null ? subscribedClient.User.Id : -1;
         bool isFromMe = msg.SenderUserId == selfId;
-        bool isViewingNow = hubView != null && hubView.activeSelf && activeHubTab == HubBrowserTab.Chat &&
+        bool isOnlineHubVisible = onlineRoot != null && onlineRoot.activeSelf && hubView != null && hubView.activeSelf;
+        bool isViewingNow = isOnlineHubVisible && activeHubTab == HubBrowserTab.Chat &&
                             ((msg.ChannelType == SocialChatChannelType.Team && !chatShowingDirectMessages) ||
                              (msg.ChannelType == SocialChatChannelType.Direct && chatShowingDirectMessages &&
-                              (msg.SenderUserId == activeDmPartnerUserId || msg.RecipientUserId == activeDmPartnerUserId)));
+                              msg.SenderUserId == activeDmPartnerUserId));
 
         AppendChatMessageIfNew(msg, countAsUnread: !isFromMe && !isViewingNow);
         UpdateChatTabUnreadBadges();
@@ -7052,6 +7128,37 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private int GetTotalUnreadDmCount()
+    {
+        int total = 0;
+        foreach (KeyValuePair<long, int> kv in unreadDmCountByUserId)
+        {
+            if (kv.Value > 0) total += kv.Value;
+        }
+        return total;
+    }
+
+    private void EnsureActiveDmPartnerForViewing(bool preferUnreadPartner)
+    {
+        int currentPartnerUnread = activeDmPartnerUserId > 0 &&
+            unreadDmCountByUserId.TryGetValue(activeDmPartnerUserId, out int curUnread) ? curUnread : 0;
+
+        if (activeDmPartnerUserId <= 0 || (preferUnreadPartner && currentPartnerUnread <= 0))
+        {
+            foreach (KeyValuePair<long, int> kv in unreadDmCountByUserId)
+            {
+                if (kv.Value > 0)
+                {
+                    activeDmPartnerUserId = kv.Key;
+                    activeDmPartnerUsername = dmPartnerNamesByUserId.TryGetValue(kv.Key, out string name) && !string.IsNullOrWhiteSpace(name)
+                        ? name
+                        : $"Player {kv.Key}";
+                    return;
+                }
+            }
+        }
+    }
+
     private void ClearCurrentChatChannelUnread()
     {
         if (!chatShowingDirectMessages)
@@ -7067,20 +7174,51 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void UpdateChatTabUnreadBadges()
     {
-        int totalDmUnread = unreadDmCountByUserId.Values.Sum();
-        int totalUnread = unreadTeamChatCount + totalDmUnread;
+        int totalDmUnread = GetTotalUnreadDmCount();
+        bool hasTeamUnread = unreadTeamChatCount > 0;
+        bool hasDmUnread = totalDmUnread > 0;
+        bool hasAnyUnread = hasTeamUnread || hasDmUnread;
 
         if (hubChatTabLabel != null)
         {
-            hubChatTabLabel.text = totalUnread > 0 ? $"Chat ({totalUnread})" : "Chat";
+            hubChatTabLabel.text = "Chat";
+        }
+        if (hubChatBellBadgeObj != null)
+        {
+            hubChatBellBadgeObj.SetActive(hasAnyUnread);
+            if (!hasAnyUnread)
+            {
+                hubChatBellBadgeObj.transform.localScale = Vector3.one;
+                if (hubChatBellIconImg != null)
+                {
+                    hubChatBellIconImg.rectTransform.localRotation = Quaternion.identity;
+                    hubChatBellIconImg.color = RoatanVisualAssets.NotificationGold;
+                }
+            }
         }
         if (chatTeamSubTabLabel != null)
         {
-            chatTeamSubTabLabel.text = unreadTeamChatCount > 0 ? $"Team Chat ({unreadTeamChatCount})" : "Team Chat";
+            chatTeamSubTabLabel.text = hasTeamUnread ? $"Team Chat ({unreadTeamChatCount})" : "Team Chat";
+        }
+        if (chatTeamUnreadBadgeObj != null)
+        {
+            chatTeamUnreadBadgeObj.SetActive(hasTeamUnread);
+            if (!hasTeamUnread)
+            {
+                chatTeamUnreadBadgeObj.transform.localScale = Vector3.one;
+            }
         }
         if (chatDmSubTabLabel != null)
         {
-            chatDmSubTabLabel.text = totalDmUnread > 0 ? $"Direct Messages ({totalDmUnread})" : "Direct Messages";
+            chatDmSubTabLabel.text = hasDmUnread ? $"Direct Messages ({totalDmUnread})" : "Direct Messages";
+        }
+        if (chatDmUnreadBadgeObj != null)
+        {
+            chatDmUnreadBadgeObj.SetActive(hasDmUnread);
+            if (!hasDmUnread)
+            {
+                chatDmUnreadBadgeObj.transform.localScale = Vector3.one;
+            }
         }
     }
 
@@ -7184,21 +7322,35 @@ public class RoatanOnlineController : MonoBehaviour
             }
         }
 
-        if (activeDmPartnerUserId <= 0 && partners.Count > 0)
+        List<KeyValuePair<long, string>> orderedPartners = partners
+            .OrderByDescending(kv => unreadDmCountByUserId.TryGetValue(kv.Key, out int u) && u > 0 ? 2 : (kv.Key == activeDmPartnerUserId ? 1 : 0))
+            .ToList();
+
+        if (activeDmPartnerUserId <= 0 && orderedPartners.Count > 0)
         {
-            KeyValuePair<long, string> first = partners.First();
+            KeyValuePair<long, string> first = orderedPartners[0];
             activeDmPartnerUserId = first.Key;
             activeDmPartnerUsername = first.Value;
+            bool isViewingDmNow = onlineRoot != null && onlineRoot.activeSelf &&
+                                  hubView != null && hubView.activeSelf &&
+                                  activeHubTab == HubBrowserTab.Chat && chatShowingDirectMessages;
+            if (isViewingDmNow && unreadDmCountByUserId.TryGetValue(activeDmPartnerUserId, out int firstUnread) && firstUnread > 0)
+            {
+                unreadDmCountByUserId[activeDmPartnerUserId] = 0;
+                UpdateChatTabUnreadBadges();
+            }
         }
 
-        foreach (KeyValuePair<long, string> kv in partners.Take(6))
+        foreach (KeyValuePair<long, string> kv in orderedPartners.Take(6))
         {
             long partnerId = kv.Key;
             string partnerName = kv.Value;
             int unread = unreadDmCountByUserId.TryGetValue(partnerId, out int u) ? u : 0;
             bool selected = partnerId == activeDmPartnerUserId;
             string label = unread > 0 ? $"{partnerName} ({unread})" : partnerName;
-            Color bg = selected ? RoatanVisualAssets.IslandGold : new Color(0.12f, 0.25f, 0.32f, 1f);
+            Color bg = selected
+                ? RoatanVisualAssets.IslandGold
+                : (unread > 0 ? new Color(0.56f, 0.21f, 0.18f, 1f) : new Color(0.12f, 0.25f, 0.32f, 1f));
 
             Button chipBtn = CreatePillButton(chatDmPartnersContent, $"DmChip_{partnerId}", label, bg, Vector2.zero, new Vector2(148f, 42f), 16, () =>
             {
@@ -7210,6 +7362,10 @@ public class RoatanOnlineController : MonoBehaviour
             {
                 TMP_Text lbl = chipBtn.GetComponentInChildren<TMP_Text>();
                 if (lbl != null) lbl.color = new Color(0.08f, 0.10f, 0.12f, 1f);
+            }
+            else if (unread > 0)
+            {
+                CreateExclamationBadge(chipBtn.transform, "UnreadDmChipBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 1f), new Vector2(-4f, -4f), 22f);
             }
             spawnedChatPartnerChips.Add(chipBtn.gameObject);
         }
@@ -8241,6 +8397,90 @@ public class RoatanOnlineController : MonoBehaviour
         TMP_Text txt = CreateText(obj.transform, "Label", label, fontSize, FontStyles.Bold, Color.white, Vector2.zero, size - new Vector2(18f, 10f));
         txt.raycastTarget = false;
         return btn;
+    }
+
+    private GameObject CreateChatBellBadge(Transform parent, out Image glowImg, out Image bellIconImg)
+    {
+        GameObject root = new GameObject("ChatUnreadBellBadge");
+        root.transform.SetParent(parent, false);
+        RectTransform rootRect = root.AddComponent<RectTransform>();
+        rootRect.anchorMin = new Vector2(1f, 1f);
+        rootRect.anchorMax = new Vector2(1f, 1f);
+        rootRect.pivot = new Vector2(0.5f, 0.5f);
+        rootRect.anchoredPosition = new Vector2(-6f, -2f);
+        rootRect.sizeDelta = new Vector2(36f, 36f);
+
+        // Soft pulsing outer coral/gold highlight ring
+        GameObject glowObj = new GameObject("GlowRing");
+        glowObj.transform.SetParent(root.transform, false);
+        RectTransform glowRect = glowObj.AddComponent<RectTransform>();
+        glowRect.anchoredPosition = Vector2.zero;
+        glowRect.sizeDelta = new Vector2(38f, 38f);
+        glowImg = glowObj.AddComponent<Image>();
+        glowImg.sprite = RoatanVisualAssets.CircleSprite;
+        glowImg.color = RoatanVisualAssets.NotificationCoral;
+        glowImg.raycastTarget = false;
+
+        // Crisp dark slate disc for high contrast against both inactive slate and active lagoon tabs
+        GameObject discObj = new GameObject("BackingDisc");
+        discObj.transform.SetParent(root.transform, false);
+        RectTransform discRect = discObj.AddComponent<RectTransform>();
+        discRect.anchoredPosition = Vector2.zero;
+        discRect.sizeDelta = new Vector2(32f, 32f);
+        Image discImg = discObj.AddComponent<Image>();
+        discImg.sprite = RoatanVisualAssets.CircleSprite;
+        discImg.color = new Color(0.06f, 0.12f, 0.18f, 0.98f);
+        discImg.raycastTarget = false;
+
+        // Colored gold/amber bell icon (#FFB800)
+        GameObject bellObj = new GameObject("BellIcon");
+        bellObj.transform.SetParent(root.transform, false);
+        RectTransform bellRect = bellObj.AddComponent<RectTransform>();
+        bellRect.anchoredPosition = Vector2.zero;
+        bellRect.sizeDelta = new Vector2(24f, 24f);
+        bellIconImg = bellObj.AddComponent<Image>();
+        bellIconImg.sprite = RoatanVisualAssets.NotificationBellSprite;
+        bellIconImg.color = RoatanVisualAssets.NotificationGold;
+        bellIconImg.raycastTarget = false;
+
+        return root;
+    }
+
+    private GameObject CreateExclamationBadge(Transform parent, string name, Color badgeColor, Vector2 anchor, Vector2 anchoredPos, float diameter)
+    {
+        GameObject root = new GameObject(name);
+        root.transform.SetParent(parent, false);
+        RectTransform rootRect = root.AddComponent<RectTransform>();
+        rootRect.anchorMin = anchor;
+        rootRect.anchorMax = anchor;
+        rootRect.pivot = new Vector2(0.5f, 0.5f);
+        rootRect.anchoredPosition = anchoredPos;
+        rootRect.sizeDelta = new Vector2(diameter, diameter);
+
+        // Dark outer outline for clean separation on active/inactive buttons
+        Image outlineImg = root.AddComponent<Image>();
+        outlineImg.sprite = RoatanVisualAssets.CircleSprite;
+        outlineImg.color = new Color(0.05f, 0.11f, 0.16f, 0.96f);
+        outlineImg.raycastTarget = false;
+
+        // Inner vivid coral-red (#FF5252) circle
+        GameObject fillObj = new GameObject("Fill");
+        fillObj.transform.SetParent(root.transform, false);
+        RectTransform fillRect = fillObj.AddComponent<RectTransform>();
+        fillRect.anchoredPosition = Vector2.zero;
+        fillRect.sizeDelta = new Vector2(diameter - 4f, diameter - 4f);
+        Image fillImg = fillObj.AddComponent<Image>();
+        fillImg.sprite = RoatanVisualAssets.CircleSprite;
+        fillImg.color = badgeColor;
+        fillImg.raycastTarget = false;
+
+        // Bold white exclamation mark
+        int fontSize = Mathf.Max(14, Mathf.RoundToInt(diameter * 0.68f));
+        TMP_Text bangTxt = CreateText(fillObj.transform, "Bang", "!", fontSize, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(diameter, diameter));
+        bangTxt.raycastTarget = false;
+        bangTxt.enableWordWrapping = false;
+
+        return root;
     }
 
     private TMP_InputField CreateInputField(Transform parent, string name, string placeholder, string initialValue, Vector2 pos, Vector2 size, bool isPassword = false)
