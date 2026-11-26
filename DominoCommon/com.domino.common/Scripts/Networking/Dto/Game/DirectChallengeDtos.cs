@@ -67,6 +67,9 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
         [JsonProperty(PropertyName = "tc", NullValueHandling = NullValueHandling.Ignore)]
         public string TableCode { get; set; }
 
+        [JsonProperty(PropertyName = "gid", NullValueHandling = NullValueHandling.Ignore)]
+        public int? GameId { get; set; }
+
         [JsonProperty(PropertyName = "s")]
         public DirectChallengeStatus Status { get; set; } = DirectChallengeStatus.Pending;
 
@@ -84,5 +87,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "tb", NullValueHandling = NullValueHandling.Ignore)]
         public LobbyDto Table { get; set; }
+
+        [JsonProperty(PropertyName = "sn", NullValueHandling = NullValueHandling.Ignore)]
+        public RejoinMatchSnapshotDto MatchSnapshot { get; set; }
     }
 }

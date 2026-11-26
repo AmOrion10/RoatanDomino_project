@@ -72,5 +72,17 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "pl")]
         public List<PlayerDto> Players { get; set; } = new List<PlayerDto>();
+
+        [JsonProperty(PropertyName = "sv", NullValueHandling = NullValueHandling.Ignore)]
+        public long StateVersion { get; set; }
+
+        [JsonProperty(PropertyName = "ol", NullValueHandling = NullValueHandling.Ignore)]
+        public int? OpenEndLeft { get; set; }
+
+        [JsonProperty(PropertyName = "or", NullValueHandling = NullValueHandling.Ignore)]
+        public int? OpenEndRight { get; set; }
+
+        [JsonProperty(PropertyName = "sc", NullValueHandling = NullValueHandling.Ignore)]
+        public int SpectatorCount { get; set; }
     }
 }

@@ -1,5 +1,6 @@
 using Application;
 using Application.Common;
+using Application.Exceptions;
 using Application.Interfaces;
 using Application.Interfaces.Managers;
 using Application.Messages.Commands.Game;
@@ -40,6 +41,70 @@ public class GameFrameHandlers(
         handler.RegisterHandler(FrameCommandType.AbandonMatch, AbandonMatchCallback, needToBeLoggedIn: false);
         handler.RegisterHandler(FrameCommandType.JoinAsSpectator, JoinAsSpectatorCallback);
         handler.RegisterHandler(FrameCommandType.LeaveSpectator, LeaveSpectatorCallback);
+        handler.RegisterHandler(FrameCommandType.SyncMatchState, SyncMatchStateCallback);
+    }
+
+    private async Task SyncMatchStateCallback(MessageFrame frame, IClient client)
+    {
+        RejoinSessionRequestDto req = string.IsNullOrWhiteSpace(frame.Message)
+            ? new RejoinSessionRequestDto()
+            : frame.GetObjectFromMessage<RejoinSessionRequestDto>();
+
+        long userId = client.User?.Id ?? 0;
+        Game? game = gameManager.GetForClient(client);
+        if (game is null && req.MatchId > 0 && userId > 0)
+        {
+            Game? byId = gameManager.GetById(req.MatchId);
+            if (byId is not null && byId.Players.Any(p => p.Id == userId && !p.IsPermanentlyBot))
+            {
+                game = byId;
+            }
+        }
+
+        if (game is null || userId <= 0)
+        {
+            ResponseObjectDto<RejoinMatchSnapshotDto> fail = new()
+            {
+                OkResult = false,
+                ErrorType = ErrorTypes.Unknown,
+                ErrorMessage = "No active match found for your account."
+            };
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(fail, FrameCommandType.SyncMatchState)));
+            return;
+        }
+
+        GamePlayer? player = game.Players.FirstOrDefault(p => p.Id == userId && !p.IsPermanentlyBot);
+        if (player is null)
+        {
+            ResponseObjectDto<RejoinMatchSnapshotDto> fail = new()
+            {
+                OkResult = false,
+                ErrorType = ErrorTypes.Unknown,
+                ErrorMessage = "You do not have an active player seat in this match."
+            };
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(fail, FrameCommandType.SyncMatchState)));
+            return;
+        }
+
+        game.RemoveSpectator(userId);
+        if (player.IsDisconnected && !game.IsMatchOver)
+        {
+            game.RejoinPlayerByUserId(userId);
+        }
+
+        // If the match hasn't dealt yet (edge race), deal immediately so the sync snapshot always contains a real hand
+        if (!game.IsLegacyDrawAdvance && !game.HasDealtOpeningHand)
+        {
+            foreach (GamePlayer seated in game.Players)
+            {
+                seated.IsReady = true;
+            }
+            await gameServerUpdater.StartAndDealGameAsync(game.Id, skipOpeningDelay: true);
+        }
+
+        Guid authToken = tokenManager.GetTokenForClient(client);
+        ResponseObjectDto<RejoinMatchSnapshotDto> response = DtoBuilder.GetRejoinMatchSnapshotDto(game, player, authToken);
+        await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, FrameCommandType.SyncMatchState)));
     }
 
     private async Task JoinAsSpectatorCallback(MessageFrame frame, IClient client)
@@ -284,24 +349,36 @@ public class GameFrameHandlers(
         int gameId = await dispatcher.Dispatch(new PlayerReadyInGameCommand(client));
         await SendOkToClient(client, FrameCommandType.ReadyInGame);
 
+        Game? game = gameManager.GetById(gameId);
+        if (game is not null && !game.IsLegacyDrawAdvance)
+        {
+            if (game.HasDealtOpeningHand && client.User is not null)
+            {
+                GamePlayer? seatedPlayer = game.Players.FirstOrDefault(p => p.Id == client.User.Id);
+                if (seatedPlayer is not null)
+                {
+                    game.RemoveSpectator(seatedPlayer.Id);
+                    Guid authToken = tokenManager.GetTokenForClient(client);
+                    RejoinMatchSnapshotDto snapshot = DtoBuilder.GetMatchStateSnapshotDto(game, seatedPlayer, authToken);
+                    await client.SendAsync(new NetworkFrame(MessageFrameBuilder.SyncMatchStatePushFrame(snapshot)));
+                }
+                return;
+            }
+
+            if (!game.HasDealtOpeningHand)
+            {
+                await gameServerUpdater.StartAndDealGameAsync(gameId, skipOpeningDelay: true);
+                return;
+            }
+        }
+
         Timer timer = await dispatcher.Dispatch(new GetStartTimerOfGameQuery(gameId));
 
         if (!timer.HasStarted) return;
 
         TimerDto timerDto = DtoBuilder.GetTimerDto(timer);
         List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
-        foreach (IClient clientInGame in clientsInGame)
-        {
-            await clientInGame.SendAsync(new NetworkFrame(MessageFrameBuilder.GameStartingTimerFrame(timerDto)));
-        }
-
-        // For modern Roatan tables (including humans + bots), immediately deal tiles once all humans are ready
-        // so clients never hang on "Waiting for server to deal dominoes..."
-        Game? game = gameManager.GetById(gameId);
-        if (game is not null && !game.IsLegacyDrawAdvance && !game.HasDealtOpeningHand)
-        {
-            await gameServerUpdater.StartAndDealGameAsync(gameId, skipOpeningDelay: true);
-        }
+        await BroadcastToClientsAsync(clientsInGame, new NetworkFrame(MessageFrameBuilder.GameStartingTimerFrame(timerDto)));
     }
 
     private async Task PlayerPlaysCallback(MessageFrame frame, IClient client)
@@ -310,12 +387,43 @@ public class GameFrameHandlers(
 
         PlayerPlayDto dto = frame.GetObjectFromMessage<PlayerPlayDto>();
 
-        GameAction gameAction = await dispatcher.Dispatch(new NextGameActionCommand
+        GameAction gameAction;
+        try
         {
-            GameId = game.Id,
-            ActionType = dto.PlayActionType,
-            Move = dto.PlayActionType == PlayActionType.PlaceDomino ? dto.Moves : null
-        });
+            gameAction = await dispatcher.Dispatch(new NextGameActionCommand
+            {
+                GameId = game.Id,
+                ActionType = dto.PlayActionType,
+                Move = dto.PlayActionType == PlayActionType.PlaceDomino ? dto.Moves : null
+            });
+        }
+        catch (WrongPositionForDominoException ex) when (!game.IsLegacyDrawAdvance)
+        {
+            List<MessageFrame> rejectFrames =
+            [
+                MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.WrongPositionForDomino, ex.Message),
+                    FrameCommandType.PlayerPlays)
+            ];
+            if (client.User is not null)
+            {
+                GamePlayer? seated = game.Players.FirstOrDefault(p => p.Id == client.User.Id);
+                if (seated is not null)
+                {
+                    Guid authToken = tokenManager.GetTokenForClient(client);
+                    rejectFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(
+                        DtoBuilder.GetMatchStateSnapshotDto(game, seated, authToken)));
+                }
+            }
+            await client.SendAsync(new NetworkFrame(rejectFrames));
+            return;
+        }
+
+        if (dto.PlayActionType == PlayActionType.PlaceDomino && gameAction.PlacedDomino is not null)
+        {
+            dto.Moves = DtoBuilder.BuildMoveDto(gameAction.PlacedDomino);
+        }
+        dto.StateVersion = game.StateVersion;
 
         await SendOkToClient(client, FrameCommandType.PlayerPlays);
 
@@ -448,14 +556,27 @@ public class GameFrameHandlers(
             MessageFrameBuilder.NumberOfDominoPerPlayerFrame(dtoNumberDomino)
         ]);
 
-        foreach (IClient clientInGame in clientsInGame)
-        {
-            await clientInGame.SendAsync(publicPlaceFrame);
-        }
+        await BroadcastToClientsAsync(clientsInGame.Concat(GetSpectatorClients(game)), publicPlaceFrame);
+    }
 
-        foreach (IClient spectator in GetSpectatorClients(game))
+    private static Task BroadcastToClientsAsync(IEnumerable<IClient> targets, NetworkFrame frame)
+    {
+        List<Task> tasks = [];
+        foreach (IClient target in targets)
         {
-            try { await spectator.SendAsync(publicPlaceFrame); } catch { }
+            tasks.Add(SafeSendAsync(target, frame));
+        }
+        return Task.WhenAll(tasks);
+    }
+
+    private static async Task SafeSendAsync(IClient client, NetworkFrame frame)
+    {
+        try
+        {
+            await client.SendAsync(frame);
+        }
+        catch
+        {
         }
     }
 
@@ -485,27 +606,29 @@ public class GameFrameHandlers(
                 MessageFrameBuilder.NumberOfDominoPerPlayerFrame(dtoNumberDomino)
             ]);
 
+            List<Task> drawTasks = [];
             foreach (IClient clientInGame in clientsInGame)
             {
                 if (clientInGame.User!.Id == dto.IdUserPlayed)
                 {
-                    await clientInGame.SendAsync(new NetworkFrame([
+                    drawTasks.Add(SafeSendAsync(clientInGame, new NetworkFrame([
                         MessageFrameBuilder.PlayerPlaysFrame(dtoPlayerPlaying),
-                            MessageFrameBuilder.ChangePlayerTurnFrame(DtoBuilder.GetPlayerTurnDto(game, DtoBuilder.GetTimerDto(timerPerTurn))),
-                            MessageFrameBuilder.NumberOfDominoPerPlayerFrame(dtoNumberDomino)
-                    ]));
+                        MessageFrameBuilder.ChangePlayerTurnFrame(DtoBuilder.GetPlayerTurnDto(game, DtoBuilder.GetTimerDto(timerPerTurn))),
+                        MessageFrameBuilder.NumberOfDominoPerPlayerFrame(dtoNumberDomino)
+                    ])));
                 }
                 else
                 {
-                    await clientInGame.SendAsync(publicDrawFrame);
+                    drawTasks.Add(SafeSendAsync(clientInGame, publicDrawFrame));
                 }
             }
 
             // Spectators ONLY receive the concealed draw frame (no drawn domino face!)
             foreach (IClient spectator in GetSpectatorClients(game))
             {
-                try { await spectator.SendAsync(publicDrawFrame); } catch { }
+                drawTasks.Add(SafeSendAsync(spectator, publicDrawFrame));
             }
+            await Task.WhenAll(drawTasks);
         }
         else
         {
@@ -517,15 +640,7 @@ public class GameFrameHandlers(
                 MessageFrameBuilder.NumberOfDominoPerPlayerFrame(dtoNumberDomino)
             ]);
 
-            foreach (IClient clientInGame in clientsInGame)
-            {
-                await clientInGame.SendAsync(passFrame);
-            }
-
-            foreach (IClient spectator in GetSpectatorClients(game))
-            {
-                try { await spectator.SendAsync(passFrame); } catch { }
-            }
+            await BroadcastToClientsAsync(clientsInGame.Concat(GetSpectatorClients(game)), passFrame);
         }
     }
 

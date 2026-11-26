@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 
 namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 {
@@ -12,5 +12,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "m")]
         public MoveDto Moves { get; set; }
+
+        [JsonProperty(PropertyName = "sv", NullValueHandling = NullValueHandling.Ignore)]
+        public long StateVersion { get; set; }
     }
 }

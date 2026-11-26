@@ -127,5 +127,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame
 
         // Lobby Readiness Prompt
         LobbyReadyPrompt,
+
+        // Authoritative Match State Sync Push / Request
+        SyncMatchState,
     }
 }

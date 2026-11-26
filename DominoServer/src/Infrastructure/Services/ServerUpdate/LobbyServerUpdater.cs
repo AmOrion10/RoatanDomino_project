@@ -7,6 +7,7 @@ using Application.Messages.Queries.Chat;
 using Application.Messages.Queries.Lobby;
 
 using Domain;
+using Domain.Game;
 
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
@@ -91,17 +92,30 @@ public class LobbyServerUpdater(IServiceProvider serviceProvider, ISeedGenerator
 
             Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));
 
+            await dispatcher.Dispatch(new CreateGameCommand(lobbyId, seedGenerator.GetNewSeed()));
+            await dispatcher.Dispatch(new DeleteLobbyCommand(lobbyId));
+
             NetworkFrame frame = new([
                 MessageFrameBuilder.LeaveChatFrame(DtoBuilder.GetChatDto(chat)),
                 MessageFrameBuilder.LobbyTimerExpiredFrame()
             ]);
-            foreach (IClient clientInLobby in clients)
+            await Task.WhenAll(clients.Select(async clientInLobby =>
             {
-                await clientInLobby.SendAsync(frame);
-            }
+                try { await clientInLobby.SendAsync(frame); } catch { }
+            }));
 
-            await dispatcher.Dispatch(new CreateGameCommand(lobbyId, seedGenerator.GetNewSeed()));
-            await dispatcher.Dispatch(new DeleteLobbyCommand(lobbyId));
+            IGameManager? gameManager = scope.ServiceProvider.GetService<IGameManager>();
+            GameServerUpdater? gameServerUpdater = scope.ServiceProvider.GetService<GameServerUpdater>();
+            Game? createdGame = gameManager?.GetAllActiveGames().FirstOrDefault(g => g.LobbyId == lobbyId);
+            if (createdGame is not null && !createdGame.IsLegacyDrawAdvance && gameServerUpdater is not null)
+            {
+                foreach (GamePlayer seated in createdGame.Players)
+                {
+                    seated.IsReady = true;
+                    createdGame.RemoveSpectator(seated.Id);
+                }
+                await gameServerUpdater.StartAndDealGameAsync(createdGame.Id, skipOpeningDelay: true);
+            }
         }
     }
 }

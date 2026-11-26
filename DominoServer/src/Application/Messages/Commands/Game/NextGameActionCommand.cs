@@ -28,9 +28,14 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
 
         if (request.ActionType == PlayActionType.PlaceDomino)
         {
+            if (request.Move is null || request.Move.Domino is null)
+            {
+                throw new WrongPositionForDominoException("Missing domino placement payload.");
+            }
+
             if (game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0)
             {
-                GameMove move = new(new Domino(request.Move!.Domino.Side1, request.Move.Domino.Side2), request.Move.Row, request.Move.Col, request.Move.Orientation, request.Move.PlayerId);
+                GameMove move = new(new Domino(request.Move.Domino.Side1, request.Move.Domino.Side2), request.Move.Row, request.Move.Col, request.Move.Orientation, request.Move.PlayerId);
                 bool validMovement = game.PlaceDomino(move);
                 if (!validMovement) throw new WrongPositionForDominoException("Wrong position for this domino");
                 gameAction.PlacedDomino = move;
@@ -38,6 +43,10 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
                 gameAction.Type = game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0
                     ? GameActionType.NextPlayerCanPlay
                     : GameActionType.NextPlayerBlocked;
+            }
+            else if (!game.IsLegacyDrawAdvance)
+            {
+                throw new WrongPositionForDominoException("No legal placement available for current player.");
             }
         }
         else if (request.ActionType == PlayActionType.Draw)

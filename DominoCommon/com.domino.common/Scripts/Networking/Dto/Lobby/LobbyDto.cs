@@ -83,5 +83,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
 
         [JsonProperty(PropertyName = "uhn", NullValueHandling = NullValueHandling.Ignore)]
         public List<string> UnreadyHumanNames { get; set; } = new List<string>();
+
+        [JsonProperty(PropertyName = "sv", NullValueHandling = NullValueHandling.Ignore)]
+        public long StateVersion { get; set; }
     }
 }

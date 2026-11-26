@@ -155,6 +155,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             }
 
             lobby.PlayersInLobby.Add(new LobbyPlayer(player.User!) { SeatIndex = assignedSeat });
+            lobby.BumpStateVersion();
         }
 
         timerManager.UpdateTimerInLobby(lobby);
@@ -198,6 +199,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             }
 
             lobby.PlayersInLobby.Add(new LobbyPlayer(player.User!) { SeatIndex = seatIndex });
+            lobby.BumpStateVersion();
         }
         timerManager.UpdateTimerInLobby(lobby);
         chatManager.ClientJoinChat(player, lobby.ChatId);
@@ -237,6 +239,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             {
                 lobby.Creator = remainingHumans[0];
             }
+            lobby.BumpStateVersion();
         }
 
         if (shouldDelete)
@@ -264,6 +267,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             Lobby lobby = lobbies.First(l => l.Id == lobbyId);
             LobbyPlayer lobbyPlayer = lobby.PlayersInLobby.First(p => p.Id == player.User!.Id);
             lobbyPlayer.IsReady = !lobbyPlayer.IsReady;
+            lobby.BumpStateVersion();
             timerManager.UpdateTimerInLobby(lobby);
         }
     }
@@ -299,6 +303,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
 
             LobbyPlayer bot = LobbyPlayer.CreateBot(nextBotId, botName, resolvedSeat, difficulty);
             lobby.PlayersInLobby.Add(bot);
+            lobby.BumpStateVersion();
             timerManager.UpdateTimerInLobby(lobby);
             return bot;
         }
@@ -316,6 +321,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             if (bot is null || !bot.IsBot) return false;
 
             lobby.PlayersInLobby.Remove(bot);
+            lobby.BumpStateVersion();
             timerManager.UpdateTimerInLobby(lobby);
             return true;
         }

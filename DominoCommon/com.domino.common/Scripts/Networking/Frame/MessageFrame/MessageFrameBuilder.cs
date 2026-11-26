@@ -295,5 +295,11 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame
 
         public static MessageFrame LobbyReadyPromptFrame(LobbyReadyPromptDto dto)
             => new MessageFrame(FrameCommandType.LobbyReadyPrompt, dto.ToJson());
+
+        public static MessageFrame SyncMatchStateRequestFrame(RejoinSessionRequestDto dto = null)
+            => new MessageFrame(FrameCommandType.SyncMatchState, (dto ?? new RejoinSessionRequestDto()).ToJson());
+
+        public static MessageFrame SyncMatchStatePushFrame(RejoinMatchSnapshotDto dto)
+            => new MessageFrame(FrameCommandType.SyncMatchState, dto.ToJson());
     }
 }

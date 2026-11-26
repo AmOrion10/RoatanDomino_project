@@ -23,14 +23,24 @@ public class MainThread : MonoBehaviour
 
     private void Update()
     {
-        Action action;
-        lock (actionsQueue)
+        while (true)
         {
-            if (actionsQueue.Count == 0) return;
-            action = actionsQueue.Dequeue();
-        }
+            Action action;
+            lock (actionsQueue)
+            {
+                if (actionsQueue.Count == 0) return;
+                action = actionsQueue.Dequeue();
+            }
 
-        action();
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogException(ex);
+            }
+        }
     }
 
     public void AddActionToQueue(Action action)

@@ -17,5 +17,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "rtok", NullValueHandling = NullValueHandling.Ignore)]
         public string ReconnectToken { get; set; }
+
+        [JsonProperty(PropertyName = "sv", NullValueHandling = NullValueHandling.Ignore)]
+        public long StateVersion { get; set; }
     }
 }

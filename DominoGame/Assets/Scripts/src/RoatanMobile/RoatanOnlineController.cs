@@ -428,6 +428,13 @@ public class RoatanOnlineController : MonoBehaviour
     private PlayerTurnDto pendingOnlineTurnDuringShuffle;
     private PossibleMovesDto pendingOnlineMovesDuringShuffle;
 
+    // Authoritative Online State Sync & Deduplication
+    private int activeOnlineMatchId;
+    private long lastAppliedOnlineStateVersion;
+    private float onlineSyncRetryTimer;
+    private bool onlineSyncInFlight;
+    private readonly HashSet<int> spawnedOnlineBoardCellKeys = new HashSet<int>();
+
     private IClient subscribedClient;
     private bool isConnecting;
     private bool isSignedIn;
@@ -622,6 +629,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.LobbyTimerExpiredEvent += OnLobbyTimerExpired;
         eh.DominoDistrubitionEvent += OnOnlineHandDistributed;
         eh.PlayerPlaysEvent += OnOnlinePlayerPlays;
+        eh.PlayerPlaysResponseEvent += OnOnlinePlayerPlaysResponse;
         eh.ChangePlayerTurnEvent += OnOnlineTurnChanged;
         eh.PossiblesMovesEvent += OnOnlinePossibleMoves;
         eh.NumberOfDominoPerPlayerEvent += OnOnlineCountsUpdated;
@@ -675,6 +683,8 @@ public class RoatanOnlineController : MonoBehaviour
         eh.RequestAcceptTeamChallengeResponseEvent += OnRequestAcceptTeamChallengeResponse;
         eh.AcceptOpenTeamChallengeResponseEvent += OnAcceptOpenTeamChallengeResponse;
         eh.LobbyReadyPromptEvent += OnLobbyReadyPrompt;
+        eh.SyncMatchStateResponseEvent += OnSyncMatchStateResponse;
+        eh.SyncMatchStatePushEvent += OnSyncMatchStatePush;
     }
 
     private void UnsubscribeClient()
@@ -696,6 +706,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.LobbyTimerExpiredEvent -= OnLobbyTimerExpired;
         eh.DominoDistrubitionEvent -= OnOnlineHandDistributed;
         eh.PlayerPlaysEvent -= OnOnlinePlayerPlays;
+        eh.PlayerPlaysResponseEvent -= OnOnlinePlayerPlaysResponse;
         eh.ChangePlayerTurnEvent -= OnOnlineTurnChanged;
         eh.PossiblesMovesEvent -= OnOnlinePossibleMoves;
         eh.NumberOfDominoPerPlayerEvent -= OnOnlineCountsUpdated;
@@ -749,6 +760,8 @@ public class RoatanOnlineController : MonoBehaviour
         eh.RequestAcceptTeamChallengeResponseEvent -= OnRequestAcceptTeamChallengeResponse;
         eh.AcceptOpenTeamChallengeResponseEvent -= OnAcceptOpenTeamChallengeResponse;
         eh.LobbyReadyPromptEvent -= OnLobbyReadyPrompt;
+        eh.SyncMatchStateResponseEvent -= OnSyncMatchStateResponse;
+        eh.SyncMatchStatePushEvent -= OnSyncMatchStatePush;
         subscribedClient = null;
     }
 
@@ -1472,8 +1485,19 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
+        bool hasUnreadyHumans =
+            (currentLobby.UnreadyHumanIds != null && currentLobby.UnreadyHumanIds.Count > 0) ||
+            (currentLobby.Seats != null && currentLobby.Seats.Any(s => s != null && s.IsOccupied && !s.IsBot && !s.IsReady));
+
         subscribedClient.AddToSendQueue(MessageFrameBuilder.StartTableMatchFrame());
-        SetFeedback("Starting match...", RoatanVisualAssets.IslandGold);
+        if (hasUnreadyHumans)
+        {
+            SetFeedback("Waiting for all seated players to hit Ready...", RoatanVisualAssets.IslandGold);
+        }
+        else
+        {
+            SetFeedback("Starting match...", RoatanVisualAssets.IslandGold);
+        }
     }
 
     private void RequestInvitePlayer(PlayerPresenceDto target)
@@ -2233,6 +2257,11 @@ public class RoatanOnlineController : MonoBehaviour
     private void OnLobbyTimerExpired()
     {
         ClearReadyPromptBanner();
+        ClearFeedback();
+        if (onlineGameView != null && onlineGameView.activeSelf && !isSpectatingMatch && onlineHand.Count > 0)
+        {
+            return;
+        }
         EnterOnlineMatchTable();
     }
 
@@ -2240,8 +2269,15 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void EnterOnlineMatchTable()
     {
+        ClearFeedback();
+        ClearReadyPromptBanner();
         CancelOnlineShuffle();
         ClearOnlineBoardVisuals();
+        isSpectatingMatch = false;
+        spectatingGameId = 0;
+        liveSpectatorCount = 0;
+        spectatingPlayers.Clear();
+        RefreshOnlineSpectatorHUD();
         onlineHand.Clear();
         onlinePossibleMoves = null;
         onlineSelectedDomino = null;
@@ -2253,6 +2289,9 @@ public class RoatanOnlineController : MonoBehaviour
         onlineIsBotControlled = false;
         onlineBotPacingRemaining = 0f;
         onlineTurnActionDispatched = false;
+        lastAppliedOnlineStateVersion = 0;
+        onlineSyncRetryTimer = 0.8f;
+        onlineSyncInFlight = false;
         latestMatchEloBreakdown = null;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
@@ -2376,6 +2415,19 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         if (onlineGameView == null || !onlineGameView.activeSelf) return;
+
+        // Auto-recover from any missed deal frame: request full SyncMatchState every 1s if hand is still empty
+        if (!isSpectatingMatch && !onlineShufflePlaying && onlineHand.Count == 0 &&
+            (onlineEndOverlay == null || !onlineEndOverlay.activeSelf))
+        {
+            onlineSyncRetryTimer -= Time.deltaTime;
+            if (onlineSyncRetryTimer <= 0f)
+            {
+                onlineSyncRetryTimer = 1.0f;
+                RequestSyncMatchState();
+            }
+        }
+
         if (onlineShufflePlaying) return;
         if (subscribedClient?.User == null || onlineActiveUserId != subscribedClient.User.Id) return;
         if (onlineTurnActionDispatched) return;
@@ -2419,6 +2471,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnOnlineHandDistributed(HandDto dto)
     {
+        ClearFeedback();
         isSpectatingMatch = false;
         spectatingGameId = 0;
         liveSpectatorCount = 0;
@@ -2432,6 +2485,12 @@ public class RoatanOnlineController : MonoBehaviour
         onlineTurnTimerActive = false;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+
+        if (dto?.MatchId.HasValue == true)
+        {
+            activeOnlineMatchId = dto.MatchId.Value;
+        }
+        TrackIncomingStateVersion(dto?.StateVersion ?? 0);
 
         List<DominoDto> dealtHand = new List<DominoDto>();
         if (dto?.Dominoes != null)
@@ -2450,8 +2509,33 @@ public class RoatanOnlineController : MonoBehaviour
             RoatanMatchSessionStore.SaveSession(matchId, lobbyId, subscribedClient.User.Id, dto.ReconnectToken, host, port, 1800, serverUrl);
         }
 
-        onlineShufflePlaying = true;
-        onlineShuffleRoutine = StartCoroutine(PlayOnlinePreDealShuffleCoroutine(dealtHand));
+        // Apply dealt hand immediately in online play (zero 5-second blocking delay that desyncs turn timers across devices)
+        onlineShufflePlaying = false;
+        onlineShuffleRoutine = null;
+        onlineHand.AddRange(dealtHand);
+        RebuildOnlineHandUI();
+        RoatanSoundFX.Instance?.PlayShuffleAndMix();
+
+        List<PlayerPlayDto> queuedPlays = new List<PlayerPlayDto>(pendingOnlinePlaysDuringShuffle);
+        pendingOnlinePlaysDuringShuffle.Clear();
+        foreach (PlayerPlayDto queuedPlay in queuedPlays)
+        {
+            OnOnlinePlayerPlays(queuedPlay);
+        }
+
+        PlayerTurnDto queuedTurn = pendingOnlineTurnDuringShuffle;
+        pendingOnlineTurnDuringShuffle = null;
+        if (queuedTurn != null)
+        {
+            OnOnlineTurnChanged(queuedTurn);
+        }
+
+        PossibleMovesDto queuedMoves = pendingOnlineMovesDuringShuffle;
+        pendingOnlineMovesDuringShuffle = null;
+        if (queuedMoves != null)
+        {
+            OnOnlinePossibleMoves(queuedMoves);
+        }
     }
 
     private IEnumerator PlayOnlinePreDealShuffleCoroutine(List<DominoDto> dealtHand)
@@ -2503,6 +2587,63 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private void OnOnlinePlayerPlaysResponse(ResponseDto dto)
+    {
+        if (dto == null || dto.OkResult) return;
+
+        onlineTurnActionDispatched = false;
+        ClearOnlineSlots();
+        string err = FormatFriendlyError(dto, "That domino cannot be placed there.");
+        SetFeedback(err, RoatanVisualAssets.SunsetCoral);
+        RequestSyncMatchState();
+    }
+
+    private void RequestSyncMatchState()
+    {
+        if (subscribedClient == null || subscribedClient.User == null) return;
+        if (Networking.Instance == null || !Networking.Instance.IsConnected || Networking.Instance.IsOfflineMode) return;
+        if (onlineSyncInFlight) return;
+
+        onlineSyncInFlight = true;
+        subscribedClient.AddToSendQueue(MessageFrameBuilder.SyncMatchStateRequestFrame(new RejoinSessionRequestDto
+        {
+            MatchId = activeOnlineMatchId,
+            LobbyId = currentLobby != null ? currentLobby.Id : 0,
+            PlayerId = subscribedClient.User.Id
+        }));
+    }
+
+    private void TrackIncomingStateVersion(long incomingVersion)
+    {
+        if (incomingVersion <= 0) return;
+
+        if (lastAppliedOnlineStateVersion > 0 && incomingVersion > lastAppliedOnlineStateVersion + 1)
+        {
+            lastAppliedOnlineStateVersion = incomingVersion;
+            RequestSyncMatchState();
+            return;
+        }
+
+        if (incomingVersion > lastAppliedOnlineStateVersion)
+        {
+            lastAppliedOnlineStateVersion = incomingVersion;
+        }
+    }
+
+    private void OnSyncMatchStateResponse(ResponseObjectDto<RejoinMatchSnapshotDto> dto)
+    {
+        onlineSyncInFlight = false;
+        if (dto == null || !dto.OkResult || dto.Object == null) return;
+        ApplyGameStateSnapshot(dto.Object, isRejoin: false);
+    }
+
+    private void OnSyncMatchStatePush(RejoinMatchSnapshotDto snap)
+    {
+        onlineSyncInFlight = false;
+        if (snap == null) return;
+        ApplyGameStateSnapshot(snap, isRejoin: false);
+    }
+
     private void OnOnlinePlayerPlays(PlayerPlayDto dto)
     {
         if (dto == null) return;
@@ -2511,6 +2652,9 @@ public class RoatanOnlineController : MonoBehaviour
             pendingOnlinePlaysDuringShuffle.Add(dto);
             return;
         }
+
+        ClearFeedback();
+        TrackIncomingStateVersion(dto.StateVersion);
 
         if (dto.PlayActionType == PlayActionType.PlaceDomino && dto.Moves != null)
         {
@@ -2547,6 +2691,9 @@ public class RoatanOnlineController : MonoBehaviour
             pendingOnlineTurnDuringShuffle = dto;
             return;
         }
+
+        ClearFeedback();
+        TrackIncomingStateVersion(dto?.StateVersion ?? 0);
 
         onlineActiveUserId = dto.IdUserPlaying;
         onlineTurnActionDispatched = false;
@@ -3124,11 +3271,25 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void ApplyRejoinSnapshot(RejoinMatchSnapshotDto snap)
     {
+        ApplyGameStateSnapshot(snap, isRejoin: true);
+    }
+
+    private void ApplyGameStateSnapshot(RejoinMatchSnapshotDto snap, bool isRejoin)
+    {
+        if (snap == null) return;
+
+        ClearFeedback();
         CancelOnlineShuffle();
         ClearReadyPromptBanner();
+        activeOnlineMatchId = snap.MatchId;
+        if (snap.StateVersion > lastAppliedOnlineStateVersion)
+        {
+            lastAppliedOnlineStateVersion = snap.StateVersion;
+        }
+        onlineSyncInFlight = false;
         isSpectatingMatch = false;
         spectatingGameId = 0;
-        liveSpectatorCount = 0;
+        liveSpectatorCount = Math.Max(0, snap.SpectatorCount);
         spectatingPlayers.Clear();
         RefreshOnlineSpectatorHUD();
         isSignedIn = true;
@@ -3143,12 +3304,19 @@ public class RoatanOnlineController : MonoBehaviour
         };
 
         // Refresh saved session token/expiry in PlayerPrefs
-        string host = Networking.Instance != null ? Networking.Instance.CurrentHost : GetDefaultHost();
-        int port = Networking.Instance != null ? Networking.Instance.CurrentPort : 10000;
-        RoatanMatchSessionStore.SaveSession(snap.MatchId, snap.LobbyId, snap.PlayerId, snap.ReconnectToken, host, port);
+        if (!string.IsNullOrWhiteSpace(snap.ReconnectToken))
+        {
+            string host = Networking.Instance != null ? Networking.Instance.CurrentHost : GetDefaultHost();
+            int port = Networking.Instance != null ? Networking.Instance.CurrentPort : 5000;
+            string serverUrl = Networking.Instance != null ? Networking.Instance.CurrentServerUrl : GetSavedServerUrl();
+            RoatanMatchSessionStore.SaveSession(snap.MatchId, snap.LobbyId, snap.PlayerId, snap.ReconnectToken, host, port, 1800, serverUrl);
+        }
 
-        // Switch UI into Online Match view cleanly (hides Home screen if triggered on app startup)
-        onRejoinEnteredMatch?.Invoke();
+        // Switch UI into Online Match view cleanly (hides Home screen if triggered on app startup or direct challenge accept)
+        if (isRejoin)
+        {
+            onRejoinEnteredMatch?.Invoke();
+        }
         onlineRoot.SetActive(true);
         ShowSubView(onlineGameView);
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
@@ -3209,7 +3377,11 @@ public class RoatanOnlineController : MonoBehaviour
             bool hasMoves = snap.PossibleMoves != null && snap.PossibleMoves.Moves != null && snap.PossibleMoves.Moves.Count > 0;
             onlineDrawBtn.gameObject.SetActive(!hasMoves);
             onlineDrawBtn.GetComponent<Image>().color = snap.IsAutoPassTurn ? RoatanVisualAssets.SunsetCoral : RoatanVisualAssets.IslandGold;
-            onlineMatchStatus.text = "Rejoined live match! It's your turn!";
+            onlineMatchStatus.text = isRejoin
+                ? "Rejoined live match! It's your turn!"
+                : (snap.IsAutoPassTurn
+                    ? "No valid move — tap Pass or wait 5s for Auto-Pass (no penalty)"
+                    : "Your turn! Tap a glowing domino to place.");
         }
         else
         {
@@ -3217,16 +3389,30 @@ public class RoatanOnlineController : MonoBehaviour
             if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
             onlineDrawBtn.gameObject.SetActive(false);
             string activeName = snap.Players?.FirstOrDefault(p => p.Id == snap.CurrentTurnPlayerId)?.Name ?? $"Player {snap.CurrentTurnPlayerId}";
-            onlineMatchStatus.text = $"Rejoined live match! Waiting for {activeName}...";
+            onlineMatchStatus.text = isRejoin
+                ? $"Rejoined live match! Waiting for {activeName}..."
+                : $"{activeName}'s turn...";
         }
 
         ChatManager.Instance?.SetActiveRoundChatLocked(true);
         RebuildOnlineHandUI();
-        RoatanSoundFX.Instance?.PlayWin();
+        if (isRejoin)
+        {
+            RoatanSoundFX.Instance?.PlayWin();
+        }
     }
 
     private void SpawnOnlineBoardMove(MoveDto move)
     {
+        if (move == null || move.Domino == null) return;
+
+        // Prevent double-spawning the same cell if both PlayerPlays and SyncMatchStatePush deliver the same move
+        int cellKey = move.Row * 1000 + move.Col;
+        if (!spawnedOnlineBoardCellKeys.Add(cellKey))
+        {
+            return;
+        }
+
         const float cellSize = 46f;
         Vector2 pos = new Vector2((move.Col - 30) * cellSize, (30 - move.Row) * cellSize);
         float rotZ = 0f;
@@ -3259,6 +3445,29 @@ public class RoatanOnlineController : MonoBehaviour
                 break;
         }
 
+        // Resolve exact (InnerPip, OuterPip) from server-authoritative chain metadata so the matching pip
+        // ALWAYS physically touches the adjacent tile across all orientations, corners, and U-turns.
+        // In CreateDominoFaceSprite(topPip, bottomPip): topPip is at local +Y (outer end) and bottomPip is at local -Y (inner end).
+        int innerPip;
+        int outerPip;
+        if (move.InnerPip.HasValue && move.OuterPip.HasValue)
+        {
+            innerPip = move.InnerPip.Value;
+            outerPip = move.OuterPip.Value;
+        }
+        else if (move.Domino.Side1 == move.Domino.Side2)
+        {
+            innerPip = move.Domino.Side1;
+            outerPip = move.Domino.Side2;
+        }
+        else
+        {
+            innerPip = ResolveFallbackInnerPip(move);
+            outerPip = move.Domino.Side1 == innerPip ? move.Domino.Side2 : move.Domino.Side1;
+        }
+
+        RecordOnlineGridPips(move, innerPip, outerPip);
+
         GameObject go = new GameObject("OnlineTile");
         go.transform.SetParent(onlineTilesLayer, false);
         RectTransform rect = go.AddComponent<RectTransform>();
@@ -3267,9 +3476,65 @@ public class RoatanOnlineController : MonoBehaviour
         rect.localRotation = Quaternion.Euler(0f, 0f, rotZ);
 
         Image img = go.AddComponent<Image>();
-        img.sprite = RoatanVisualAssets.GetDominoSprite(move.Domino.Side1, move.Domino.Side2);
+        img.sprite = RoatanVisualAssets.GetDominoSprite(outerPip, innerPip);
         img.raycastTarget = false;
         onlineBoardObjs.Add(go);
+    }
+
+    private int ResolveFallbackInnerPip(MoveDto move)
+    {
+        int r = move.Row;
+        int c = move.Col;
+        int s1 = move.Domino.Side1;
+        int s2 = move.Domino.Side2;
+
+        int[] neighbors =
+        {
+            c - 1 >= 0 ? onlineGridValue[r][c - 1] : GameGridDto.EmptySpotValue,
+            c + 1 < 60 ? onlineGridValue[r][c + 1] : GameGridDto.EmptySpotValue,
+            r - 1 >= 0 ? onlineGridValue[r - 1][c] : GameGridDto.EmptySpotValue,
+            r + 1 < 60 ? onlineGridValue[r + 1][c] : GameGridDto.EmptySpotValue
+        };
+
+        foreach (int n in neighbors)
+        {
+            if (n == s1) return s1;
+            if (n == s2) return s2;
+        }
+
+        // Opening non-double HorizontalLeft places Side2 at (row, col) [inner] and Side1 at (row, col - 1) [outer]
+        return s2;
+    }
+
+    private void RecordOnlineGridPips(MoveDto move, int innerPip, int outerPip)
+    {
+        if (move.Row < 1 || move.Row >= 59 || move.Col < 1 || move.Col >= 59) return;
+        onlineGridValue[move.Row][move.Col] = innerPip;
+        switch (move.Orientation)
+        {
+            case Orientation.HorizontalLeft:
+                onlineGridValue[move.Row][move.Col - 1] = outerPip;
+                break;
+            case Orientation.HorizontalRight:
+                onlineGridValue[move.Row][move.Col + 1] = outerPip;
+                break;
+            case Orientation.VerticalUp:
+                onlineGridValue[move.Row - 1][move.Col] = outerPip;
+                break;
+            case Orientation.VerticalDown:
+                onlineGridValue[move.Row + 1][move.Col] = outerPip;
+                break;
+            case Orientation.PerpendicularHorizontalFromBottom:
+            case Orientation.PerpendicularHorizontalFromTop:
+                onlineGridValue[move.Row][move.Col - 1] = innerPip;
+                onlineGridValue[move.Row][move.Col + 1] = innerPip;
+                break;
+            case Orientation.PerpendicularVerticalFromLeft:
+            case Orientation.PerpendicularVerticalFromRight:
+                onlineGridValue[move.Row - 1][move.Col] = innerPip;
+                onlineGridValue[move.Row + 1][move.Col] = innerPip;
+                break;
+        }
     }
 
     private void RebuildOnlineHandUI()
@@ -3331,11 +3596,38 @@ public class RoatanOnlineController : MonoBehaviour
         foreach (MoveDto move in matching)
         {
             MoveDto captured = move;
+            Vector2 slotPos = new Vector2((move.Col - 30) * cellSize, (30 - move.Row) * cellSize);
+            float slotRotZ = 0f;
+            switch (move.Orientation)
+            {
+                case Orientation.HorizontalRight:
+                    slotPos.x += cellSize * 0.5f;
+                    slotRotZ = -90f;
+                    break;
+                case Orientation.HorizontalLeft:
+                    slotPos.x -= cellSize * 0.5f;
+                    slotRotZ = 90f;
+                    break;
+                case Orientation.VerticalUp:
+                    slotPos.y += cellSize * 0.5f;
+                    slotRotZ = 0f;
+                    break;
+                case Orientation.VerticalDown:
+                    slotPos.y -= cellSize * 0.5f;
+                    slotRotZ = 180f;
+                    break;
+                case Orientation.PerpendicularHorizontalFromBottom:
+                case Orientation.PerpendicularHorizontalFromTop:
+                    slotRotZ = 90f;
+                    break;
+            }
+
             GameObject slotObj = new GameObject("OnlineSlot");
             slotObj.transform.SetParent(onlineSlotsLayer, false);
             RectTransform rect = slotObj.AddComponent<RectTransform>();
             rect.sizeDelta = new Vector2(54f, 102f);
-            rect.anchoredPosition = new Vector2((move.Col - 30) * cellSize, (30 - move.Row) * cellSize);
+            rect.anchoredPosition = slotPos;
+            rect.localRotation = Quaternion.Euler(0f, 0f, slotRotZ);
 
             Image img = slotObj.AddComponent<Image>();
             img.sprite = RoatanVisualAssets.GlowSlotSprite;
@@ -3366,6 +3658,14 @@ public class RoatanOnlineController : MonoBehaviour
     {
         foreach (GameObject go in onlineBoardObjs) Destroy(go);
         onlineBoardObjs.Clear();
+        spawnedOnlineBoardCellKeys.Clear();
+        for (int r = 0; r < 60; r++)
+        {
+            for (int c = 0; c < 60; c++)
+            {
+                onlineGridValue[r][c] = GameGridDto.EmptySpotValue;
+            }
+        }
         ClearOnlineSlots();
         foreach (GameObject go in onlineHandObjs) Destroy(go);
         onlineHandObjs.Clear();
@@ -6344,8 +6644,9 @@ public class RoatanOnlineController : MonoBehaviour
     {
         if (dto == null) return;
         bool matchesCurrent = (isSpectatingMatch && dto.GameId == spectatingGameId) ||
-                              (!isSpectatingMatch && currentLobby != null && currentLobby.Id == dto.GameId);
-        if (!matchesCurrent && onlineGameView != null && !onlineGameView.activeSelf) return;
+                              (!isSpectatingMatch && ((activeOnlineMatchId > 0 && dto.GameId == activeOnlineMatchId) ||
+                                                      (currentLobby != null && currentLobby.Id == dto.GameId)));
+        if (!matchesCurrent) return;
 
         liveSpectatorCount = Math.Max(0, dto.SpectatorCount);
         RefreshOnlineSpectatorHUD();
@@ -6516,6 +6817,12 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
+        if (dto.Object.MatchSnapshot != null)
+        {
+            ApplyGameStateSnapshot(dto.Object.MatchSnapshot, isRejoin: false);
+            return;
+        }
+
         if (dto.Object.Table != null)
         {
             currentLobby = dto.Object.Table;
@@ -6538,6 +6845,17 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (notification.Status == DirectChallengeStatus.Accepted)
         {
+            if (notification.GameId.HasValue && notification.GameId.Value > 0)
+            {
+                activeOnlineMatchId = notification.GameId.Value;
+                ClearFeedback();
+                if (onlineGameView == null || !onlineGameView.activeSelf)
+                {
+                    EnterOnlineMatchTable();
+                }
+                return;
+            }
+
             SetFeedback($"{notification.TargetUsername} accepted your 1v1 challenge!", RoatanVisualAssets.PalmGreen);
             if (currentLobby != null && notification.TableId.HasValue && currentLobby.Id == notification.TableId.Value)
             {
@@ -7503,6 +7821,12 @@ public class RoatanOnlineController : MonoBehaviour
         if (feedbackToast == null) return;
         feedbackToast.text = msg;
         feedbackToast.color = color;
+    }
+
+    private void ClearFeedback()
+    {
+        if (feedbackToast == null) return;
+        feedbackToast.text = string.Empty;
     }
 
     // ==================== SERVER ENDPOINT & URL NORMALIZATION ====================

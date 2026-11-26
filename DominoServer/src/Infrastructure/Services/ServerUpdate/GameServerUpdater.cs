@@ -76,6 +76,10 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             targetGame.HasDealtOpeningHand = true;
             targetGame.StartTimer.HasStarted = false;
             targetGame.StartTimer.Duration = 0;
+            foreach (GamePlayer seated in targetGame.Players)
+            {
+                targetGame.RemoveSpectator(seated.Id);
+            }
         }
 
         List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
@@ -83,14 +87,18 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         Chat chat = await dispatcher.Dispatch(new ClientsInGameJoinChatCommand(game.Id));
         await SendHandsToPlayers(clientsInGame, game);
 
-        await Task.Delay(skipOpeningDelay ? 150 : 1000);
+        if (!skipOpeningDelay)
+        {
+            await Task.Delay(1000);
+        }
 
         game = await dispatcher.Dispatch(new GamePlaceFirstDominoCommand(gameId));
 
         Timer generalTimer = await dispatcher.Dispatch(new GetGeneralTimerOfGameQuery(gameId));
         Timer timerPerTurn = await dispatcher.Dispatch(new GetPlayerTurnTimerQuery(gameId));
+        ITokenManager? tokenManager = scope.ServiceProvider.GetService<ITokenManager>();
 
-        List<MessageFrame> framesToBeSendedToAllClients =
+        List<MessageFrame> baseFrames =
         [
             MessageFrameBuilder.JoinChatFrame(DtoBuilder.GetChatDto(chat)),
             MessageFrameBuilder.GameGeneralTimerFrame(DtoBuilder.GetTimerDto(generalTimer)),
@@ -99,15 +107,41 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             MessageFrameBuilder.NumberOfDominoPerPlayerFrame(DtoBuilder.GetNumberOfDominoPerPlayerDto(game.GetNumberOfDominoAllPlayer()))
         ];
 
+        List<Task> sendTasks = [];
         foreach (IClient clientInGame in clientsInGame)
         {
-            await clientInGame.SendAsync(new NetworkFrame(framesToBeSendedToAllClients));
+            List<MessageFrame> clientFrames = [.. baseFrames];
+            if (!game.IsLegacyDrawAdvance && clientInGame.User is not null)
+            {
+                GamePlayer? seatedPlayer = game.Players.FirstOrDefault(p => p.Id == clientInGame.User.Id);
+                if (seatedPlayer is not null)
+                {
+                    Guid authToken = tokenManager is not null ? tokenManager.GetTokenForClient(clientInGame) : Guid.Empty;
+                    RejoinMatchSnapshotDto snapshot = DtoBuilder.GetMatchStateSnapshotDto(game, seatedPlayer, authToken);
+                    clientFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(snapshot));
+                }
+            }
+
+            if (clientInGame.User is not null && clientInGame.User.Id == game.PlayerPlaying.Id)
+            {
+                clientFrames.Add(MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game)));
+            }
+
+            sendTasks.Add(SafeSendAsync(clientInGame, new NetworkFrame(clientFrames)));
         }
 
-        IClient? clientPlaying = clientsInGame.FirstOrDefault(c => c.User!.Id == game.PlayerPlaying.Id);
-        if (clientPlaying is not null)
+        await Task.WhenAll(sendTasks);
+    }
+
+    private static async Task SafeSendAsync(IClient client, NetworkFrame frame)
+    {
+        try
         {
-            await clientPlaying.SendAsync(new NetworkFrame(MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game))));
+            await client.SendAsync(frame);
+        }
+        catch
+        {
+            // Disconnected sockets are handled by the disconnect grace pipeline
         }
     }
 
@@ -294,7 +328,8 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             PlayerPlayDto publicDraw = new()
             {
                 PlayActionType = PlayActionType.Draw,
-                IdUserPlayed = previousPlayerId
+                IdUserPlayed = previousPlayerId,
+                StateVersion = game.StateVersion
             };
             PlayerPlayDto privateDraw = DtoBuilder.CopyPlayerPlayDto(publicDraw);
             privateDraw.Moves = new MoveDto
@@ -303,15 +338,18 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
                 PlayerId = previousPlayerId
             };
 
+            List<Task> drawSends = [];
             foreach (IClient clientInGame in clientsInGame)
             {
                 PlayerPlayDto payload = clientInGame.User!.Id == previousPlayerId ? privateDraw : publicDraw;
-                await clientInGame.SendAsync(new NetworkFrame(MessageFrameBuilder.PlayerPlaysFrame(payload)));
+                drawSends.Add(SafeSendAsync(clientInGame, new NetworkFrame(MessageFrameBuilder.PlayerPlaysFrame(payload))));
             }
+            NetworkFrame spectatorDrawFrame = new(MessageFrameBuilder.PlayerPlaysFrame(publicDraw));
             foreach (IClient spectator in spectators)
             {
-                try { await spectator.SendAsync(new NetworkFrame(MessageFrameBuilder.PlayerPlaysFrame(publicDraw))); } catch { }
+                drawSends.Add(SafeSendAsync(spectator, spectatorDrawFrame));
             }
+            await Task.WhenAll(drawSends);
         }
 
         bool handEnded = game.CheckEndGame();
@@ -326,14 +364,8 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             {
                 IdUserPlayed = previousPlayerId,
                 PlayActionType = PlayActionType.PlaceDomino,
-                Moves = new MoveDto
-                {
-                    Domino = new DominoDto { Side1 = placedMove.Domino.Side1, Side2 = placedMove.Domino.Side2 },
-                    Row = placedMove.Row,
-                    Col = placedMove.Col,
-                    Orientation = placedMove.Orientation,
-                    PlayerId = previousPlayerId
-                }
+                Moves = DtoBuilder.BuildMoveDto(placedMove),
+                StateVersion = game.StateVersion
             };
         }
         else if (passed)
@@ -341,7 +373,8 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             actionDto = new PlayerPlayDto
             {
                 IdUserPlayed = previousPlayerId,
-                PlayActionType = PlayActionType.Pass
+                PlayActionType = PlayActionType.Pass,
+                StateVersion = game.StateVersion
             };
         }
 
@@ -354,20 +387,25 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         publicTurnFrames.Add(MessageFrameBuilder.NumberOfDominoPerPlayerFrame(DtoBuilder.GetNumberOfDominoPerPlayerDto(numberOfDomino)));
         NetworkFrame publicTurnNetworkFrame = new(publicTurnFrames);
 
+        List<Task> turnSends = [];
         foreach (IClient clientInGame in clientsInGame)
         {
-            await clientInGame.SendAsync(publicTurnNetworkFrame);
-
             if (!handEnded && clientInGame.User!.Id == game.PlayerPlaying.Id)
             {
-                await clientInGame.SendAsync(new NetworkFrame(MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game))));
+                List<MessageFrame> activeFrames = [.. publicTurnFrames, MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game))];
+                turnSends.Add(SafeSendAsync(clientInGame, new NetworkFrame(activeFrames)));
+            }
+            else
+            {
+                turnSends.Add(SafeSendAsync(clientInGame, publicTurnNetworkFrame));
             }
         }
 
         foreach (IClient spectator in spectators)
         {
-            try { await spectator.SendAsync(publicTurnNetworkFrame); } catch { }
+            turnSends.Add(SafeSendAsync(spectator, publicTurnNetworkFrame));
         }
+        await Task.WhenAll(turnSends);
 
         if (handEnded)
         {
@@ -521,13 +559,15 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
     private static async Task SendHandsToPlayers(List<IClient> clientsInGame, Game game)
     {
+        List<Task> tasks = [];
         foreach (GamePlayer player in game.Players)
         {
             IClient? clientForPlayer = clientsInGame.FirstOrDefault(c => c.User!.Id == player.Id);
             if (clientForPlayer is not null)
             {
-                await clientForPlayer.SendAsync(new NetworkFrame(MessageFrameBuilder.DominoDistributionFrame(DtoBuilder.GetHandDto(game, player))));
+                tasks.Add(SafeSendAsync(clientForPlayer, new NetworkFrame(MessageFrameBuilder.DominoDistributionFrame(DtoBuilder.GetHandDto(game, player)))));
             }
         }
+        await Task.WhenAll(tasks);
     }
 }

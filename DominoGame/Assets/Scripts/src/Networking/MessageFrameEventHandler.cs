@@ -77,6 +77,7 @@ public class MessageFrameEventHandler
     public event Action<ResponseObjectDto<TeamChallengeDto>> CancelOpenTeamChallengeResponseEvent;
     public event Action<ResponseObjectDto<TeamChallengeDto>> RequestAcceptTeamChallengeResponseEvent;
     public event Action<ResponseObjectDto<TeamChallengeActionResponseDto>> AcceptOpenTeamChallengeResponseEvent;
+    public event Action<ResponseObjectDto<RejoinMatchSnapshotDto>> SyncMatchStateResponseEvent;
 
     public event Action<PlayerDto> PlayerJoinedLobbyEvent;
     public event Action<PlayerDto> PlayerLeftLobbyEvent;
@@ -105,6 +106,7 @@ public class MessageFrameEventHandler
     public event Action<ChatDto> LeaveChatEvent;
     public event Action<PlayerDto> PlayerLeftGameEvent;
     public event Action<LobbyReadyPromptDto> LobbyReadyPromptEvent;
+    public event Action<RejoinMatchSnapshotDto> SyncMatchStatePushEvent;
 
     public void MessageFrameReceive(MessageFrame frame)
     {
@@ -282,6 +284,9 @@ public class MessageFrameEventHandler
             case FrameCommandType.AcceptOpenTeamChallenge:
                 AcceptOpenTeamChallengeResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<TeamChallengeActionResponseDto>>());
                 break;
+            case FrameCommandType.SyncMatchState:
+                SyncMatchStateResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<RejoinMatchSnapshotDto>>());
+                break;
         }
 
         switch (frame.CommandType)
@@ -366,6 +371,9 @@ public class MessageFrameEventHandler
                 break;
             case FrameCommandType.LobbyReadyPrompt:
                 LobbyReadyPromptEvent?.Invoke(frame.GetObjectFromMessage<LobbyReadyPromptDto>());
+                break;
+            case FrameCommandType.SyncMatchState:
+                SyncMatchStatePushEvent?.Invoke(frame.GetObjectFromMessage<RejoinMatchSnapshotDto>());
                 break;
         }
     }

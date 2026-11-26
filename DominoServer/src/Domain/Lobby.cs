@@ -40,6 +40,10 @@ public class Lobby(
     public bool RequireFullHumanSquad { get; set; }
     public DateTime? PlayDeadlineUtc { get; set; }
 
+    private long stateVersion;
+    public long StateVersion => Interlocked.Read(ref stateVersion);
+    public long BumpStateVersion() => Interlocked.Increment(ref stateVersion);
+
     public bool IsEmpty()
     {
         return PlayersInLobby.Count == 0;
@@ -154,6 +158,7 @@ public class Lobby(
         if (player is null) return false;
 
         player.SeatIndex = targetSeatIndex;
+        BumpStateVersion();
         return true;
     }
 }

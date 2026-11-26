@@ -46,6 +46,7 @@ public class Client : IClient
     private readonly string targetHost;
 
     private readonly Queue<NetworkFrame> queue = new();
+    private readonly SemaphoreSlim sendSignal = new(0);
     private volatile bool running;
     private Task sendingLoopTask;
     private Task receivingLoopTask;
@@ -279,11 +280,11 @@ public class Client : IClient
                 {
                     if (useWebSocket && wsCts != null)
                     {
-                        await Task.Delay(5, wsCts.Token);
+                        await sendSignal.WaitAsync(wsCts.Token);
                     }
                     else
                     {
-                        await Task.Delay(5);
+                        await sendSignal.WaitAsync(50);
                     }
                     continue;
                 }
@@ -313,6 +314,7 @@ public class Client : IClient
         {
             queue.Enqueue(new NetworkFrame(frame, User?.Id ?? 0, userToken));
         }
+        sendSignal.Release();
     }
 
     public void AddToSendQueue(List<MessageFrame> frames)
@@ -321,11 +323,13 @@ public class Client : IClient
         {
             queue.Enqueue(new NetworkFrame(frames, User?.Id ?? 0, userToken));
         }
+        sendSignal.Release();
     }
 
     public void Stop()
     {
         running = false;
+        try { sendSignal.Release(); } catch { }
 
         if (useWebSocket)
         {

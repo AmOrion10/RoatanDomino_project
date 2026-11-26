@@ -88,6 +88,11 @@ public class Game
     public Dictionary<int, double> PairAbandonmentGraceRemainingSeconds { get; } = [];
     public MatchForfeitResult? ForfeitOutcome { get; private set; }
 
+    private long stateVersion;
+    public long StateVersion => Interlocked.Read(ref stateVersion);
+    public long BumpStateVersion() => Interlocked.Increment(ref stateVersion);
+    public (int Left, int Right)? GetOpenEnds() => placer.GetOpenEnds();
+
     private readonly HashSet<long> spectatorUserIds = [];
 
     public int SpectatorCount
@@ -346,6 +351,7 @@ public class Game
         {
             Stack.LockRemainingPile();
         }
+        BumpStateVersion();
     }
 
     public (GamePlayer Poser, Domino OpeningDomino) ResolveOpeningPoser()
@@ -459,6 +465,7 @@ public class Game
         CurrentTurnStartedUtc = DateTime.UtcNow;
         lastSetupPlayerId = poser.Id;
         lastOpenEndsAfterMove = placer.GetOpenEnds();
+        BumpStateVersion();
     }
 
     public long? ConfirmPoserChoice(long chooserId, PoserChoice choice)
@@ -507,9 +514,13 @@ public class Game
             List<GameMove> legalMovesBefore = placer.GetPlayerPossibleMoves(PlayerPlaying);
             bool isOptimalMove = EvaluateMoveOptimality(move, legalMovesBefore);
 
-            bool placed = placer.PlaceDomino(PlayerPlaying, new GameMove(move.Domino, move.Row, move.Col, move.Orientation, move.PlayerId));
+            GameMove placedMove = new(move.Domino, move.Row, move.Col, move.Orientation, move.PlayerId);
+            bool placed = placer.PlaceDomino(PlayerPlaying, placedMove);
             if (placed)
             {
+                move.InnerPip = placedMove.InnerPip;
+                move.OuterPip = placedMove.OuterPip;
+                move.BranchSide = placedMove.BranchSide;
                 ConsecutivePasses = 0;
                 lastDominoOutWasKey = PlayerPlaying.Hand.Count == 0 && IsNaturalKeyWin(move.Domino, openEndsBefore);
 
@@ -551,6 +562,7 @@ public class Game
                 {
                     PlayerPlaying.RecordManualAction();
                 }
+                BumpStateVersion();
             }
             return placed;
         }
@@ -644,6 +656,7 @@ public class Game
                 {
                     PlayerPlaying.RecordManualAction();
                 }
+                BumpStateVersion();
                 return domino;
             }
         }
@@ -829,6 +842,7 @@ public class Game
 
         player.MarkDisconnected(DisconnectGraceWindowSeconds);
         RefreshDisconnectForfeitTimers();
+        BumpStateVersion();
         return true;
     }
 
@@ -1129,6 +1143,7 @@ public class Game
             PointsAwarded = fullMatchPoints
         };
 
+        BumpStateVersion();
         return ForfeitOutcome;
     }
 
@@ -1209,6 +1224,7 @@ public class Game
         player.RestoreFromReconnect();
         RemoveSpectator(playerId);
         ClearResolvedForfeitTimersAfterRejoin();
+        BumpStateVersion();
         return true;
     }
 
@@ -1223,6 +1239,7 @@ public class Game
         player.RestoreFromReconnect();
         RemoveSpectator(playerId);
         ClearResolvedForfeitTimersAfterRejoin();
+        BumpStateVersion();
         return true;
     }
 
@@ -1235,6 +1252,7 @@ public class Game
         }
 
         player.ConvertToPermanentBot();
+        BumpStateVersion();
         return true;
     }
 
@@ -1247,6 +1265,7 @@ public class Game
         }
 
         player.ConvertToPermanentBot();
+        BumpStateVersion();
         return true;
     }
 
@@ -1805,6 +1824,7 @@ public class Game
             currentPlayerIndex = (currentPlayerIndex - 1 + Players.Count) % Players.Count;
         }
         CurrentTurnStartedUtc = DateTime.UtcNow;
+        BumpStateVersion();
     }
 
     public GamePlayer PeekNextPlayer()

@@ -60,7 +60,27 @@ public static class DtoBuilder
             PlayDeadlineUtc = lobby.PlayDeadlineUtc,
             AllHumansReady = lobby.AreAllSeatedHumansReady(),
             UnreadyHumanIds = unreadyHumans.Select(p => p.Id).ToList(),
-            UnreadyHumanNames = unreadyHumans.Select(p => p.Login).ToList()
+            UnreadyHumanNames = unreadyHumans.Select(p => p.Login).ToList(),
+            StateVersion = lobby.StateVersion
+        };
+    }
+
+    public static MoveDto BuildMoveDto(GameMove m)
+    {
+        return new MoveDto
+        {
+            Row = m.Row,
+            Col = m.Col,
+            Orientation = m.Orientation,
+            PlayerId = m.PlayerId,
+            InnerPip = m.InnerPip,
+            OuterPip = m.OuterPip,
+            BranchSide = m.BranchSide,
+            Domino = new DominoDto
+            {
+                Side1 = m.Domino.Side1,
+                Side2 = m.Domino.Side2
+            }
         };
     }
 
@@ -225,18 +245,7 @@ public static class DtoBuilder
 
     public static SpectatorMatchSnapshotDto GetSpectatorMatchSnapshotDto(Game game)
     {
-        List<MoveDto> boardMoves = game.MoveHistory.MoveHistory.Select(m => new MoveDto
-        {
-            Row = m.Row,
-            Col = m.Col,
-            Orientation = m.Orientation,
-            PlayerId = m.PlayerId,
-            Domino = new DominoDto
-            {
-                Side1 = m.Domino.Side1,
-                Side2 = m.Domino.Side2
-            }
-        }).ToList();
+        List<MoveDto> boardMoves = game.MoveHistory.MoveHistory.Select(BuildMoveDto).ToList();
 
         return new SpectatorMatchSnapshotDto
         {
@@ -255,7 +264,8 @@ public static class DtoBuilder
             SpectatorCount = game.SpectatorCount,
             IsTeamChallenge = game.IsTeamChallenge,
             TeamAName = game.TeamAName,
-            TeamBName = game.TeamBName
+            TeamBName = game.TeamBName,
+            StateVersion = game.StateVersion
         };
     }
 
@@ -293,18 +303,7 @@ public static class DtoBuilder
     {
         return new PossibleMovesDto
         {
-            Moves = game.GetPlayerPossibleMoves(game.PlayerPlaying).Select(p => new MoveDto
-            {
-                Col = p.Col,
-                Row = p.Row,
-                Orientation = p.Orientation,
-                Domino = new DominoDto
-                {
-                    Side1 = p.Domino.Side1,
-                    Side2 = p.Domino.Side2,
-                },
-                PlayerId = p.PlayerId
-            }).ToList()
+            Moves = game.GetPlayerPossibleMoves(game.PlayerPlaying).Select(BuildMoveDto).ToList()
         };
     }
 
@@ -338,7 +337,8 @@ public static class DtoBuilder
             Timer = timer,
             IsAutoPassTurn = game.IsCurrentPlayerAutoPassTurn(),
             IsBotControlled = game.PlayerPlaying.IsBotControlled,
-            ConsecutiveAutoPlays = game.PlayerPlaying.ConsecutiveAutoPlays
+            ConsecutiveAutoPlays = game.PlayerPlaying.ConsecutiveAutoPlays,
+            StateVersion = game.StateVersion
         };
     }
 
@@ -357,7 +357,8 @@ public static class DtoBuilder
         {
             IdUserPlayed = dto.IdUserPlayed,
             PlayActionType = dto.PlayActionType,
-            Moves = dto.Moves
+            Moves = dto.Moves,
+            StateVersion = dto.StateVersion
         };
     }
 
@@ -456,18 +457,8 @@ public static class DtoBuilder
         {
             IdUserPlayed = game.LastGameMove.PlayerId,
             PlayActionType = PlayActionType.PlaceDomino,
-            Moves = new MoveDto
-            {
-                Domino = new DominoDto
-                {
-                    Side1 = game.LastGameMove.Domino.Side1,
-                    Side2 = game.LastGameMove.Domino.Side2
-                },
-                Col = game.LastGameMove.Col,
-                Row = game.LastGameMove.Row,
-                Orientation = game.LastGameMove.Orientation,
-                PlayerId = game.LastGameMove.PlayerId
-            }
+            Moves = BuildMoveDto(game.LastGameMove),
+            StateVersion = game.StateVersion
         };
     }
 
@@ -491,6 +482,7 @@ public static class DtoBuilder
             dto.MatchId = game.Id;
             dto.LobbyId = game.LobbyId > 0 ? game.LobbyId : game.Id;
             dto.ReconnectToken = player.ReconnectToken;
+            dto.StateVersion = game.StateVersion;
         }
         return dto;
     }
@@ -531,6 +523,42 @@ public static class DtoBuilder
         };
     }
 
+    public static RejoinMatchSnapshotDto GetMatchStateSnapshotDto(
+        Game game,
+        GamePlayer player,
+        Guid authToken)
+    {
+        (int Left, int Right)? openEnds = game.GetOpenEnds();
+        return new RejoinMatchSnapshotDto
+        {
+            MatchId = game.Id,
+            LobbyId = game.LobbyId > 0 ? game.LobbyId : game.Id,
+            PlayerId = player.Id,
+            ReconnectToken = player.ReconnectToken,
+            AuthToken = authToken == Guid.Empty ? string.Empty : authToken.ToString(),
+            User = GetUserDto(player),
+            MatchTitle = game.MatchTitle,
+            MatchFormat = game.MatchFormat,
+            TableStyle = game.TableStyle,
+            OneOnePlayoff = game.OneOnePlayoff,
+            HandNumber = game.HandNumber,
+            CurrentTurnPlayerId = game.Players.Count > 0 ? game.PlayerPlaying.Id : 0,
+            TurnTimer = GetTimerDto(game.PlayerTurnTimer),
+            IsAutoPassTurn = game.IsCurrentPlayerAutoPassTurn(),
+            BoardMoves = game.MoveHistory.MoveHistory.Select(BuildMoveDto).ToList(),
+            Hand = player.Hand.Select(d => new DominoDto { Side1 = d.Side1, Side2 = d.Side2 }).ToList(),
+            PossibleMoves = game.Players.Count > 0 && game.PlayerPlaying.Id == player.Id ? GetPlayerPossibleMovesDto(game) : null,
+            NumberOfDominoPerPlayer = game.GetNumberOfDominoAllPlayer(),
+            TeamScores = new Dictionary<int, int>(game.TeamScores),
+            PlayerScores = new Dictionary<long, int>(game.PlayerScores),
+            Players = game.Players.Select((p, idx) => BuildPlayerDto(p, p.IsPermanentlyBot && !p.IsHumanSeat, p.BotDifficulty, idx)).ToList(),
+            StateVersion = game.StateVersion,
+            OpenEndLeft = openEnds?.Left,
+            OpenEndRight = openEnds?.Right,
+            SpectatorCount = game.SpectatorCount
+        };
+    }
+
     public static ResponseObjectDto<RejoinMatchSnapshotDto> GetRejoinMatchSnapshotDto(
         Game game,
         GamePlayer player,
@@ -539,37 +567,7 @@ public static class DtoBuilder
         return new ResponseObjectDto<RejoinMatchSnapshotDto>
         {
             OkResult = true,
-            Object = new RejoinMatchSnapshotDto
-            {
-                MatchId = game.Id,
-                LobbyId = game.LobbyId > 0 ? game.LobbyId : game.Id,
-                PlayerId = player.Id,
-                ReconnectToken = player.ReconnectToken,
-                AuthToken = authToken.ToString(),
-                User = GetUserDto(player),
-                MatchTitle = game.MatchTitle,
-                MatchFormat = game.MatchFormat,
-                TableStyle = game.TableStyle,
-                OneOnePlayoff = game.OneOnePlayoff,
-                HandNumber = game.HandNumber,
-                CurrentTurnPlayerId = game.PlayerPlaying.Id,
-                TurnTimer = GetTimerDto(game.PlayerTurnTimer),
-                IsAutoPassTurn = game.IsCurrentPlayerAutoPassTurn(),
-                BoardMoves = game.MoveHistory.MoveHistory.Select(m => new MoveDto
-                {
-                    Domino = new DominoDto { Side1 = m.Domino.Side1, Side2 = m.Domino.Side2 },
-                    Row = m.Row,
-                    Col = m.Col,
-                    Orientation = m.Orientation,
-                    PlayerId = m.PlayerId
-                }).ToList(),
-                Hand = player.Hand.Select(d => new DominoDto { Side1 = d.Side1, Side2 = d.Side2 }).ToList(),
-                PossibleMoves = game.PlayerPlaying.Id == player.Id ? GetPlayerPossibleMovesDto(game) : null,
-                NumberOfDominoPerPlayer = game.GetNumberOfDominoAllPlayer(),
-                TeamScores = new Dictionary<int, int>(game.TeamScores),
-                PlayerScores = new Dictionary<long, int>(game.PlayerScores),
-                Players = game.Players.Select((p, idx) => BuildPlayerDto(p, p.IsPermanentlyBot && !p.IsHumanSeat, p.BotDifficulty, idx)).ToList()
-            }
+            Object = GetMatchStateSnapshotDto(game, player, authToken)
         };
     }
 

@@ -4,12 +4,15 @@ using Application.Interfaces;
 using Application.Interfaces.Managers;
 
 using Domain;
+using Domain.Game;
 
 using DominoCommon.com.domino.common.Scripts.Enums;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.NetworkFrame;
+
+using Infrastructure.Services.ServerUpdate;
 
 namespace Infrastructure.Services;
 
@@ -25,7 +28,11 @@ public sealed class DirectChallengeResult
 
 public class DirectChallengeService(
     IClientManager clientManager,
-    ILobbyManager lobbyManager)
+    ILobbyManager lobbyManager,
+    IGameManager? gameManager = null,
+    ISeedGenerator? seedGenerator = null,
+    GameServerUpdater? gameServerUpdater = null,
+    ITokenManager? tokenManager = null)
 {
     private long challengeIdSeq;
     private readonly ConcurrentDictionary<long, DirectChallengeDto> challenges = new();
@@ -161,6 +168,11 @@ public class DirectChallengeService(
             oneOnePlayoff: false);
 
         lobbyManager.AddPlayerToLobby(responder, lobby.Id);
+        foreach (LobbyPlayer seated in lobby.PlayersInLobby)
+        {
+            seated.IsReady = true;
+        }
+        lobby.BumpStateVersion();
 
         challenge.Status = DirectChallengeStatus.Accepted;
         challenge.TableId = lobby.Id;
@@ -169,7 +181,54 @@ public class DirectChallengeService(
 
         LobbyDto lobbyDto = DtoBuilder.GetLobbyDtoObject(lobby);
 
-        // Notify challenger so both players enter the 2-seat private table immediately!
+        // When game services are wired (live server & full integration), immediately launch & deal the 1v1 match
+        // so both players jump straight into live dealt gameplay with 0 spectators and zero dealing hang!
+        if (gameManager is not null && seedGenerator is not null && gameServerUpdater is not null)
+        {
+            gameManager.CreateGameFromLobby(lobby, seedGenerator.GetNewSeed());
+            Game? game = gameManager.GetForClient(challengerClient)
+                ?? gameManager.GetAllActiveGames().FirstOrDefault(g => g.LobbyId == lobby.Id);
+            if (game is not null)
+            {
+                foreach (GamePlayer seated in game.Players)
+                {
+                    seated.IsReady = true;
+                    game.RemoveSpectator(seated.Id);
+                }
+                lobbyManager.DeleteLobby(lobby.Id);
+
+                challenge.GameId = game.Id;
+
+                try
+                {
+                    await challengerClient.SendAsync(new NetworkFrame([
+                        MessageFrameBuilder.TableStateUpdatedFrame(lobbyDto),
+                        MessageFrameBuilder.DirectChallengeNotificationFrame(challenge),
+                        MessageFrameBuilder.LobbyTimerExpiredFrame()
+                    ]));
+                }
+                catch { }
+
+                await gameServerUpdater.StartAndDealGameAsync(game.Id, skipOpeningDelay: true);
+
+                GamePlayer? responderPlayer = game.Players.FirstOrDefault(p => p.Id == responder.User.Id);
+                RejoinMatchSnapshotDto? responderSnapshot = null;
+                if (responderPlayer is not null)
+                {
+                    Guid authToken = tokenManager is not null ? tokenManager.GetTokenForClient(responder) : Guid.Empty;
+                    responderSnapshot = DtoBuilder.GetMatchStateSnapshotDto(game, responderPlayer, authToken);
+                }
+
+                return DirectChallengeResult.Success(new DirectChallengeActionResponseDto
+                {
+                    Challenge = challenge,
+                    Table = lobbyDto,
+                    MatchSnapshot = responderSnapshot
+                });
+            }
+        }
+
+        // Fallback when DirectChallengeService is constructed without game services (isolated lobby-only unit test)
         try
         {
             await challengerClient.SendAsync(new NetworkFrame([

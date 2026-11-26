@@ -7,6 +7,7 @@ using Application.Messages.Queries.Chat;
 using Application.Messages.Queries.Lobby;
 
 using Domain;
+using Domain.Game;
 
 using DominoCommon.com.domino.common.Scripts.Networking;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
@@ -14,6 +15,8 @@ using DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.NetworkFrame;
+
+using Infrastructure.Services.ServerUpdate;
 
 namespace Infrastructure.Services.FrameHandlers;
 
@@ -24,7 +27,8 @@ public class LobbyFrameHandlers(
     ISeedGenerator seedGenerator,
     PresenceService presenceService,
     TeamService teamService,
-    IGameManager? gameManager = null) : BaseFrameHandlers
+    IGameManager? gameManager = null,
+    GameServerUpdater? gameServerUpdater = null) : BaseFrameHandlers
 {
     public override void RegisterHandlers(IMessageFrameHandler handler)
     {
@@ -170,15 +174,12 @@ public class LobbyFrameHandlers(
             MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
         ]));
 
-        foreach (IClient clientInLobby in clients)
-        {
-            if (clientInLobby.Id == client.Id) continue;
-            await clientInLobby.SendAsync(new NetworkFrame([
-                MessageFrameBuilder.PlayerReadyChangedFrame(playerReadyDto),
-                MessageFrameBuilder.LobbyTimerUpdatedFrame(timerDto),
-                MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
-            ]));
-        }
+        NetworkFrame readyBroadcast = new([
+            MessageFrameBuilder.PlayerReadyChangedFrame(playerReadyDto),
+            MessageFrameBuilder.LobbyTimerUpdatedFrame(timerDto),
+            MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
+        ]);
+        await Task.WhenAll(clients.Where(c => c.Id != client.Id).Select(c => SafeSendLobbyAsync(c, readyBroadcast)));
 
         // If a human just clicked Ready and at least 2 humans are seated while other human(s) are still unready,
         // send a targeted ready prompt to the unready human(s).
@@ -398,9 +399,12 @@ public class LobbyFrameHandlers(
         List<IClient> clients = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
         Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));
 
-        // Create the live Game BEFORE notifying clients so their immediate ReadyInGame frame never races!
+        // Create the live Game BEFORE notifying clients so their immediate ReadyInGame / SyncMatchState never races!
         await dispatcher.Dispatch(new CreateGameCommand(lobby.Id, seedGenerator.GetNewSeed()));
         await dispatcher.Dispatch(new DeleteLobbyCommand(lobby.Id));
+
+        Game? createdGame = gameManager?.GetForClient(client)
+            ?? gameManager?.GetAllActiveGames().FirstOrDefault(g => g.LobbyId == lobby.Id);
 
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(ResponseDto.Ok(), frame.CommandType)));
 
@@ -408,12 +412,31 @@ public class LobbyFrameHandlers(
             MessageFrameBuilder.LeaveChatFrame(DtoBuilder.GetChatDto(chat)),
             MessageFrameBuilder.LobbyTimerExpiredFrame()
         ]);
-        foreach (IClient clientInLobby in clients)
+        await Task.WhenAll(clients.Select(c => SafeSendLobbyAsync(c, launchFrame)));
+
+        // Immediately deal opening hands & push full GameStateSnapshot so clients never hang on "Waiting for server to deal dominoes..."
+        if (createdGame is not null && !createdGame.IsLegacyDrawAdvance && gameServerUpdater is not null)
         {
-            await clientInLobby.SendAsync(launchFrame);
+            foreach (GamePlayer seated in createdGame.Players)
+            {
+                seated.IsReady = true;
+                createdGame.RemoveSpectator(seated.Id);
+            }
+            await gameServerUpdater.StartAndDealGameAsync(createdGame.Id, skipOpeningDelay: true);
         }
 
         await presenceService.BroadcastRosterAsync();
+    }
+
+    private static async Task SafeSendLobbyAsync(IClient client, NetworkFrame frame)
+    {
+        try
+        {
+            await client.SendAsync(frame);
+        }
+        catch
+        {
+        }
     }
 
     private async Task SendTableInviteCallback(MessageFrame frame, IClient client)
@@ -469,11 +492,9 @@ public class LobbyFrameHandlers(
         LobbyDto tableDto = DtoBuilder.GetLobbyDtoObject(lobby);
         NetworkFrame stateFrame = new(MessageFrameBuilder.TableStateUpdatedFrame(tableDto));
         List<IClient> clients = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
-        foreach (IClient clientInLobby in clients)
-        {
-            if (excludeClientId.HasValue && clientInLobby.Id == excludeClientId.Value) continue;
-            await clientInLobby.SendAsync(stateFrame);
-        }
+        await Task.WhenAll(clients
+            .Where(c => !excludeClientId.HasValue || c.Id != excludeClientId.Value)
+            .Select(c => SafeSendLobbyAsync(c, stateFrame)));
     }
 
     private async Task SendReadyPromptToUnreadyHumansAsync(Lobby lobby, List<IClient> clientsInLobby, long requestedById, string requestedByName)
