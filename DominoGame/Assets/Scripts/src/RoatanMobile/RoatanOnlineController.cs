@@ -548,6 +548,12 @@ public class RoatanOnlineController : MonoBehaviour
 
     public void ShowOnline()
     {
+        if (RoatanMobileApp.Instance != null && !RoatanMobileApp.Instance.EnsureMultiplayerAllowedOrShowMandatoryUpdate())
+        {
+            HideOnline();
+            return;
+        }
+
         onlineRoot.SetActive(true);
         if (Networking.Instance != null)
         {
@@ -931,28 +937,18 @@ public class RoatanOnlineController : MonoBehaviour
         if (oauthWaitingModal != null) oauthWaitingModal.SetActive(false);
     }
 
+    public static string GetActiveOrSavedServerEndpoint()
+    {
+        if (Networking.Instance != null && !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl))
+        {
+            return Networking.Instance.CurrentServerUrl;
+        }
+        return GetSavedServerUrl();
+    }
+
     private string GetHttpBaseUrl()
     {
-        string raw = Networking.Instance != null && !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl)
-            ? Networking.Instance.CurrentServerUrl
-            : GetSavedServerUrl();
-
-        string normalized = NormalizeDisplayUrl(raw);
-        if (normalized.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
-        {
-            normalized = "https://" + normalized.Substring(6);
-        }
-        else if (normalized.StartsWith("ws://", StringComparison.OrdinalIgnoreCase))
-        {
-            normalized = "http://" + normalized.Substring(5);
-        }
-
-        if (normalized.EndsWith("/ws", StringComparison.OrdinalIgnoreCase))
-        {
-            normalized = normalized.Substring(0, normalized.Length - 3);
-        }
-
-        return normalized.TrimEnd('/');
+        return RoatanAppUpdateService.DeriveHttpBaseUrlFromServerEndpoint(GetActiveOrSavedServerEndpoint());
     }
 
     private IEnumerator BeginSocialOAuthCoroutine(string provider)

@@ -3,7 +3,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 
+using DominoCommon.com.domino.common.Scripts;
 using DominoCommon.com.domino.common.Scripts.Enums;
+using DominoCommon.com.domino.common.Scripts.Networking.Dto;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
 
 using TMPro;
@@ -36,7 +38,23 @@ public class RoatanMobileApp : MonoBehaviour
     private GameObject matchScreen;
     private GameObject howToPlayModal;
     private GameObject roundSummaryOverlay;
+    private GameObject appUpdateModal;
     private RoatanOnlineController onlineController;
+    private RoatanAppUpdateService appUpdateService;
+
+    // App Version Update UI refs
+    private Image appUpdateModalOutline;
+    private Image appUpdateBadgeDiscImg;
+    private TMP_Text appUpdateTitleLabel;
+    private TMP_Text appUpdateVersionLabel;
+    private TMP_Text appUpdateNotesLabel;
+    private Button appUpdateLaterBtn;
+    private GameObject homeMenuUpdateBadgeObj;
+    private GameObject drawerUpdateBadgeObj;
+    private TMP_Text drawerUpdateVersionLabel;
+    private GameObject drawerUpdateStatusBannerObj;
+    private Image drawerUpdateStatusBannerBg;
+    private TMP_Text drawerUpdateStatusLabel;
 
     // Home UI refs (Decluttered 2-step lobby + compact top bar + utility drawer)
     private TMP_Text subtitleLabel;
@@ -187,6 +205,7 @@ public class RoatanMobileApp : MonoBehaviour
         LoadSavedMatchPreset();
         RoatanVisualAssets.EnsureInitialized();
         gameObject.AddComponent<RoatanSoundFX>();
+        appUpdateService = gameObject.AddComponent<RoatanAppUpdateService>();
         uiFont = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
 
         EnsureEventSystem();
@@ -197,6 +216,7 @@ public class RoatanMobileApp : MonoBehaviour
         BuildMatchScreen();
         BuildHowToPlayModal();
         BuildRoundSummaryOverlay();
+        BuildAppUpdateModal();
 
         onlineController = gameObject.AddComponent<RoatanOnlineController>();
         onlineController.Initialize(safeAreaRoot, uiFont, ShowHomeScreen, OnOnlineMatchRejoined);
@@ -209,6 +229,17 @@ public class RoatanMobileApp : MonoBehaviour
     {
         ShowHomeScreen();
         onlineController?.CheckPendingRejoinOnStartup();
+        appUpdateService?.CheckForUpdates(isManual: false, OnAppUpdateCheckCompleted);
+    }
+
+    public bool EnsureMultiplayerAllowedOrShowMandatoryUpdate()
+    {
+        if (appUpdateService != null && appUpdateService.IsMandatoryUpdateRequired)
+        {
+            ShowAppUpdateModal(appUpdateService.LatestVersionInfo, isMandatory: true);
+            return false;
+        }
+        return true;
     }
 
     private void OnOnlineMatchRejoined()
@@ -415,6 +446,10 @@ public class RoatanMobileApp : MonoBehaviour
     private void OpenOnlineScreen()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (!EnsureMultiplayerAllowedOrShowMandatoryUpdate())
+        {
+            return;
+        }
         StopMatchRoutine();
         tableTalkUI?.ClearAllBubbles();
         tableTalkUI?.HideAllOverlays();
@@ -1749,6 +1784,7 @@ public class RoatanMobileApp : MonoBehaviour
             RoatanSoundFX.Instance?.PlayTap();
             RefreshHomeSelections();
             RefreshSoundLabels();
+            RefreshUpdateBadges();
             if (utilityDrawerOverlay != null)
             {
                 utilityDrawerOverlay.transform.SetAsLastSibling();
@@ -1759,6 +1795,8 @@ public class RoatanMobileApp : MonoBehaviour
         CreateIcon(menuPillBtn.transform, "MenuIcon", RoatanVisualAssets.IconMenuSprite, RoatanVisualAssets.IslandGold, new Vector2(-68f, 0f), new Vector2(40f, 40f));
         TMP_Text menuLabel = CreateText(menuPillBtn.transform, "MenuText", "MENU", 30, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(28f, 0f), new Vector2(142f, 56f));
         menuLabel.raycastTarget = false;
+        homeMenuUpdateBadgeObj = CreateExclamationBadge(menuPillBtn.transform, "MenuUpdateBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 1f), new Vector2(-4f, -4f), 34f);
+        homeMenuUpdateBadgeObj.SetActive(false);
 
         // Enlarged Central ROATAN DOMINO Hero Card (Caribbean Edition • Play Offline or Online)
         GameObject headerCard = CreateCard(homeScreen.transform, "HeaderBanner", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, 445f), new Vector2(980f, 406f));
@@ -2087,23 +2125,23 @@ public class RoatanMobileApp : MonoBehaviour
         dRect.offsetMin = new Vector2(-720f, 20f);
         dRect.offsetMax = new Vector2(-8f, -20f);
 
-        CreateIcon(drawer.transform, "DrawerMenuIcon", RoatanVisualAssets.IconMenuSprite, RoatanVisualAssets.IslandGold, new Vector2(-286f, 772f), new Vector2(40f, 40f));
-        CreateText(drawer.transform, "DrawerTitle", "ROATAN MENU", 42, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-28f, 772f), new Vector2(460f, 68f));
-        CreateCircleButton(drawer.transform, "BtnCloseDrawer", "X", new Color(0.16f, 0.21f, 0.28f, 1f), new Vector2(276f, 772f), 76f, 34, () =>
+        CreateIcon(drawer.transform, "DrawerMenuIcon", RoatanVisualAssets.IconMenuSprite, RoatanVisualAssets.IslandGold, new Vector2(-286f, 824f), new Vector2(40f, 40f));
+        CreateText(drawer.transform, "DrawerTitle", "ROATAN MENU", 42, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-28f, 824f), new Vector2(460f, 68f));
+        CreateCircleButton(drawer.transform, "BtnCloseDrawer", "X", new Color(0.16f, 0.21f, 0.28f, 1f), new Vector2(276f, 824f), 76f, 34, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             utilityDrawerOverlay.SetActive(false);
         });
 
         // 1. Enlarged Offline Record / Stats Card
-        GameObject statsCard = CreateCard(drawer.transform, "DrawerStatsCard", new Color(0.06f, 0.20f, 0.28f, 0.96f), new Vector2(0f, 574f), new Vector2(624f, 248f));
+        GameObject statsCard = CreateCard(drawer.transform, "DrawerStatsCard", new Color(0.06f, 0.20f, 0.28f, 0.96f), new Vector2(0f, 656f), new Vector2(624f, 214f));
         CreateOutline(statsCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.60f));
-        CreateIcon(statsCard.transform, "StatsTrophy", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, new Vector2(-232f, 82f), new Vector2(36f, 36f));
-        CreateText(statsCard.transform, "StatsHdr", "OFFLINE RECORD & STATS", 26, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(24f, 82f), new Vector2(490f, 42f));
-        drawerStatsLabel = CreateText(statsCard.transform, "StatsBody", "Wins: 0\nMatches Played: 0\nWin Rate: 0%", 30, FontStyles.Bold, Color.white, new Vector2(0f, -22f), new Vector2(560f, 152f));
+        CreateIcon(statsCard.transform, "StatsTrophy", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, new Vector2(-232f, 68f), new Vector2(36f, 36f));
+        CreateText(statsCard.transform, "StatsHdr", "OFFLINE RECORD & STATS", 26, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(24f, 68f), new Vector2(490f, 40f));
+        drawerStatsLabel = CreateText(statsCard.transform, "StatsBody", "Wins: 0\nMatches Played: 0\nWin Rate: 0%", 28, FontStyles.Bold, Color.white, new Vector2(0f, -24f), new Vector2(560f, 134f));
 
         // 2. Sound ON/OFF Toggle
-        Button soundBtn = CreatePillButton(drawer.transform, "BtnDrawerSound", RoatanLocalization.T("sound_on"), RoatanVisualAssets.DarkTealButton, new Vector2(0f, 386f), new Vector2(624f, 92f), 31, () =>
+        Button soundBtn = CreatePillButton(drawer.transform, "BtnDrawerSound", RoatanLocalization.T("sound_on"), RoatanVisualAssets.DarkTealButton, new Vector2(0f, 490f), new Vector2(624f, 82f), 30, () =>
         {
             RoatanSoundFX.Instance?.ToggleMute();
             RoatanSoundFX.Instance?.PlayTap();
@@ -2113,7 +2151,7 @@ public class RoatanMobileApp : MonoBehaviour
         homeSoundBtnLabel = soundBtn.GetComponentInChildren<TMP_Text>();
 
         // 3. How to Play (opens Tabbed Rule Guide)
-        Button howBtn = CreatePillButton(drawer.transform, "BtnDrawerHowToPlay", RoatanLocalization.T("how_to_play"), RoatanVisualAssets.BrightLagoon, new Vector2(0f, 276f), new Vector2(624f, 92f), 31, () =>
+        Button howBtn = CreatePillButton(drawer.transform, "BtnDrawerHowToPlay", RoatanLocalization.T("how_to_play"), RoatanVisualAssets.BrightLagoon, new Vector2(0f, 396f), new Vector2(624f, 82f), 30, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             utilityDrawerOverlay.SetActive(false);
@@ -2124,14 +2162,38 @@ public class RoatanMobileApp : MonoBehaviour
         howToPlayBtnLabel = howBtn.GetComponentInChildren<TMP_Text>();
 
         // 4. Language quick cycle inside drawer too
-        Button langDrawerBtn = CreatePillButton(drawer.transform, "BtnDrawerLang", "", RoatanVisualAssets.DarkTealButton, new Vector2(0f, 166f), new Vector2(624f, 88f), 27, CycleLanguage);
+        Button langDrawerBtn = CreatePillButton(drawer.transform, "BtnDrawerLang", "", RoatanVisualAssets.DarkTealButton, new Vector2(0f, 304f), new Vector2(624f, 78f), 26, CycleLanguage);
         CreateOutline(langDrawerBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
-        CreateIcon(langDrawerBtn.transform, "DrawerGlobe", RoatanVisualAssets.IconGlobeSprite, RoatanVisualAssets.IslandGold, new Vector2(-248f, 0f), new Vector2(40f, 40f));
-        TMP_Text drawerLangTxt = CreateText(langDrawerBtn.transform, "LangLabel", "Switch Language (EN/ES/FR/DE)", 27, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(510f, 60f));
+        CreateIcon(langDrawerBtn.transform, "DrawerGlobe", RoatanVisualAssets.IconGlobeSprite, RoatanVisualAssets.IslandGold, new Vector2(-248f, 0f), new Vector2(38f, 38f));
+        TMP_Text drawerLangTxt = CreateText(langDrawerBtn.transform, "LangLabel", "Switch Language (EN/ES/FR/DE)", 26, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(510f, 54f));
         drawerLangTxt.raycastTarget = false;
 
-        // 5. Enlarged Online Server Endpoint Configuration (Production / Tunnel / Localhost)
-        GameObject serverCard = CreateCard(drawer.transform, "DrawerServerCard", new Color(0.06f, 0.19f, 0.27f, 0.96f), new Vector2(0f, -152f), new Vector2(624f, 494f));
+        // 5. Manual "CHECK FOR UPDATES" Button (with installed version/build code & '!' badge when optional update detected)
+        Button checkUpdateBtn = CreatePillButton(drawer.transform, "BtnCheckForUpdates", "", new Color(0.07f, 0.25f, 0.34f, 1f), new Vector2(0f, 186f), new Vector2(624f, 116f), 29, OnManualCheckForUpdatesClicked);
+        CreateOutline(checkUpdateBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.85f));
+        CreateIcon(checkUpdateBtn.transform, "UpdateDownloadIcon", RoatanVisualAssets.IconDownloadUpdateSprite, RoatanVisualAssets.BrightGold, new Vector2(-246f, 0f), new Vector2(46f, 46f));
+        TMP_Text checkUpdateTitle = CreateText(checkUpdateBtn.transform, "UpdateBtnTitle", "CHECK FOR UPDATES", 30, FontStyles.Bold, Color.white, new Vector2(26f, 20f), new Vector2(490f, 44f));
+        checkUpdateTitle.raycastTarget = false;
+        drawerUpdateVersionLabel = CreateText(
+            checkUpdateBtn.transform,
+            "UpdateBtnVersion",
+            $"Installed: {RoatanAppUpdateService.GetInstalledVersionDisplay()} (Build {RoatanBuildConstants.ClientVersionCode})",
+            21,
+            FontStyles.Bold,
+            new Color(0.82f, 0.94f, 0.97f),
+            new Vector2(26f, -24f),
+            new Vector2(490f, 34f));
+        drawerUpdateVersionLabel.raycastTarget = false;
+        drawerUpdateBadgeObj = CreateExclamationBadge(checkUpdateBtn.transform, "DrawerUpdateBadge", RoatanVisualAssets.NotificationCoral, new Vector2(1f, 1f), new Vector2(-8f, -6f), 40f);
+        drawerUpdateBadgeObj.SetActive(false);
+
+        drawerUpdateStatusBannerObj = CreateCard(drawer.transform, "DrawerUpdateStatusBanner", new Color(0.06f, 0.30f, 0.22f, 0.96f), new Vector2(0f, 92f), new Vector2(624f, 52f));
+        drawerUpdateStatusBannerBg = drawerUpdateStatusBannerObj.GetComponent<Image>();
+        drawerUpdateStatusLabel = CreateText(drawerUpdateStatusBannerObj.transform, "UpdateStatusTxt", "", 22, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(596f, 42f));
+        drawerUpdateStatusBannerObj.SetActive(false);
+
+        // 6. Enlarged Online Server Endpoint Configuration (Production / Tunnel / Localhost)
+        GameObject serverCard = CreateCard(drawer.transform, "DrawerServerCard", new Color(0.06f, 0.19f, 0.27f, 0.96f), new Vector2(0f, -212f), new Vector2(624f, 490f));
         CreateOutline(serverCard.transform, new Color(0.32f, 0.56f, 0.64f, 0.55f));
         CreateIcon(serverCard.transform, "ServerGlobe", RoatanVisualAssets.IconGlobeSprite, RoatanVisualAssets.IslandGold, new Vector2(-224f, 204f), new Vector2(34f, 34f));
         CreateText(serverCard.transform, "ServerHdr", "ONLINE SERVER URL", 27, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(20f, 204f), new Vector2(480f, 42f));
@@ -2647,6 +2709,223 @@ public class RoatanMobileApp : MonoBehaviour
         summaryMenuBtnLabel = menuBtn.GetComponentInChildren<TMP_Text>();
 
         roundSummaryOverlay.SetActive(false);
+    }
+
+    // ==================== APP VERSION UPDATE MODAL & MENU FLOW ====================
+
+    private void BuildAppUpdateModal()
+    {
+        appUpdateModal = CreateStretchPanel(safeAreaRoot, "AppUpdateModal", new Color(0f, 0f, 0f, 0.84f));
+
+        GameObject card = CreateCard(appUpdateModal.transform, "UpdateCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(956f, 1080f));
+        appUpdateModalOutline = CreateOutline(card.transform, RoatanVisualAssets.BrightGold);
+
+        // Top Circular Icon Emblem
+        GameObject badgeObj = new GameObject("UpdateEmblem");
+        badgeObj.transform.SetParent(card.transform, false);
+        RectTransform badgeRect = badgeObj.AddComponent<RectTransform>();
+        badgeRect.anchoredPosition = new Vector2(0f, 422f);
+        badgeRect.sizeDelta = new Vector2(126f, 126f);
+        appUpdateBadgeDiscImg = badgeObj.AddComponent<Image>();
+        appUpdateBadgeDiscImg.sprite = RoatanVisualAssets.CircleSprite;
+        appUpdateBadgeDiscImg.color = new Color(0.08f, 0.36f, 0.42f, 1f);
+        appUpdateBadgeDiscImg.raycastTarget = false;
+
+        GameObject emblemRing = new GameObject("EmblemRing");
+        emblemRing.transform.SetParent(badgeObj.transform, false);
+        RectTransform erRect = emblemRing.AddComponent<RectTransform>();
+        erRect.anchorMin = Vector2.zero;
+        erRect.anchorMax = Vector2.one;
+        erRect.offsetMin = new Vector2(-4f, -4f);
+        erRect.offsetMax = new Vector2(4f, 4f);
+        Image erImg = emblemRing.AddComponent<Image>();
+        erImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        erImg.color = RoatanVisualAssets.BrightGold;
+        erImg.raycastTarget = false;
+
+        CreateIcon(badgeObj.transform, "DownloadIcon", RoatanVisualAssets.IconDownloadUpdateSprite, Color.white, Vector2.zero, new Vector2(68f, 68f));
+
+        appUpdateTitleLabel = CreateText(card.transform, "UpdateTitle", "UPDATE AVAILABLE", 44, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 304f), new Vector2(880f, 64f));
+
+        GameObject verPill = CreateCard(card.transform, "VersionComparisonPill", new Color(0.05f, 0.22f, 0.30f, 0.96f), new Vector2(0f, 214f), new Vector2(860f, 70f));
+        CreateOutline(verPill.transform, new Color(0.24f, 0.60f, 0.68f, 0.55f));
+        appUpdateVersionLabel = CreateText(verPill.transform, "VersionText", "", 25, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(820f, 52f));
+
+        GameObject notesCard = CreateCard(card.transform, "ReleaseNotesCard", RoatanVisualAssets.DeepNavyField, new Vector2(0f, -14f), new Vector2(860f, 336f));
+        CreateOutline(notesCard.transform, new Color(0.28f, 0.44f, 0.56f, 0.45f));
+        TMP_Text notesHdr = CreateText(notesCard.transform, "NotesHeader", "WHAT'S NEW", 24, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, 128f), new Vector2(804f, 36f));
+        notesHdr.alignment = TextAlignmentOptions.MidlineLeft;
+        appUpdateNotesLabel = CreateText(notesCard.transform, "NotesBody", "", 26, FontStyles.Normal, new Color(0.92f, 0.97f, 0.99f), new Vector2(0f, -20f), new Vector2(804f, 244f));
+        appUpdateNotesLabel.alignment = TextAlignmentOptions.TopLeft;
+
+        // Primary Full-Width "UPDATE NOW" Button
+        Button updateNowBtn = CreatePillButton(card.transform, "BtnUpdateNow", "", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -284f), new Vector2(860f, 118f), 36, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            appUpdateService?.OpenStoreUpdatePage();
+        });
+        CreateOutline(updateNowBtn.transform, new Color(0.95f, 0.78f, 0.28f, 0.85f));
+        CreateIcon(updateNowBtn.transform, "UpdateNowIco", RoatanVisualAssets.IconDownloadUpdateSprite, Color.white, new Vector2(-186f, 0f), new Vector2(44f, 44f));
+        TMP_Text updateNowTxt = CreateText(updateNowBtn.transform, "UpdateNowTxt", "UPDATE NOW", 38, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(420f, 68f));
+        updateNowTxt.raycastTarget = false;
+
+        // Optional Dismiss Button ("LATER") — hidden when update is Mandatory
+        appUpdateLaterBtn = CreatePillButton(card.transform, "BtnUpdateLater", "LATER", RoatanVisualAssets.InactiveSlate, new Vector2(0f, -424f), new Vector2(860f, 94f), 31, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            appUpdateModal.SetActive(false);
+        });
+        CreateOutline(appUpdateLaterBtn.transform, new Color(0.32f, 0.46f, 0.58f, 0.55f));
+
+        appUpdateModal.SetActive(false);
+    }
+
+    private void OnManualCheckForUpdatesClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (appUpdateService == null) return;
+
+        SetDrawerUpdateStatus("Checking for updates...", new Color(0.08f, 0.28f, 0.38f, 0.96f), RoatanVisualAssets.BrightGold);
+        appUpdateService.CheckForUpdates(isManual: true, OnAppUpdateCheckCompleted);
+    }
+
+    private void OnAppUpdateCheckCompleted(AppUpdateCheckResult result)
+    {
+        if (result == null) return;
+
+        RefreshUpdateBadges();
+
+        if (result.Status == AppUpdateStatus.MandatoryUpdate)
+        {
+            // Mandatory update blocks multiplayer lobby access and displays non-dismissable prompt
+            onlineController?.HideOnline();
+            if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
+            string latestVer = !string.IsNullOrWhiteSpace(result.VersionInfo?.LatestVersion) ? result.VersionInfo.LatestVersion : RoatanBuildConstants.ClientVersion;
+            SetDrawerUpdateStatus($"UPDATE REQUIRED (v{latestVer})", new Color(0.66f, 0.16f, 0.18f, 0.98f), Color.white);
+            ShowAppUpdateModal(result.VersionInfo, isMandatory: true);
+            return;
+        }
+
+        if (result.Status == AppUpdateStatus.OptionalUpdate)
+        {
+            string latestVer = !string.IsNullOrWhiteSpace(result.VersionInfo?.LatestVersion) ? result.VersionInfo.LatestVersion : RoatanBuildConstants.ClientVersion;
+            SetDrawerUpdateStatus($"UPDATE AVAILABLE (v{latestVer})", new Color(0.56f, 0.36f, 0.08f, 0.96f), RoatanVisualAssets.BrightGold);
+            if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
+            ShowAppUpdateModal(result.VersionInfo, isMandatory: false);
+            return;
+        }
+
+        if (!result.IsManual)
+        {
+            // Fail silently on network timeout/offline during startup so offline/local play is never blocked
+            return;
+        }
+
+        if (result.Status == AppUpdateStatus.UpToDate)
+        {
+            string installedVer = RoatanAppUpdateService.GetInstalledVersionDisplay();
+            SetDrawerUpdateStatus($"YOU'RE UP TO DATE ({installedVer})", new Color(0.08f, 0.42f, 0.26f, 0.98f), Color.white);
+        }
+        else
+        {
+            string msg = !string.IsNullOrWhiteSpace(result.ErrorMessage)
+                ? result.ErrorMessage
+                : "Could not reach update server — check connection";
+            SetDrawerUpdateStatus(msg, new Color(0.56f, 0.20f, 0.16f, 0.96f), Color.white);
+        }
+    }
+
+    private void ShowAppUpdateModal(AppVersionInfo info, bool isMandatory)
+    {
+        if (appUpdateModal == null) return;
+
+        string installedVer = RoatanAppUpdateService.GetInstalledVersionDisplay();
+        string latestVer = !string.IsNullOrWhiteSpace(info?.LatestVersion) ? info.LatestVersion.Trim() : RoatanBuildConstants.ClientVersion;
+        int latestCode = info != null && info.LatestVersionCode > 0 ? info.LatestVersionCode : RoatanBuildConstants.ClientVersionCode;
+        string notes = !string.IsNullOrWhiteSpace(info?.ReleaseNotes)
+            ? info.ReleaseNotes.Trim()
+            : RoatanBuildConstants.DefaultReleaseNotes;
+
+        if (appUpdateTitleLabel != null)
+        {
+            appUpdateTitleLabel.text = isMandatory ? "UPDATE REQUIRED" : "UPDATE AVAILABLE";
+            appUpdateTitleLabel.color = isMandatory ? RoatanVisualAssets.NotificationCoral : RoatanVisualAssets.BrightGold;
+        }
+        if (appUpdateModalOutline != null)
+        {
+            appUpdateModalOutline.color = isMandatory ? RoatanVisualAssets.NotificationCoral : RoatanVisualAssets.BrightGold;
+        }
+        if (appUpdateBadgeDiscImg != null)
+        {
+            appUpdateBadgeDiscImg.color = isMandatory ? new Color(0.68f, 0.18f, 0.20f, 1f) : new Color(0.08f, 0.36f, 0.42f, 1f);
+        }
+        if (appUpdateVersionLabel != null)
+        {
+            appUpdateVersionLabel.text = $"Installed: {installedVer} (Build {RoatanBuildConstants.ClientVersionCode})   •   Latest: v{latestVer} (Build {latestCode})";
+        }
+        if (appUpdateNotesLabel != null)
+        {
+            appUpdateNotesLabel.text = isMandatory
+                ? $"This version is no longer supported for online multiplayer. Please update to v{latestVer} to continue playing online.\n\n{notes}"
+                : notes;
+        }
+        if (appUpdateLaterBtn != null)
+        {
+            appUpdateLaterBtn.gameObject.SetActive(!isMandatory);
+        }
+
+        appUpdateModal.transform.SetAsLastSibling();
+        appUpdateModal.SetActive(true);
+    }
+
+    private void RefreshUpdateBadges()
+    {
+        bool showBadge = appUpdateService != null && appUpdateService.HasAnyUpdateAvailable;
+        if (homeMenuUpdateBadgeObj != null) homeMenuUpdateBadgeObj.SetActive(showBadge);
+        if (drawerUpdateBadgeObj != null) drawerUpdateBadgeObj.SetActive(showBadge);
+        if (drawerUpdateVersionLabel != null)
+        {
+            drawerUpdateVersionLabel.text = $"Installed: {RoatanAppUpdateService.GetInstalledVersionDisplay()} (Build {RoatanBuildConstants.ClientVersionCode})";
+        }
+    }
+
+    private void SetDrawerUpdateStatus(string message, Color bgColor, Color textColor)
+    {
+        if (drawerUpdateStatusBannerObj == null || drawerUpdateStatusLabel == null) return;
+        drawerUpdateStatusBannerObj.SetActive(!string.IsNullOrWhiteSpace(message));
+        if (drawerUpdateStatusBannerBg != null) drawerUpdateStatusBannerBg.color = bgColor;
+        drawerUpdateStatusLabel.text = message;
+        drawerUpdateStatusLabel.color = textColor;
+    }
+
+    private GameObject CreateExclamationBadge(Transform parent, string name, Color badgeColor, Vector2 anchor, Vector2 anchoredPos, float diameter)
+    {
+        GameObject root = new GameObject(name);
+        root.transform.SetParent(parent, false);
+        RectTransform rootRect = root.AddComponent<RectTransform>();
+        rootRect.anchorMin = anchor;
+        rootRect.anchorMax = anchor;
+        rootRect.pivot = new Vector2(0.5f, 0.5f);
+        rootRect.anchoredPosition = anchoredPos;
+        rootRect.sizeDelta = new Vector2(diameter, diameter);
+
+        Image outlineImg = root.AddComponent<Image>();
+        outlineImg.sprite = RoatanVisualAssets.CircleSprite;
+        outlineImg.color = new Color(0.05f, 0.11f, 0.16f, 0.96f);
+        outlineImg.raycastTarget = false;
+
+        GameObject fillObj = new GameObject("Fill");
+        fillObj.transform.SetParent(root.transform, false);
+        RectTransform fillRect = fillObj.AddComponent<RectTransform>();
+        fillRect.anchoredPosition = Vector2.zero;
+        fillRect.sizeDelta = new Vector2(diameter - 4f, diameter - 4f);
+        Image fillImg = fillObj.AddComponent<Image>();
+        fillImg.sprite = RoatanVisualAssets.CircleSprite;
+        fillImg.color = badgeColor;
+        fillImg.raycastTarget = false;
+
+        CreateIcon(fillObj.transform, "BangIcon", RoatanVisualAssets.IconExclamationSprite, Color.white, Vector2.zero, new Vector2(diameter * 0.64f, diameter * 0.64f));
+        return root;
     }
 
     private OpponentSeatUI CreateOpponentSeat(Transform parent, string name, Vector2 anchor, Vector2 anchoredPos, Vector2 size)

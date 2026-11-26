@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using DominoCommon.com.domino.common.Scripts;
 using UnityEditor;
 #if UNITY_ANDROID
 using UnityEditor.Android;
@@ -178,7 +179,7 @@ public static class RoatanAndroidBuilder
     {
         PlayerSettings.companyName = "RoatanDomino";
         PlayerSettings.productName = "Roatan Domino";
-        PlayerSettings.bundleVersion = "1.1.0";
+        PlayerSettings.bundleVersion = RoatanBuildConstants.ClientVersion;
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Android, "com.roatandomino.game");
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.roatandomino.game");
 
@@ -190,7 +191,8 @@ public static class RoatanAndroidBuilder
         PlayerSettings.allowedAutorotateToLandscapeRight = false;
 
         // Android settings compatible with modern 64-bit Android phones, APKPure, and Play Store
-        PlayerSettings.Android.bundleVersionCode = 2;
+        // Always synced with RoatanBuildConstants.ClientVersionCode for reliable integer update checks
+        PlayerSettings.Android.bundleVersionCode = RoatanBuildConstants.ClientVersionCode;
         PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel24;
         ConfigureHighestInstalledTargetSdkVersion();
         PlayerSettings.Android.forceInternetPermission = true;

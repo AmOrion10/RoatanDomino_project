@@ -318,6 +318,8 @@ public class Program
             return Results.Ok(new { ok = true, deletedUserId = userId });
         });
 
+        AppVersionEndpoint.MapAppVersionEndpoint(app);
+
         app.MapGet("/api/leaderboard", async (HttpContext context, LeaderboardService leaderboardService) =>
         {
             long? userId = long.TryParse(context.Request.Query["userId"].FirstOrDefault(), out long parsedId) && parsedId > 0 ? parsedId : null;
@@ -353,7 +355,8 @@ public class Program
                 service = "DominoServer",
                 status = "running",
                 ws = "/ws",
-                health = "/health"
+                health = "/health",
+                appVersion = AppVersionEndpoint.Route
             });
         });
 

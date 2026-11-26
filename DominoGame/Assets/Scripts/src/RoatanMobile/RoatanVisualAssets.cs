@@ -51,6 +51,7 @@ public static class RoatanVisualAssets
     public static Sprite CircleOutlineSprite { get; private set; }
     public static Sprite IconGoogleSprite { get; private set; }
     public static Sprite IconFacebookSprite { get; private set; }
+    public static Sprite IconDownloadUpdateSprite { get; private set; }
 
     private static readonly Dictionary<string, Sprite> DominoFaceCache = new Dictionary<string, Sprite>();
 
@@ -123,6 +124,7 @@ public static class RoatanVisualAssets
         IconDominoMiniSprite = CreateDominoMiniIconSprite(96);
         IconGoogleSprite = CreateGoogleIconSprite(96);
         IconFacebookSprite = CreateFacebookIconSprite(96);
+        IconDownloadUpdateSprite = CreateDownloadUpdateIconSprite(96);
     }
 
     public static Sprite GetDominoSprite(int topPip, int bottomPip)
@@ -1422,6 +1424,24 @@ public static class RoatanVisualAssets
             float topTip = SdSegment(p, new Vector2(0.67f, 0.80f), new Vector2(0.75f, 0.80f)) - 0.064f;
             float crossBar = SdSegment(p, new Vector2(0.34f, 0.53f), new Vector2(0.72f, 0.53f)) - 0.064f;
             float d = Mathf.Min(stem, Mathf.Min(arch, Mathf.Min(topTip, crossBar)));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateDownloadUpdateIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            // Downward arrow shaft + arrowhead
+            float shaft = SdSegment(p, new Vector2(0.50f, 0.84f), new Vector2(0.50f, 0.42f)) - 0.062f;
+            float head = SdTriangle(p, new Vector2(0.28f, 0.50f), new Vector2(0.72f, 0.50f), new Vector2(0.50f, 0.28f));
+
+            // Bottom download tray (U-bracket)
+            float trayBase = SdSegment(p, new Vector2(0.18f, 0.18f), new Vector2(0.82f, 0.18f)) - 0.052f;
+            float trayLeft = SdSegment(p, new Vector2(0.18f, 0.18f), new Vector2(0.18f, 0.34f)) - 0.052f;
+            float trayRight = SdSegment(p, new Vector2(0.82f, 0.18f), new Vector2(0.82f, 0.34f)) - 0.052f;
+
+            float d = Mathf.Min(shaft, Mathf.Min(head, Mathf.Min(trayBase, Mathf.Min(trayLeft, trayRight))));
             return AaMask(d, aa);
         });
     }
