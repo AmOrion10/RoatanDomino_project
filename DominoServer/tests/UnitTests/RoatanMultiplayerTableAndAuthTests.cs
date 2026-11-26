@@ -37,6 +37,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace UnitTests;
 
+[Collection("OAuthEnvironment")]
 public class RoatanMultiplayerTableAndAuthTests
 {
     private static ClientMock CreateLoggedInClient(int clientId, long userId, string username, int score = 1000)

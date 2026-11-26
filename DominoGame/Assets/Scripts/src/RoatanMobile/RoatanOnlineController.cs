@@ -114,6 +114,10 @@ public class RoatanOnlineController : MonoBehaviour
     private TMP_Text passRuleCapLabel;
     private TMP_Text passRuleNumSymLabel;
     private TMP_InputField regBirthInput;
+    private Button signInSubmitButton;
+    private Button registerSubmitButton;
+    private Button googleAuthButton;
+    private Button facebookAuthButton;
     private TMP_Text signInSubmitLabel;
     private TMP_Text registerSubmitLabel;
 
@@ -125,10 +129,26 @@ public class RoatanOnlineController : MonoBehaviour
     private TMP_Text quickRankedLabel;
 
     // OAuth Account Chooser & Browser Wait Modal
+    private const float OAuthFocusReturnTimeoutSeconds = 15f;
+    private const float OAuthRedeemTimeoutSeconds = 15f;
+    private const float OAuthMaxBackgroundWaitSeconds = 180f;
+    private const float OAuthPollIntervalSeconds = 1.25f;
+
     private Coroutine oauthFlowCoroutine;
+    private Coroutine oauthFocusPollCoroutine;
+    private Coroutine oauthRedeemTimeoutCoroutine;
+    private int oauthAttemptSequence;
     private string pendingOAuthProvider;
     private string pendingOAuthState;
+    private string pendingOAuthHttpBase;
     private bool oauthCodeSubmitted;
+    private bool oauthExternalFlowActive;
+    private bool oauthPollRequestInFlight;
+    private bool oauthLostFocusWhilePending;
+    private float oauthBrowserLaunchedRealtime = -1f;
+    private float oauthFocusRegainedRealtime = -1f;
+    private readonly HashSet<string> redeemedOAuthCodes = new HashSet<string>(StringComparer.Ordinal);
+    private string lastProcessedDeepLinkUrl;
     private GameObject oauthWaitingModal;
     private TMP_Text oauthWaitingLabel;
 
@@ -590,6 +610,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnDestroy()
     {
+        CancelPendingOAuthFlow();
         RoatanLocalization.LanguageChanged -= RefreshLocalizedTexts;
         RoatanGameSettings.SettingsChanged -= OnOnlineGameSettingsChanged;
         ServerEndpointChanged -= SyncServerEndpointFieldsFromPrefs;
@@ -599,6 +620,62 @@ public class RoatanOnlineController : MonoBehaviour
         {
             Networking.Instance.ConnectionEvent -= OnConnectionStatusChanged;
         }
+    }
+
+    private void OnApplicationFocus(bool hasFocus)
+    {
+        HandleOAuthLifecycleVisibilityChange(isForeground: hasFocus);
+    }
+
+    private void OnApplicationPause(bool paused)
+    {
+        HandleOAuthLifecycleVisibilityChange(isForeground: !paused);
+    }
+
+    private void HandleOAuthLifecycleVisibilityChange(bool isForeground)
+    {
+        if (isSignedIn || !IsOAuthFlowInProgress())
+        {
+            return;
+        }
+
+        if (!isForeground)
+        {
+            oauthLostFocusWhilePending = true;
+            oauthFocusRegainedRealtime = -1f;
+            return;
+        }
+
+        // Check if a custom-scheme deep link arrived while returning to foreground (deduplicated).
+        if (!string.IsNullOrWhiteSpace(Application.absoluteURL) &&
+            !string.Equals(Application.absoluteURL, lastProcessedDeepLinkUrl, StringComparison.Ordinal))
+        {
+            OnDeepLinkActivated(Application.absoluteURL);
+            if (oauthCodeSubmitted || !IsOAuthFlowInProgress())
+            {
+                return;
+            }
+        }
+
+        bool returnedFromExternal = oauthLostFocusWhilePending ||
+            (oauthBrowserLaunchedRealtime >= 0f && (Time.realtimeSinceStartup - oauthBrowserLaunchedRealtime) >= 0.5f);
+        if (!returnedFromExternal)
+        {
+            return;
+        }
+
+        if (oauthFocusRegainedRealtime < 0f)
+        {
+            oauthFocusRegainedRealtime = Time.realtimeSinceStartup;
+        }
+
+        if (oauthWaitingModal != null && oauthWaitingModal.activeSelf && oauthWaitingLabel != null)
+        {
+            string activeProvider = string.IsNullOrWhiteSpace(pendingOAuthProvider) ? "social" : pendingOAuthProvider;
+            oauthWaitingLabel.text = $"Checking {activeProvider} sign-in...\nTap Cancel if you closed the browser tab.";
+        }
+
+        TriggerImmediateOAuthFocusPoll();
     }
 
     public void ShowOnline()
@@ -634,6 +711,7 @@ public class RoatanOnlineController : MonoBehaviour
         {
             ShowSubView(authView);
             ClearAuthError();
+            SetAuthButtonsInteractable(true);
             SetServerSettingsExpanded(false);
             if (Networking.Instance != null && !Networking.Instance.IsConnected && !isConnecting)
             {
@@ -662,6 +740,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     public void HideOnline()
     {
+        CancelPendingOAuthFlow();
         CancelOnlineShuffle();
         ChatManager.Instance?.SetActiveRoundChatLocked(false);
         onlineRoot.SetActive(false);
@@ -902,6 +981,11 @@ public class RoatanOnlineController : MonoBehaviour
         else
         {
             waitingForConnectToCheckRejoin = false;
+            if (oauthCodeSubmitted)
+            {
+                FailPendingOAuthFlow("Connection lost while finishing sign-in. Please try again.");
+                return;
+            }
             SetFeedback(RoatanLocalization.T("server_offline"), RoatanVisualAssets.SunsetCoral);
         }
     }
@@ -976,27 +1060,84 @@ public class RoatanOnlineController : MonoBehaviour
         RoatanSoundFX.Instance?.PlayTap();
         ClearAuthError();
 
+        // Always cancel any prior pending OAuth wait/poll/redeem flow immediately so retrying never stays stuck.
+        CancelPendingOAuthFlow(clearFeedback: true);
+
         if (!EnsureConnectedForRequest())
         {
             ShowAuthError("Unable to reach server. Tap [Edit] above to check your Server URL.");
+            SetAuthButtonsInteractable(true);
             return;
         }
 
-        CancelPendingOAuthFlow();
-        oauthFlowCoroutine = StartCoroutine(BeginSocialOAuthCoroutine(provider));
+        int attemptId = ++oauthAttemptSequence;
+        pendingOAuthProvider = provider;
+        oauthExternalFlowActive = true;
+        SetAuthButtonsInteractable(true);
+        oauthFlowCoroutine = StartCoroutine(BeginSocialOAuthCoroutine(provider, attemptId));
     }
 
-    private void CancelPendingOAuthFlow()
+    private bool IsOAuthFlowInProgress()
     {
+        return oauthExternalFlowActive
+            || oauthFlowCoroutine != null
+            || oauthFocusPollCoroutine != null
+            || oauthRedeemTimeoutCoroutine != null
+            || oauthCodeSubmitted
+            || !string.IsNullOrWhiteSpace(pendingOAuthState);
+    }
+
+    private void SetAuthButtonsInteractable(bool interactable)
+    {
+        if (googleAuthButton != null) googleAuthButton.interactable = interactable;
+        if (facebookAuthButton != null) facebookAuthButton.interactable = interactable;
+        if (signInSubmitButton != null) signInSubmitButton.interactable = interactable;
+        if (registerSubmitButton != null) registerSubmitButton.interactable = interactable;
+    }
+
+    private void CancelPendingOAuthFlow(bool clearFeedback = false)
+    {
+        oauthAttemptSequence++;
         if (oauthFlowCoroutine != null)
         {
             StopCoroutine(oauthFlowCoroutine);
             oauthFlowCoroutine = null;
         }
+        if (oauthFocusPollCoroutine != null)
+        {
+            StopCoroutine(oauthFocusPollCoroutine);
+            oauthFocusPollCoroutine = null;
+        }
+        if (oauthRedeemTimeoutCoroutine != null)
+        {
+            StopCoroutine(oauthRedeemTimeoutCoroutine);
+            oauthRedeemTimeoutCoroutine = null;
+        }
         pendingOAuthProvider = null;
         pendingOAuthState = null;
+        pendingOAuthHttpBase = null;
         oauthCodeSubmitted = false;
+        oauthExternalFlowActive = false;
+        oauthPollRequestInFlight = false;
+        oauthLostFocusWhilePending = false;
+        oauthBrowserLaunchedRealtime = -1f;
+        oauthFocusRegainedRealtime = -1f;
         if (oauthWaitingModal != null) oauthWaitingModal.SetActive(false);
+        SetAuthButtonsInteractable(true);
+        if (clearFeedback)
+        {
+            ClearFeedback();
+        }
+    }
+
+    private void FailPendingOAuthFlow(string errorMessage)
+    {
+        CancelPendingOAuthFlow(clearFeedback: true);
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            ShowAuthError(errorMessage);
+            SetFeedback(errorMessage, RoatanVisualAssets.SunsetCoral);
+        }
     }
 
     public static string GetActiveOrSavedServerEndpoint()
@@ -1013,7 +1154,7 @@ public class RoatanOnlineController : MonoBehaviour
         return RoatanAppUpdateService.DeriveHttpBaseUrlFromServerEndpoint(GetActiveOrSavedServerEndpoint());
     }
 
-    private IEnumerator BeginSocialOAuthCoroutine(string provider)
+    private IEnumerator BeginSocialOAuthCoroutine(string provider, int attemptId)
     {
         string httpBase = GetHttpBaseUrl();
         string startUrl = $"{httpBase}/auth/oauth/{provider.ToLowerInvariant()}/start?mode=json";
@@ -1024,12 +1165,15 @@ public class RoatanOnlineController : MonoBehaviour
             req.timeout = 10;
             yield return req.SendWebRequest();
 
+            if (attemptId != oauthAttemptSequence)
+            {
+                yield break;
+            }
+
             if (req.result != UnityWebRequest.Result.Success)
             {
-                oauthFlowCoroutine = null;
                 string unreachableMsg = $"Unable to reach server for {provider} Sign-In. Check your Server URL and try again.";
-                ShowAuthError(unreachableMsg);
-                SetFeedback(unreachableMsg, RoatanVisualAssets.SunsetCoral);
+                FailPendingOAuthFlow(unreachableMsg);
                 yield break;
             }
 
@@ -1066,57 +1210,60 @@ public class RoatanOnlineController : MonoBehaviour
             {
                 if (!configured && !idTokenConfigured)
                 {
-                    oauthFlowCoroutine = null;
-                    ShowAuthError(effectiveSetupMsg);
-                    SetFeedback(effectiveSetupMsg, RoatanVisualAssets.SunsetCoral);
+                    FailPendingOAuthFlow(effectiveSetupMsg);
                     yield break;
                 }
 
                 oauthFlowCoroutine = null;
+                oauthExternalFlowActive = true;
+                oauthLostFocusWhilePending = false;
+                oauthBrowserLaunchedRealtime = Time.realtimeSinceStartup;
+                oauthFocusRegainedRealtime = -1f;
                 SetFeedback("Choose your Google account...", RoatanVisualAssets.IslandGold);
 
                 RoatanGoogleSignIn.LaunchGoogleAccountChooser(
                     clientId,
                     onIdToken: idToken =>
                     {
-                        oauthFlowCoroutine = StartCoroutine(SubmitGoogleIdTokenCoroutine(httpBase, idToken));
+                        if (attemptId != oauthAttemptSequence) return;
+                        oauthFocusRegainedRealtime = -1f;
+                        oauthFlowCoroutine = StartCoroutine(SubmitGoogleIdTokenCoroutine(httpBase, idToken, attemptId));
                     },
                     onAccountEmailSelected: selectedEmail =>
                     {
+                        if (attemptId != oauthAttemptSequence) return;
                         if (!configured || string.IsNullOrWhiteSpace(authorizeUrl) || string.IsNullOrWhiteSpace(state))
                         {
-                            ShowAuthError(effectiveSetupMsg);
-                            SetFeedback(effectiveSetupMsg, RoatanVisualAssets.SunsetCoral);
+                            FailPendingOAuthFlow(effectiveSetupMsg);
                             return;
                         }
 
                         string hintedUrl = authorizeUrl.IndexOf("login_hint=", StringComparison.OrdinalIgnoreCase) >= 0
                             ? authorizeUrl
                             : $"{authorizeUrl}&login_hint={Uri.EscapeDataString(selectedEmail)}";
-                        LaunchOAuthBrowserAndPoll("Google", state, httpBase, hintedUrl);
+                        LaunchOAuthBrowserAndPoll("Google", state, httpBase, hintedUrl, attemptId);
                     },
                     onFallbackBrowser: () =>
                     {
+                        if (attemptId != oauthAttemptSequence) return;
                         if (!configured || string.IsNullOrWhiteSpace(authorizeUrl) || string.IsNullOrWhiteSpace(state))
                         {
-                            ShowAuthError(effectiveSetupMsg);
-                            SetFeedback(effectiveSetupMsg, RoatanVisualAssets.SunsetCoral);
+                            FailPendingOAuthFlow(effectiveSetupMsg);
                             return;
                         }
 
-                        LaunchOAuthBrowserAndPoll("Google", state, httpBase, authorizeUrl);
+                        LaunchOAuthBrowserAndPoll("Google", state, httpBase, authorizeUrl, attemptId);
                     },
                     onCancelOrError: reason =>
                     {
-                        CancelPendingOAuthFlow();
+                        if (attemptId != oauthAttemptSequence) return;
                         if (string.Equals(reason, "CANCELLED", StringComparison.OrdinalIgnoreCase))
                         {
-                            SetFeedback("Google sign-in cancelled.", RoatanVisualAssets.IslandGold);
+                            FailPendingOAuthFlow("Sign-in canceled or timed out. Please try again.");
                         }
                         else
                         {
-                            ShowAuthError(reason);
-                            SetFeedback(reason, RoatanVisualAssets.SunsetCoral);
+                            FailPendingOAuthFlow(reason);
                         }
                     });
                 yield break;
@@ -1124,21 +1271,27 @@ public class RoatanOnlineController : MonoBehaviour
 
             if (!configured || string.IsNullOrWhiteSpace(authorizeUrl) || string.IsNullOrWhiteSpace(state))
             {
-                oauthFlowCoroutine = null;
-                ShowAuthError(effectiveSetupMsg);
-                SetFeedback(effectiveSetupMsg, RoatanVisualAssets.SunsetCoral);
+                FailPendingOAuthFlow(effectiveSetupMsg);
                 yield break;
             }
 
-            LaunchOAuthBrowserAndPoll(provider, state, httpBase, authorizeUrl);
+            LaunchOAuthBrowserAndPoll(provider, state, httpBase, authorizeUrl, attemptId);
         }
     }
 
-    private void LaunchOAuthBrowserAndPoll(string provider, string state, string httpBase, string authorizeUrl)
+    private void LaunchOAuthBrowserAndPoll(string provider, string state, string httpBase, string authorizeUrl, int attemptId)
     {
+        if (attemptId != oauthAttemptSequence) return;
+
         pendingOAuthProvider = provider;
         pendingOAuthState = state;
+        pendingOAuthHttpBase = httpBase;
         oauthCodeSubmitted = false;
+        oauthExternalFlowActive = true;
+        oauthPollRequestInFlight = false;
+        oauthLostFocusWhilePending = false;
+        oauthBrowserLaunchedRealtime = Time.realtimeSinceStartup;
+        oauthFocusRegainedRealtime = -1f;
 
         if (oauthWaitingModal != null && oauthWaitingLabel != null)
         {
@@ -1148,10 +1301,10 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         RoatanGoogleSignIn.OpenAuthBrowser(authorizeUrl);
-        oauthFlowCoroutine = StartCoroutine(PollOAuthSessionCoroutine(provider, state, httpBase));
+        oauthFlowCoroutine = StartCoroutine(PollOAuthSessionCoroutine(provider, state, httpBase, attemptId));
     }
 
-    private IEnumerator SubmitGoogleIdTokenCoroutine(string httpBase, string idToken)
+    private IEnumerator SubmitGoogleIdTokenCoroutine(string httpBase, string idToken, int attemptId)
     {
         string verifyUrl = $"{httpBase}/auth/oauth/google/id-token";
         SetFeedback("Verifying Google account...", RoatanVisualAssets.IslandGold);
@@ -1170,6 +1323,10 @@ public class RoatanOnlineController : MonoBehaviour
             req.timeout = 12;
 
             yield return req.SendWebRequest();
+            if (attemptId != oauthAttemptSequence)
+            {
+                yield break;
+            }
             oauthFlowCoroutine = null;
 
             string responseText = req.downloadHandler != null ? req.downloadHandler.text : string.Empty;
@@ -1185,8 +1342,7 @@ public class RoatanOnlineController : MonoBehaviour
                 catch
                 {
                 }
-                ShowAuthError(errMsg);
-                SetFeedback(errMsg, RoatanVisualAssets.SunsetCoral);
+                FailPendingOAuthFlow(errMsg);
                 yield break;
             }
 
@@ -1197,87 +1353,164 @@ public class RoatanOnlineController : MonoBehaviour
                 string oneTimeCode = json["oneTimeCode"]?.ToString() ?? string.Empty;
                 if (ok && !string.IsNullOrWhiteSpace(oneTimeCode))
                 {
-                    RedeemOAuthOneTimeCode("Google", oneTimeCode);
+                    RedeemOAuthOneTimeCode("Google", oneTimeCode, attemptId);
                     yield break;
                 }
 
                 string err = json["error"]?.ToString() ?? "Google sign-in could not be completed.";
-                ShowAuthError(err);
-                SetFeedback(err, RoatanVisualAssets.SunsetCoral);
+                FailPendingOAuthFlow(err);
             }
             catch
             {
-                ShowAuthError("Unexpected response from server during Google sign-in.");
-                SetFeedback("Unexpected response from server during Google sign-in.", RoatanVisualAssets.SunsetCoral);
+                FailPendingOAuthFlow("Unexpected response from server during Google sign-in.");
             }
         }
     }
 
-    private IEnumerator PollOAuthSessionCoroutine(string provider, string state, string httpBase)
+    private void TriggerImmediateOAuthFocusPoll()
     {
-        string pollUrl = $"{httpBase}/auth/oauth/poll/{Uri.EscapeDataString(state)}";
-        float elapsed = 0f;
-        const float maxWaitSeconds = 180f;
-
-        while (elapsed < maxWaitSeconds && !oauthCodeSubmitted && string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
+        if (oauthCodeSubmitted ||
+            oauthPollRequestInFlight ||
+            string.IsNullOrWhiteSpace(pendingOAuthState) ||
+            string.IsNullOrWhiteSpace(pendingOAuthHttpBase))
         {
-            yield return new WaitForSeconds(1.5f);
-            elapsed += 1.5f;
+            return;
+        }
 
-            if (oauthCodeSubmitted || !string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
+        int attemptId = oauthAttemptSequence;
+        string provider = string.IsNullOrWhiteSpace(pendingOAuthProvider) ? "Google" : pendingOAuthProvider;
+        string state = pendingOAuthState;
+        string httpBase = pendingOAuthHttpBase;
+
+        if (oauthFocusPollCoroutine != null)
+        {
+            StopCoroutine(oauthFocusPollCoroutine);
+            oauthFocusPollCoroutine = null;
+        }
+        oauthFocusPollCoroutine = StartCoroutine(RunImmediateOAuthFocusPollCoroutine(provider, state, httpBase, attemptId));
+    }
+
+    private IEnumerator RunImmediateOAuthFocusPollCoroutine(string provider, string state, string httpBase, int attemptId)
+    {
+        yield return PollOAuthSessionOnceCoroutine(provider, state, httpBase, attemptId);
+        if (attemptId == oauthAttemptSequence)
+        {
+            oauthFocusPollCoroutine = null;
+        }
+    }
+
+    private IEnumerator PollOAuthSessionCoroutine(string provider, string state, string httpBase, int attemptId)
+    {
+        float startedRealtime = Time.realtimeSinceStartup;
+
+        while (attemptId == oauthAttemptSequence &&
+               !oauthCodeSubmitted &&
+               string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
+        {
+            if ((Time.realtimeSinceStartup - startedRealtime) >= OAuthMaxBackgroundWaitSeconds)
+            {
+                break;
+            }
+            if (oauthFocusRegainedRealtime >= 0f &&
+                (Time.realtimeSinceStartup - oauthFocusRegainedRealtime) >= OAuthFocusReturnTimeoutSeconds)
+            {
+                break;
+            }
+
+            yield return new WaitForSecondsRealtime(OAuthPollIntervalSeconds);
+
+            if (attemptId != oauthAttemptSequence ||
+                oauthCodeSubmitted ||
+                !string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
             {
                 yield break;
             }
 
-            using (UnityWebRequest req = UnityWebRequest.Get(pollUrl))
+            if (oauthFocusRegainedRealtime >= 0f &&
+                (Time.realtimeSinceStartup - oauthFocusRegainedRealtime) >= OAuthFocusReturnTimeoutSeconds)
             {
-                req.timeout = 8;
-                yield return req.SendWebRequest();
+                break;
+            }
 
-                if (req.result != UnityWebRequest.Result.Success)
-                {
-                    if (req.responseCode == 404)
-                    {
-                        CancelPendingOAuthFlow();
-                        ShowAuthError($"{provider} sign-in session expired. Please try again.");
-                        yield break;
-                    }
-                    continue;
-                }
-
-                try
-                {
-                    JObject json = JObject.Parse(req.downloadHandler.text);
-                    string status = json["status"]?.ToString() ?? "pending";
-                    if (string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string oneTimeCode = json["oneTimeCode"]?.ToString() ?? string.Empty;
-                        if (!string.IsNullOrWhiteSpace(oneTimeCode))
-                        {
-                            RedeemOAuthOneTimeCode(provider, oneTimeCode);
-                            yield break;
-                        }
-                    }
-                    else if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string err = json["error"]?.ToString() ?? $"{provider} sign-in was cancelled.";
-                        CancelPendingOAuthFlow();
-                        ShowAuthError(err);
-                        yield break;
-                    }
-                }
-                catch
-                {
-                    // Ignore transient JSON parse error and continue polling
-                }
+            if (!oauthPollRequestInFlight)
+            {
+                yield return PollOAuthSessionOnceCoroutine(provider, state, httpBase, attemptId);
             }
         }
 
-        if (!oauthCodeSubmitted)
+        if (attemptId == oauthAttemptSequence &&
+            !oauthCodeSubmitted &&
+            string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
         {
-            CancelPendingOAuthFlow();
-            ShowAuthError($"{provider} sign-in timed out. Please try again.");
+            FailPendingOAuthFlow("Sign-in canceled or timed out. Please try again.");
+        }
+    }
+
+    private IEnumerator PollOAuthSessionOnceCoroutine(string provider, string state, string httpBase, int attemptId)
+    {
+        if (oauthPollRequestInFlight ||
+            oauthCodeSubmitted ||
+            attemptId != oauthAttemptSequence ||
+            !string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
+        {
+            yield break;
+        }
+
+        oauthPollRequestInFlight = true;
+        string pollUrl = $"{httpBase}/auth/oauth/poll/{Uri.EscapeDataString(state)}";
+        int requestTimeoutSeconds = 8;
+        if (oauthFocusRegainedRealtime >= 0f)
+        {
+            float remaining = OAuthFocusReturnTimeoutSeconds - (Time.realtimeSinceStartup - oauthFocusRegainedRealtime);
+            requestTimeoutSeconds = Mathf.Clamp(Mathf.CeilToInt(remaining), 2, 8);
+        }
+
+        using (UnityWebRequest req = UnityWebRequest.Get(pollUrl))
+        {
+            req.timeout = requestTimeoutSeconds;
+            yield return req.SendWebRequest();
+
+            oauthPollRequestInFlight = false;
+
+            if (attemptId != oauthAttemptSequence ||
+                oauthCodeSubmitted ||
+                !string.Equals(pendingOAuthState, state, StringComparison.Ordinal))
+            {
+                yield break;
+            }
+
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                if (req.responseCode == 404)
+                {
+                    FailPendingOAuthFlow($"{provider} sign-in session expired. Please try again.");
+                }
+                yield break;
+            }
+
+            try
+            {
+                JObject json = JObject.Parse(req.downloadHandler.text);
+                string status = json["status"]?.ToString() ?? "pending";
+                if (string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    string oneTimeCode = json["oneTimeCode"]?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(oneTimeCode))
+                    {
+                        RedeemOAuthOneTimeCode(provider, oneTimeCode, attemptId);
+                    }
+                }
+                else if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    string err = json["error"]?.ToString() ?? "Sign-in canceled or timed out. Please try again.";
+                    FailPendingOAuthFlow(err);
+                }
+            }
+            catch
+            {
+                // Ignore transient JSON parse error and continue polling.
+            }
         }
     }
 
@@ -1288,15 +1521,24 @@ public class RoatanOnlineController : MonoBehaviour
 
         string code = ExtractQueryParam(url, "code");
         string provider = ExtractQueryParam(url, "provider");
+        string state = ExtractQueryParam(url, "state");
         if (string.IsNullOrWhiteSpace(provider))
         {
             provider = pendingOAuthProvider ?? "Google";
         }
 
-        if (!string.IsNullOrWhiteSpace(code))
+        if (string.IsNullOrWhiteSpace(code)) return;
+
+        // Ignore stale deep link redirects from a previously canceled/retried attempt.
+        if (!string.IsNullOrWhiteSpace(pendingOAuthState) &&
+            !string.IsNullOrWhiteSpace(state) &&
+            !string.Equals(state, pendingOAuthState, StringComparison.Ordinal))
         {
-            RedeemOAuthOneTimeCode(provider, code);
+            return;
         }
+
+        lastProcessedDeepLinkUrl = url;
+        RedeemOAuthOneTimeCode(provider, code, oauthAttemptSequence);
     }
 
     private static string ExtractQueryParam(string url, string key)
@@ -1318,30 +1560,62 @@ public class RoatanOnlineController : MonoBehaviour
         return string.Empty;
     }
 
-    private void RedeemOAuthOneTimeCode(string provider, string oneTimeCode)
+    private void RedeemOAuthOneTimeCode(string provider, string oneTimeCode, int attemptId)
     {
-        if (oauthCodeSubmitted || string.IsNullOrWhiteSpace(oneTimeCode)) return;
+        string trimmedCode = (oneTimeCode ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedCode)) return;
+        if (oauthCodeSubmitted || redeemedOAuthCodes.Contains(trimmedCode)) return;
+
+        if (!EnsureConnectedForRequest())
+        {
+            FailPendingOAuthFlow("Disconnected from server. Please reconnect and try again.");
+            return;
+        }
+
         oauthCodeSubmitted = true;
+        redeemedOAuthCodes.Add(trimmedCode);
+        pendingOAuthProvider = provider;
+        pendingOAuthState = null;
+        pendingOAuthHttpBase = null;
+        oauthPollRequestInFlight = false;
+        oauthFocusRegainedRealtime = -1f;
+
         if (oauthFlowCoroutine != null)
         {
             StopCoroutine(oauthFlowCoroutine);
             oauthFlowCoroutine = null;
         }
+        if (oauthFocusPollCoroutine != null)
+        {
+            StopCoroutine(oauthFocusPollCoroutine);
+            oauthFocusPollCoroutine = null;
+        }
+        if (oauthRedeemTimeoutCoroutine != null)
+        {
+            StopCoroutine(oauthRedeemTimeoutCoroutine);
+            oauthRedeemTimeoutCoroutine = null;
+        }
         if (oauthWaitingModal != null) oauthWaitingModal.SetActive(false);
 
-        if (!EnsureConnectedForRequest())
-        {
-            oauthCodeSubmitted = false;
-            ShowAuthError("Disconnected from server. Please reconnect and try again.");
-            return;
-        }
+        // Keep auth buttons interactable so tapping Google/Facebook again always cancels and retries immediately.
+        SetAuthButtonsInteractable(true);
 
         subscribedClient.AddToSendQueue(MessageFrameBuilder.SocialAuthFrame(new SocialAuthDto
         {
             Provider = provider,
-            OneTimeCode = oneTimeCode
+            OneTimeCode = trimmedCode
         }));
         SetFeedback($"Finishing {provider} sign-in...", RoatanVisualAssets.IslandGold);
+        oauthRedeemTimeoutCoroutine = StartCoroutine(OAuthRedeemTimeoutCoroutine(attemptId));
+    }
+
+    private IEnumerator OAuthRedeemTimeoutCoroutine(int attemptId)
+    {
+        yield return new WaitForSecondsRealtime(OAuthRedeemTimeoutSeconds);
+        if (attemptId == oauthAttemptSequence && oauthCodeSubmitted && !isSignedIn)
+        {
+            FailPendingOAuthFlow("Sign-in canceled or timed out. Please try again.");
+        }
     }
 
     public static bool ValidateRegistrationInputs(string email, string username, string password, string birthdate, out string error)
@@ -1378,6 +1652,7 @@ public class RoatanOnlineController : MonoBehaviour
     private void SubmitLogout()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        CancelPendingOAuthFlow(clearFeedback: true);
         if (subscribedClient != null)
         {
             subscribedClient.AddToSendQueue(MessageFrameBuilder.DisconnectionFrame());
@@ -1654,7 +1929,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnSocialAuthResponse(ResponseDto dto)
     {
-        CancelPendingOAuthFlow();
+        CancelPendingOAuthFlow(clearFeedback: true);
         if (dto.OkResult)
         {
             CompleteSignInSuccess("Player");
@@ -1669,6 +1944,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void CompleteSignInSuccess(string fallbackName)
     {
+        CancelPendingOAuthFlow();
         isSignedIn = true;
         ClearAuthError();
         SetServerSettingsExpanded(false);
@@ -2436,6 +2712,15 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void Update()
     {
+        // Enforce 15-second timeout after regaining app focus if browser/chooser sign-in did not complete
+        if (!isSignedIn && oauthFocusRegainedRealtime >= 0f && IsOAuthFlowInProgress())
+        {
+            if ((Time.realtimeSinceStartup - oauthFocusRegainedRealtime) >= OAuthFocusReturnTimeoutSeconds)
+            {
+                FailPendingOAuthFlow("Sign-in canceled or timed out. Please try again.");
+            }
+        }
+
         // Pulse Ready button & prompt banner when local player is holding up a ready-to-launch table
         if (readyPromptPulseActive && lobbyView != null && lobbyView.activeSelf && !localReady)
         {
@@ -4172,9 +4457,9 @@ public class RoatanOnlineController : MonoBehaviour
         loginShowPassLabel = CreateText(loginShowBtn.transform, "ShowTxt", "Show", 25, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(96f, 52f));
         loginShowPassLabel.raycastTarget = false;
 
-        Button loginSubmit = CreatePillButton(signInPanel.transform, "BtnSubmitLogin", "Sign In", RoatanVisualAssets.VibrantGreen, new Vector2(0f, 42f), new Vector2(880f, 108f), 40, SubmitLogin);
-        CreateOutline(loginSubmit.transform, new Color(0.45f, 0.92f, 0.62f, 0.50f));
-        signInSubmitLabel = loginSubmit.GetComponentInChildren<TMP_Text>();
+        signInSubmitButton = CreatePillButton(signInPanel.transform, "BtnSubmitLogin", "Sign In", RoatanVisualAssets.VibrantGreen, new Vector2(0f, 42f), new Vector2(880f, 108f), 40, SubmitLogin);
+        CreateOutline(signInSubmitButton.transform, new Color(0.45f, 0.92f, 0.62f, 0.50f));
+        signInSubmitLabel = signInSubmitButton.GetComponentInChildren<TMP_Text>();
 
         // Register Panel (with clear gold field titles, icons, Show/Hide toggle, and live password checklist)
         registerPanel = CreateStretchPanel(formCard.transform, "RegisterPanel", Color.clear);
@@ -4209,20 +4494,20 @@ public class RoatanOnlineController : MonoBehaviour
         regBirthInput = CreateInputField(registerPanel.transform, "RegBirth", "MM/DD/YYYY", "", new Vector2(0f, -78f), new Vector2(880f, 74f));
         regBirthInput.onValueChanged.AddListener(_ => ClearAuthError());
 
-        Button regSubmit = CreatePillButton(registerPanel.transform, "BtnSubmitReg", "Create Account", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -184f), new Vector2(880f, 94f), 36, SubmitRegister);
-        registerSubmitLabel = regSubmit.GetComponentInChildren<TMP_Text>();
+        registerSubmitButton = CreatePillButton(registerPanel.transform, "BtnSubmitReg", "Create Account", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -184f), new Vector2(880f, 94f), 36, SubmitRegister);
+        registerSubmitLabel = registerSubmitButton.GetComponentInChildren<TMP_Text>();
 
         // Social Sign-In Buttons (Full-Width Continue with Google & Continue with Facebook)
         CreateText(formCard.transform, "SocialDivider", "────────   OR CONTINUE WITH   ────────", 23, FontStyles.Bold, new Color(0.76f, 0.88f, 0.92f), new Vector2(0f, -310f), new Vector2(880f, 38f));
 
-        Button googleBtn = CreatePillButton(formCard.transform, "BtnGoogleAuth", "", new Color(0.98f, 0.98f, 0.99f, 1f), new Vector2(0f, -416f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Google"));
-        CreateIcon(googleBtn.transform, "GoogleIcon", RoatanVisualAssets.IconGoogleSprite, Color.white, new Vector2(-196f, 0f), new Vector2(44f, 44f));
-        TMP_Text googleLbl = CreateText(googleBtn.transform, "GoogleTxt", "Continue with Google", 32, FontStyles.Bold, new Color(0.08f, 0.11f, 0.15f, 1f), new Vector2(28f, 0f), new Vector2(440f, 64f));
+        googleAuthButton = CreatePillButton(formCard.transform, "BtnGoogleAuth", "", new Color(0.98f, 0.98f, 0.99f, 1f), new Vector2(0f, -416f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Google"));
+        CreateIcon(googleAuthButton.transform, "GoogleIcon", RoatanVisualAssets.IconGoogleSprite, Color.white, new Vector2(-196f, 0f), new Vector2(44f, 44f));
+        TMP_Text googleLbl = CreateText(googleAuthButton.transform, "GoogleTxt", "Continue with Google", 32, FontStyles.Bold, new Color(0.08f, 0.11f, 0.15f, 1f), new Vector2(28f, 0f), new Vector2(440f, 64f));
         googleLbl.raycastTarget = false;
 
-        Button fbBtn = CreatePillButton(formCard.transform, "BtnFacebookAuth", "", new Color(0.094f, 0.467f, 0.949f, 1f), new Vector2(0f, -536f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Facebook"));
-        CreateIcon(fbBtn.transform, "FacebookIcon", RoatanVisualAssets.IconFacebookSprite, Color.white, new Vector2(-212f, 0f), new Vector2(44f, 44f));
-        TMP_Text fbLbl = CreateText(fbBtn.transform, "FacebookTxt", "Continue with Facebook", 32, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(460f, 64f));
+        facebookAuthButton = CreatePillButton(formCard.transform, "BtnFacebookAuth", "", new Color(0.094f, 0.467f, 0.949f, 1f), new Vector2(0f, -536f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Facebook"));
+        CreateIcon(facebookAuthButton.transform, "FacebookIcon", RoatanVisualAssets.IconFacebookSprite, Color.white, new Vector2(-212f, 0f), new Vector2(44f, 44f));
+        TMP_Text fbLbl = CreateText(facebookAuthButton.transform, "FacebookTxt", "Continue with Facebook", 32, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(460f, 64f));
         fbLbl.raycastTarget = false;
 
         UpdatePasswordChecklist(string.Empty);
@@ -5431,7 +5716,7 @@ public class RoatanOnlineController : MonoBehaviour
         CreatePillButton(card.transform, "BtnCancelOAuth", "Cancel", RoatanVisualAssets.SunsetCoral, new Vector2(0f, -135f), new Vector2(380f, 76f), 26, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
-            CancelPendingOAuthFlow();
+            FailPendingOAuthFlow("Sign-in canceled or timed out. Please try again.");
         });
         oauthWaitingModal.SetActive(false);
     }

@@ -76,6 +76,8 @@ public class Program
 
         WebApplication app = builder.Build();
 
+        NormalizeOAuthConfiguration(app.Logger);
+
         int maxClients = 200;
         if (int.TryParse(Environment.GetEnvironmentVariable("DOMINO_MAX_CLIENTS"), out int parsedMax) && parsedMax > 0)
         {
@@ -123,6 +125,13 @@ public class Program
             OAuthStartResult result = socialAuth.StartOAuthFlow(provider, baseUrl, requestedState, loginHint, forceReauth);
             if (!result.Configured || string.IsNullOrWhiteSpace(result.AuthorizeUrl))
             {
+                app.Logger.LogWarning(
+                    "OAuth start unavailable: provider={Provider}, mode={Mode}, publicBaseUrl={PublicBaseUrl}, reason={Reason}",
+                    result.Provider,
+                    jsonMode ? "json" : "redirect",
+                    baseUrl,
+                    result.Message ?? "Not configured");
+
                 return Results.Ok(new
                 {
                     configured = false,
@@ -132,6 +141,13 @@ public class Program
                     message = result.Message ?? SocialAuthService.GetMissingConfigurationMessage(provider)
                 });
             }
+
+            app.Logger.LogInformation(
+                "OAuth start issued: provider={Provider}, mode={Mode}, state={State}, publicBaseUrl={PublicBaseUrl}",
+                result.Provider,
+                jsonMode ? "json" : "redirect",
+                result.State,
+                baseUrl);
 
             if (jsonMode)
             {
@@ -165,6 +181,7 @@ public class Program
                 }
 
                 (Domain.User user, string oneTimeCode) = await socialAuth.VerifyGoogleIdTokenAndCreateSessionAsync(idToken, ct);
+                app.Logger.LogInformation("OAuth Google ID token verified: userId={UserId}", user.Id);
                 return Results.Ok(new
                 {
                     ok = true,
@@ -175,6 +192,7 @@ public class Program
             }
             catch (BaseApplicationException ex)
             {
+                app.Logger.LogWarning("OAuth Google ID token verification failed: reason={Reason}", ex.Message);
                 return Results.BadRequest(new
                 {
                     ok = false,
@@ -183,6 +201,7 @@ public class Program
             }
             catch (System.Text.Json.JsonException)
             {
+                app.Logger.LogWarning("OAuth Google ID token request rejected: invalid JSON payload.");
                 return Results.BadRequest(new
                 {
                     ok = false,
@@ -198,8 +217,22 @@ public class Program
             string? state = context.Request.Query["state"].FirstOrDefault();
             string? providerError = context.Request.Query["error"].FirstOrDefault();
 
+            app.Logger.LogInformation(
+                "OAuth callback received: provider={Provider}, state={State}, hasCode={HasCode}, providerError={ProviderError}, publicBaseUrl={PublicBaseUrl}",
+                provider,
+                string.IsNullOrWhiteSpace(state) ? "<missing>" : state,
+                !string.IsNullOrWhiteSpace(code),
+                string.IsNullOrWhiteSpace(providerError) ? "<none>" : providerError,
+                baseUrl);
+
             if (!string.IsNullOrWhiteSpace(providerError))
             {
+                app.Logger.LogWarning(
+                    "OAuth callback returned provider error: provider={Provider}, state={State}, providerError={ProviderError}",
+                    provider,
+                    string.IsNullOrWhiteSpace(state) ? "<missing>" : state,
+                    providerError);
+
                 if (!string.IsNullOrWhiteSpace(state))
                 {
                     await socialAuth.CompleteOAuthCallbackAsync(provider, null, state, baseUrl, ct);
@@ -208,6 +241,22 @@ public class Program
             }
 
             var (ok, oneTimeCode, normalizedProvider, errorMsg) = await socialAuth.CompleteOAuthCallbackAsync(provider, code, state, baseUrl, ct);
+            if (ok)
+            {
+                app.Logger.LogInformation(
+                    "OAuth callback completed: provider={Provider}, state={State}",
+                    normalizedProvider,
+                    string.IsNullOrWhiteSpace(state) ? "<missing>" : state);
+            }
+            else
+            {
+                app.Logger.LogWarning(
+                    "OAuth callback failed: provider={Provider}, state={State}, reason={Reason}",
+                    string.IsNullOrWhiteSpace(normalizedProvider) ? provider : normalizedProvider,
+                    string.IsNullOrWhiteSpace(state) ? "<missing>" : state,
+                    errorMsg ?? "Unknown error");
+            }
+
             string deepLink = ok
                 ? $"roatandomino://auth?code={Uri.EscapeDataString(oneTimeCode)}&provider={Uri.EscapeDataString(normalizedProvider)}&state={Uri.EscapeDataString(state ?? string.Empty)}"
                 : string.Empty;
@@ -364,17 +413,99 @@ public class Program
         await app.RunAsync();
     }
 
-    private static string ResolvePublicBaseUrl(HttpContext context)
+    private static readonly string[] OAuthTrimEnvKeys =
+    [
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_ANDROID_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "FACEBOOK_APP_ID",
+        "FACEBOOK_APP_SECRET",
+        "FACEBOOK_SCOPES"
+    ];
+
+    public static string NormalizePublicBaseUrl(string? rawBaseUrl)
     {
-        string? envBase = Environment.GetEnvironmentVariable("PUBLIC_BASE_URL");
-        if (!string.IsNullOrWhiteSpace(envBase))
+        if (string.IsNullOrWhiteSpace(rawBaseUrl))
         {
-            return envBase.Trim().TrimEnd('/');
+            return string.Empty;
         }
 
-        string scheme = context.Request.Scheme;
-        string host = context.Request.Host.ToString();
-        return $"{scheme}://{host}".TrimEnd('/');
+        string normalized = rawBaseUrl.Trim();
+        while (normalized.Length > 0 && (normalized[^1] == '/' || char.IsWhiteSpace(normalized[^1])))
+        {
+            normalized = normalized[..^1];
+        }
+
+        return normalized;
+    }
+
+    public static void NormalizeOAuthConfiguration(ILogger? logger = null)
+    {
+        List<string> sanitizedKeys = [];
+
+        string? rawBaseUrl = Environment.GetEnvironmentVariable("PUBLIC_BASE_URL");
+        if (rawBaseUrl is not null)
+        {
+            string normalizedBase = NormalizePublicBaseUrl(rawBaseUrl);
+            if (!string.Equals(rawBaseUrl, normalizedBase, StringComparison.Ordinal))
+            {
+                Environment.SetEnvironmentVariable("PUBLIC_BASE_URL", string.IsNullOrEmpty(normalizedBase) ? null : normalizedBase);
+                sanitizedKeys.Add("PUBLIC_BASE_URL");
+            }
+        }
+
+        foreach (string key in OAuthTrimEnvKeys)
+        {
+            string? raw = Environment.GetEnvironmentVariable(key);
+            if (raw is null)
+            {
+                continue;
+            }
+
+            string trimmed = raw.Trim();
+            if (!string.Equals(raw, trimmed, StringComparison.Ordinal))
+            {
+                Environment.SetEnvironmentVariable(key, string.IsNullOrEmpty(trimmed) ? null : trimmed);
+                sanitizedKeys.Add(key);
+            }
+        }
+
+        if (sanitizedKeys.Count > 0)
+        {
+            logger?.LogWarning(
+                "Sanitized leading/trailing whitespace or trailing slashes in OAuth config keys: {Keys}",
+                string.Join(", ", sanitizedKeys));
+        }
+
+        string effectiveBase = NormalizePublicBaseUrl(Environment.GetEnvironmentVariable("PUBLIC_BASE_URL"));
+        logger?.LogInformation(
+            "OAuth config ready: publicBaseUrl={PublicBaseUrl}, googleOAuthConfigured={GoogleConfigured}, googleIdTokenConfigured={GoogleIdTokenConfigured}, facebookOAuthConfigured={FacebookConfigured}",
+            string.IsNullOrEmpty(effectiveBase) ? "<request-host>" : effectiveBase,
+            SocialAuthService.IsProviderConfigured("Google"),
+            SocialAuthService.IsGoogleIdTokenConfigured(),
+            SocialAuthService.IsProviderConfigured("Facebook"));
+    }
+
+    public static string ResolvePublicBaseUrl(string? configuredPublicBaseUrl, string? requestScheme, string? requestHost)
+    {
+        string normalizedConfigured = NormalizePublicBaseUrl(configuredPublicBaseUrl);
+        if (!string.IsNullOrEmpty(normalizedConfigured))
+        {
+            return normalizedConfigured;
+        }
+
+        string scheme = (requestScheme ?? "https").Trim();
+        string host = (requestHost ?? string.Empty).Trim();
+        return NormalizePublicBaseUrl($"{scheme}://{host}");
+    }
+
+    private static string ResolvePublicBaseUrl(HttpContext context)
+    {
+        return ResolvePublicBaseUrl(
+            Environment.GetEnvironmentVariable("PUBLIC_BASE_URL"),
+            context.Request.Scheme,
+            context.Request.Host.ToString());
     }
 
     private static string BuildOAuthResultHtml(bool success, string provider, string deepLink, string message)

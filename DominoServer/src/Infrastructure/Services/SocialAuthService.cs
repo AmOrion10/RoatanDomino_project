@@ -79,6 +79,24 @@ public class SocialAuthService
         return string.Empty;
     }
 
+    private static string? GetTrimmedEnv(string key)
+    {
+        string? raw = Environment.GetEnvironmentVariable(key);
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim();
+    }
+
+    internal static string NormalizePublicBaseUrl(string? rawBaseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawBaseUrl)) return string.Empty;
+        string normalized = rawBaseUrl.Trim();
+        while (normalized.Length > 0 && (normalized[^1] == '/' || char.IsWhiteSpace(normalized[^1])))
+        {
+            normalized = normalized[..^1];
+        }
+        return normalized;
+    }
+
     public static bool IsGoogleIdTokenConfigured()
     {
         return !string.IsNullOrWhiteSpace(GetGoogleClientId());
@@ -90,13 +108,13 @@ public class SocialAuthService
         if (normalized == "Google")
         {
             string? clientId = GetGoogleClientId();
-            string? clientSecret = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET");
+            string? clientSecret = GetTrimmedEnv("GOOGLE_CLIENT_SECRET");
             return !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
         }
         if (normalized == "Facebook")
         {
-            string? appId = Environment.GetEnvironmentVariable("FACEBOOK_APP_ID");
-            string? appSecret = Environment.GetEnvironmentVariable("FACEBOOK_APP_SECRET");
+            string? appId = GetTrimmedEnv("FACEBOOK_APP_ID");
+            string? appSecret = GetTrimmedEnv("FACEBOOK_APP_SECRET");
             return !string.IsNullOrWhiteSpace(appId) && !string.IsNullOrWhiteSpace(appSecret);
         }
         return false;
@@ -153,7 +171,7 @@ public class SocialAuthService
         }
         if (normalized == "Facebook")
         {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FACEBOOK_APP_ID")))
+            if (string.IsNullOrWhiteSpace(GetTrimmedEnv("FACEBOOK_APP_ID")))
             {
                 return "Facebook Sign-In is not configured on this server yet — add FACEBOOK_APP_ID to .env";
             }
@@ -191,7 +209,7 @@ public class SocialAuthService
         }
 
         OAuthPendingSession pending = oauthStateStore.CreatePending(normalized, requestedState);
-        string cleanBase = publicBaseUrl.TrimEnd('/');
+        string cleanBase = NormalizePublicBaseUrl(publicBaseUrl);
         string redirectUri = $"{cleanBase}/auth/oauth/{normalized.ToLowerInvariant()}/callback";
 
         string authorizeUrl;
@@ -214,7 +232,7 @@ public class SocialAuthService
         }
         else
         {
-            string appId = Environment.GetEnvironmentVariable("FACEBOOK_APP_ID")!;
+            string appId = GetTrimmedEnv("FACEBOOK_APP_ID")!;
             string facebookScopes = GetFacebookScopes();
             authorizeUrl =
                 "https://www.facebook.com/v19.0/dialog/oauth" +
@@ -235,7 +253,7 @@ public class SocialAuthService
             Configured: true,
             IdTokenConfigured: idTokenReady,
             Provider: normalized,
-            ClientId: normalized == "Google" ? googleClientId : Environment.GetEnvironmentVariable("FACEBOOK_APP_ID"),
+            ClientId: normalized == "Google" ? googleClientId : GetTrimmedEnv("FACEBOOK_APP_ID"),
             State: pending.State,
             AuthorizeUrl: authorizeUrl,
             Message: null);
@@ -269,7 +287,7 @@ public class SocialAuthService
 
         try
         {
-            string cleanBase = publicBaseUrl.TrimEnd('/');
+            string cleanBase = NormalizePublicBaseUrl(publicBaseUrl);
             string redirectUri = $"{cleanBase}/auth/oauth/{normalized.ToLowerInvariant()}/callback";
 
             (string sub, string? email, string? name, string? pictureUrl, string? fallbackAccessToken) = normalized == "Google"
@@ -287,7 +305,7 @@ public class SocialAuthService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "OAuth callback failed for {provider}", normalized);
+            logger.LogWarning(ex, "OAuth callback failed: provider={Provider}, state={State}", normalized, state);
             string msg = ex is WrongPasswordException ? ex.Message : $"{normalized} sign-in verification failed.";
             oauthStateStore.MarkError(state, msg);
             return (false, string.Empty, normalized, msg);
@@ -378,7 +396,7 @@ public class SocialAuthService
         }
 
         // Facebook
-        string? facebookAppId = Environment.GetEnvironmentVariable("FACEBOOK_APP_ID");
+        string? facebookAppId = GetTrimmedEnv("FACEBOOK_APP_ID");
         if (string.IsNullOrWhiteSpace(facebookAppId))
         {
             throw new WrongPasswordException("Facebook Sign-In is not configured on this server yet — add FACEBOOK_APP_ID to .env");
@@ -424,7 +442,7 @@ public class SocialAuthService
         CancellationToken ct)
     {
         string clientId = GetGoogleClientId() ?? string.Empty;
-        string clientSecret = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET") ?? string.Empty;
+        string clientSecret = GetTrimmedEnv("GOOGLE_CLIENT_SECRET") ?? string.Empty;
 
         using FormUrlEncodedContent form = new(new Dictionary<string, string>
         {
@@ -438,6 +456,12 @@ public class SocialAuthService
         using HttpResponseMessage tokenResp = await httpClient.PostAsync("https://oauth2.googleapis.com/token", form, ct);
         if (!tokenResp.IsSuccessStatusCode)
         {
+            string oauthErr = await ExtractSafeOAuthErrorAsync(tokenResp, ct);
+            logger.LogWarning(
+                "OAuth token exchange failed: provider=Google, statusCode={StatusCode}, redirectUri={RedirectUri}, error={Error}",
+                (int)tokenResp.StatusCode,
+                redirectUri,
+                oauthErr);
             throw new WrongPasswordException("Google authorization code exchange failed.");
         }
 
@@ -483,8 +507,8 @@ public class SocialAuthService
         string redirectUri,
         CancellationToken ct)
     {
-        string appId = Environment.GetEnvironmentVariable("FACEBOOK_APP_ID") ?? string.Empty;
-        string appSecret = Environment.GetEnvironmentVariable("FACEBOOK_APP_SECRET") ?? string.Empty;
+        string appId = GetTrimmedEnv("FACEBOOK_APP_ID") ?? string.Empty;
+        string appSecret = GetTrimmedEnv("FACEBOOK_APP_SECRET") ?? string.Empty;
 
         string tokenUrl =
             "https://graph.facebook.com/v19.0/oauth/access_token" +
@@ -496,6 +520,12 @@ public class SocialAuthService
         using HttpResponseMessage tokenResp = await httpClient.GetAsync(tokenUrl, ct);
         if (!tokenResp.IsSuccessStatusCode)
         {
+            string oauthErr = await ExtractSafeOAuthErrorAsync(tokenResp, ct);
+            logger.LogWarning(
+                "OAuth token exchange failed: provider=Facebook, statusCode={StatusCode}, redirectUri={RedirectUri}, error={Error}",
+                (int)tokenResp.StatusCode,
+                redirectUri,
+                oauthErr);
             throw new WrongPasswordException("Facebook authorization code exchange failed.");
         }
 
@@ -509,6 +539,57 @@ public class SocialAuthService
 
         (string id, string? email, string? name, string? picture) = await VerifyFacebookTokenAsync(accessToken, appId, ct);
         return (id, email, name, picture, accessToken);
+    }
+
+    private static async Task<string> ExtractSafeOAuthErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            string body = await response.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return response.ReasonPhrase ?? "empty_response";
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(body);
+            JsonElement root = doc.RootElement;
+
+            if (root.TryGetProperty("error", out JsonElement errEl))
+            {
+                if (errEl.ValueKind == JsonValueKind.String)
+                {
+                    string code = errEl.GetString() ?? "unknown_error";
+                    string? desc = root.TryGetProperty("error_description", out JsonElement descEl) && descEl.ValueKind == JsonValueKind.String
+                        ? descEl.GetString()
+                        : null;
+                    return TruncateSafeError(string.IsNullOrWhiteSpace(desc) ? code : $"{code}: {desc}");
+                }
+
+                if (errEl.ValueKind == JsonValueKind.Object)
+                {
+                    string? type = errEl.TryGetProperty("type", out JsonElement typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() : null;
+                    string? code = errEl.TryGetProperty("code", out JsonElement codeEl) ? codeEl.ToString() : null;
+                    string? msg = errEl.TryGetProperty("message", out JsonElement msgEl) && msgEl.ValueKind == JsonValueKind.String ? msgEl.GetString() : null;
+                    string combined = string.Join(" / ", new[] { type, code is not null ? $"code={code}" : null, msg }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                    if (!string.IsNullOrWhiteSpace(combined))
+                    {
+                        return TruncateSafeError(combined);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Never log raw error payloads that could contain sensitive fields.
+        }
+
+        return response.ReasonPhrase ?? "http_error";
+    }
+
+    private static string TruncateSafeError(string value)
+    {
+        string sanitized = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return sanitized.Length <= 200 ? sanitized : sanitized[..200];
     }
 
     private async Task<(string Sub, string? Email, string? Name, string? PictureUrl)> VerifyGoogleTokenAsync(
@@ -576,7 +657,7 @@ public class SocialAuthService
     {
         try
         {
-            string? appSecret = Environment.GetEnvironmentVariable("FACEBOOK_APP_SECRET");
+            string? appSecret = GetTrimmedEnv("FACEBOOK_APP_SECRET");
             if (!string.IsNullOrWhiteSpace(appSecret))
             {
                 string debugUrl = $"https://graph.facebook.com/v19.0/debug_token?input_token={Uri.EscapeDataString(accessToken)}&access_token={Uri.EscapeDataString($"{expectedAppId}|{appSecret}")}";
