@@ -55,6 +55,22 @@ public class Lobby(
         return PlayersInLobby.Where(p => !p.IsBot).OrderBy(p => p.SeatIndex).ToList();
     }
 
+    public List<LobbyPlayer> GetUnreadyHumanPlayers()
+    {
+        return PlayersInLobby.Where(p => !p.IsBot && !p.IsReady).OrderBy(p => p.SeatIndex).ToList();
+    }
+
+    public bool AreAllSeatedHumansReady()
+    {
+        List<LobbyPlayer> humans = GetHumanPlayers();
+        return humans.Count >= 2 && humans.All(p => p.IsReady);
+    }
+
+    public bool CanLaunchMatch()
+    {
+        return IsFull() && AreAllSeatedHumansReady();
+    }
+
     public List<LobbyPlayer> GetSeatedPlayersOrdered()
     {
         return PlayersInLobby.OrderBy(p => p.SeatIndex).ToList();

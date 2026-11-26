@@ -253,6 +253,34 @@ public class GameManager(IChatManager chatManager) : IGameManager
         }
     }
 
+    public Game? FindRejoinableGameForUser(long playerId, int matchId, string? reconnectToken, out int remainingGraceSeconds)
+    {
+        remainingGraceSeconds = 0;
+        if (!string.IsNullOrWhiteSpace(reconnectToken))
+        {
+            return FindRejoinableGame(matchId, playerId, reconnectToken, out remainingGraceSeconds);
+        }
+
+        if (playerId <= 0)
+        {
+            return null;
+        }
+
+        lock (games)
+        {
+            Game? game = matchId > 0
+                ? games.FirstOrDefault(g => g.Id == matchId)
+                : games.FirstOrDefault(g => !g.IsMatchOver && g.Players.Any(p => p.Id == playerId && !p.IsPermanentlyBot));
+
+            if (game is null) return null;
+            if (game.CanPlayerRejoinByUserId(playerId, out remainingGraceSeconds))
+            {
+                return game;
+            }
+            return null;
+        }
+    }
+
     public bool AddSpectator(int gameId, long userId)
     {
         if (userId <= 0) return false;

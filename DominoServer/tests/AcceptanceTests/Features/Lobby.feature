@@ -1,4 +1,4 @@
-﻿Feature: Lobby
+Feature: Lobby
 
 # Création
 Scenario: Un client crée un lobby public
@@ -182,7 +182,7 @@ Scenario: Un client dans un lobby se met prêt pour démarrer la partie
 	And Le client 2 a rejoint le lobby
 	When Le client 1 envoie une requête pour changer son état de préparation 
 	Then Tous les clients sont notifiés de l'état prêt du client 1 
-	And Un timer est envoyé aux clients
+	And Le timer annulé est envoyé aux clients
 
 Scenario: Un client se met prêt et il y a déjà un client de prêt dans un lobby pour 4 personnes
 	Given Un client d'id 1 connecté au serveur et logged in
@@ -226,7 +226,7 @@ Scenario: Un client tout seul dans un lobby est prêt et un client rejoint
 	And Le client 1 a déjà un lobby
 	And Le client 1 est déjà prêt
 	When Le client 2 envoie une requête pour rejoindre le lobby
-	Then Un timer est envoyé aux clients
+	Then Le timer annulé est envoyé aux clients
 	And Le client 2 est notifié de l'état prêt du client 1
 
 # Lobby classé

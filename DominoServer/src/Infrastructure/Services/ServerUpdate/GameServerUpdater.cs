@@ -128,6 +128,18 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         foreach (int gameId in gamesWithTimerExpired)
         {
             logger.LogInformation("Game {gameId} has general timer expired", gameId);
+            IGameManager gm = scope.ServiceProvider.GetRequiredService<IGameManager>();
+            Game? expiringGame = gm.GetById(gameId);
+            if (expiringGame is not null && !expiringGame.IsLegacyDrawAdvance)
+            {
+                MatchForfeitResult? pairForfeit = expiringGame.EvaluateFullPairAbsentAtMatchEnd();
+                if (pairForfeit is not null)
+                {
+                    await FinalizeForfeitedMatchAsync(expiringGame, pairForfeit);
+                    continue;
+                }
+            }
+
             List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
             Game game = await dispatcher.Dispatch(new GameEndingCommand(gameId));
             Chat chat = await dispatcher.Dispatch(new GetChatQuery(game.ChatId));
@@ -238,7 +250,7 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         }
     }
 
-    private static async Task HandleRoatanTurnTimerExpired(
+    private async Task HandleRoatanTurnTimerExpired(
         IMessageDispatcher dispatcher,
         Game game,
         List<IClient> clientsInGame,
@@ -359,6 +371,16 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         if (handEnded)
         {
+            if (game.IsMatchOver)
+            {
+                MatchForfeitResult? pairForfeit = game.EvaluateFullPairAbsentAtMatchEnd();
+                if (pairForfeit is not null)
+                {
+                    await FinalizeForfeitedMatchAsync(game, pairForfeit);
+                    return;
+                }
+            }
+
             Game endedGame = await dispatcher.Dispatch(new GameEndingCommand(game.Id));
             Chat chat = await dispatcher.Dispatch(new GetChatQuery(endedGame.ChatId));
             List<MessageFrame> endFrames =
@@ -394,19 +416,32 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         int wholeSeconds = (int)timeElapsedDisconnectGrace.TotalSeconds;
         timeElapsedDisconnectGrace -= new TimeSpan(0, 0, wholeSeconds);
 
+        await ProcessDisconnectGraceTimersAsync(wholeSeconds);
+    }
+
+    public async Task ProcessDisconnectGraceTimersAsync(double deltaSeconds)
+    {
         using IServiceScope scope = serviceProvider.CreateScope();
         IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
         MatchAbandonmentService? abandonmentService = scope.ServiceProvider.GetService<MatchAbandonmentService>();
 
         foreach (Game game in gameManager.GetAllActiveGames())
         {
-            (List<long> convertedIds, bool shouldCloseRoom) = game.TickDisconnectGraceTimers(wholeSeconds);
+            (List<long> convertedIds, bool shouldCloseRoom, MatchForfeitResult? forfeitResult) = game.TickDisconnectGraceTimersWithForfeit(deltaSeconds);
+
+            if (forfeitResult is not null)
+            {
+                logger.LogInformation("Game {gameId}: Triggered disconnect forfeit ({reason}); ending match and awarding win", game.Id, forfeitResult.Reason);
+                await FinalizeForfeitedMatchAsync(game, forfeitResult);
+                continue;
+            }
+
             foreach (long playerId in convertedIds)
             {
-                logger.LogInformation("Game {gameId}: Player {playerId} exceeded 40s disconnect grace window and was permanently converted to a bot", game.Id, playerId);
+                logger.LogInformation("Game {gameId}: Player {playerId} exceeded 60s disconnect grace window and was permanently converted to a bot", game.Id, playerId);
                 if (abandonmentService is not null)
                 {
-                    await abandonmentService.ApplyAbandonmentPenaltyAsync(game, playerId);
+                    await abandonmentService.ApplyAbandonmentPenaltyAsync(game, playerId, awardOpponents: false);
                 }
             }
 
@@ -415,6 +450,72 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
                 logger.LogInformation("Game {gameId}: All human players timed out; closing room", game.Id);
                 gameManager.DeleteGame(game.Id);
             }
+        }
+    }
+
+    public async Task FinalizeForfeitedMatchAsync(Game game, MatchForfeitResult forfeitResult)
+    {
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        MatchAbandonmentService? abandonmentService = scope.ServiceProvider.GetService<MatchAbandonmentService>();
+        IClientManager? clientManager = scope.ServiceProvider.GetService<IClientManager>();
+        IChatManager? chatManager = scope.ServiceProvider.GetService<IChatManager>();
+        PresenceService? presenceService = scope.ServiceProvider.GetService<PresenceService>();
+
+        if (abandonmentService is not null)
+        {
+            await abandonmentService.ApplyMatchForfeitOutcomeAsync(game, forfeitResult);
+        }
+
+        Chat? chat = chatManager is not null && game.ChatId > 0 ? chatManager.GetById(game.ChatId) : null;
+        EndGameDto endDto = DtoBuilder.GetEndGameDto(true, game);
+
+        List<MessageFrame> endFrames = [MessageFrameBuilder.EndGameFrame(endDto)];
+        if (chat is not null)
+        {
+            endFrames.Add(MessageFrameBuilder.LeaveChatFrame(DtoBuilder.GetChatDto(chat)));
+        }
+        if (game.LastMatchEloBreakdown is not null)
+        {
+            endFrames.Add(MessageFrameBuilder.MatchEloBreakdownFrame(game.LastMatchEloBreakdown));
+        }
+        NetworkFrame playerEndFrame = new(endFrames);
+        NetworkFrame spectatorEndFrame = new(MessageFrameBuilder.EndGameFrame(endDto));
+
+        if (clientManager is not null)
+        {
+            HashSet<long> activePlayerIds = game.Players
+                .Where(p => p.IsHumanSeat && p.Id > 0 && !p.IsDisconnected && !p.IsPermanentlyBot)
+                .Select(p => p.Id)
+                .ToHashSet();
+            HashSet<long> spectatorIds = game.GetSpectatorUserIds().ToHashSet();
+
+            foreach (IClient client in clientManager.GetAllLoggedInClients())
+            {
+                if (client.User is null) continue;
+                if (activePlayerIds.Contains(client.User.Id))
+                {
+                    if (chat is not null && chatManager is not null)
+                    {
+                        try { chatManager.ClientLeaveChat(client, chat.Id); } catch { }
+                    }
+                    try { await client.SendAsync(playerEndFrame); } catch { }
+                }
+                else if (spectatorIds.Contains(client.User.Id))
+                {
+                    try { await client.SendAsync(spectatorEndFrame); } catch { }
+                }
+            }
+        }
+
+        if (gameManager.GetById(game.Id) is not null)
+        {
+            gameManager.DeleteGame(game.Id);
+        }
+
+        if (presenceService is not null)
+        {
+            try { await presenceService.BroadcastRosterAsync(); } catch { }
         }
     }
 

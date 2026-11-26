@@ -292,5 +292,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame
 
         public static MessageFrame AcceptOpenTeamChallengeFrame(AcceptOpenTeamChallengeDto dto)
             => new MessageFrame(FrameCommandType.AcceptOpenTeamChallenge, dto.ToJson());
+
+        public static MessageFrame LobbyReadyPromptFrame(LobbyReadyPromptDto dto)
+            => new MessageFrame(FrameCommandType.LobbyReadyPrompt, dto.ToJson());
     }
 }

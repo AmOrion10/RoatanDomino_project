@@ -35,6 +35,7 @@ public static class DtoBuilder
             });
         }
 
+        List<LobbyPlayer> unreadyHumans = lobby.GetUnreadyHumanPlayers();
         return new LobbyDto
         {
             Creator = BuildPlayerDto(lobby.Creator, lobby.Creator.IsBot, lobby.Creator.BotDifficulty, lobby.Creator.SeatIndex),
@@ -56,7 +57,10 @@ public static class DtoBuilder
             TeamBId = lobby.TeamBId,
             TeamBName = lobby.TeamBName,
             RequireFullHumanSquad = lobby.RequireFullHumanSquad,
-            PlayDeadlineUtc = lobby.PlayDeadlineUtc
+            PlayDeadlineUtc = lobby.PlayDeadlineUtc,
+            AllHumansReady = lobby.AreAllSeatedHumansReady(),
+            UnreadyHumanIds = unreadyHumans.Select(p => p.Id).ToList(),
+            UnreadyHumanNames = unreadyHumans.Select(p => p.Login).ToList()
         };
     }
 
@@ -142,7 +146,7 @@ public static class DtoBuilder
         };
     }
 
-    public static ResponseObjectDto<LobbiesInfoDto> GetLobbiesInfoDto(List<Lobby> lobbies, List<Game>? activeGames = null)
+    public static ResponseObjectDto<LobbiesInfoDto> GetLobbiesInfoDto(List<Lobby> lobbies, List<Game>? activeGames = null, long? requestingUserId = null)
     {
         List<LobbyInfoDto> items = lobbies.Select(l => new LobbyInfoDto
         {
@@ -176,6 +180,13 @@ public static class DtoBuilder
             foreach (Game game in activeGames)
             {
                 if (game.IsMatchOver || existingIds.Contains(game.Id)) continue;
+                bool canRejoin = false;
+                int rejoinSeconds = 0;
+                if (requestingUserId.HasValue && requestingUserId.Value > 0)
+                {
+                    canRejoin = game.CanPlayerRejoinByUserId(requestingUserId.Value, out rejoinSeconds);
+                }
+
                 items.Add(new LobbyInfoDto
                 {
                     Id = game.Id,
@@ -194,6 +205,8 @@ public static class DtoBuilder
                     TeamBName = game.TeamBName,
                     IsInProgress = true,
                     SpectatorCount = game.SpectatorCount,
+                    CanRejoin = canRejoin,
+                    RejoinSecondsRemaining = canRejoin ? rejoinSeconds : 0,
                     SeatedPlayers = game.Players
                         .Select(p => p.IsPermanentlyBot ? $"{p.Login} ({p.BotDifficulty ?? "Pro"})" : p.Login)
                         .ToList()
@@ -374,6 +387,22 @@ public static class DtoBuilder
             dto.IsKeyWin = game.LastHandResolution.IsKeyWin;
             dto.PointsAwarded = game.LastHandResolution.PointsAwarded;
             dto.AvailableActions = new List<PostHandAction>(game.LastHandResolution.AvailablePostHandActions);
+            dto.ForfeitReason = game.ForfeitOutcome?.ReasonMessage ?? game.LastHandResolution.ForfeitReason;
+        }
+        else if (game.ForfeitOutcome is not null)
+        {
+            dto.MatchOver = true;
+            dto.PointsAwarded = game.ForfeitOutcome.PointsAwarded;
+            dto.ForfeitReason = game.ForfeitOutcome.ReasonMessage;
+        }
+
+        if (game.MatchWinningTeamId >= 0)
+        {
+            dto.WinningTeamId = game.MatchWinningTeamId;
+        }
+        else if (game.LastHandResolution is not null && game.LastHandResolution.WinningTeamId >= 0)
+        {
+            dto.WinningTeamId = game.LastHandResolution.WinningTeamId;
         }
 
         if (game.LastMatchEloBreakdown is not null)
@@ -539,7 +568,7 @@ public static class DtoBuilder
                 NumberOfDominoPerPlayer = game.GetNumberOfDominoAllPlayer(),
                 TeamScores = new Dictionary<int, int>(game.TeamScores),
                 PlayerScores = new Dictionary<long, int>(game.PlayerScores),
-                Players = game.Players.Select(p => BuildPlayerDto(p, p.IsPermanentlyBot && !p.IsHumanSeat, p.BotDifficulty)).ToList()
+                Players = game.Players.Select((p, idx) => BuildPlayerDto(p, p.IsPermanentlyBot && !p.IsHumanSeat, p.BotDifficulty, idx)).ToList()
             }
         };
     }

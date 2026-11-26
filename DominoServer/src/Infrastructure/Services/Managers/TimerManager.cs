@@ -8,40 +8,31 @@ public class TimerManager : ITimerManager
 {
     public void UpdateTimerInLobby(Lobby lobby)
     {
-        int humanCount = lobby.GetHumanPlayers().Count;
-        int numberOfPlayerReady = lobby.PlayersInLobby.Count(p => !p.IsBot && p.IsReady);
+        List<LobbyPlayer> humans = lobby.GetHumanPlayers();
+        bool allSeatedHumansReady = humans.Count >= 2 && humans.All(p => p.IsReady);
 
-        // Online tables require at least 2 real human players before any auto-start countdown can run
-        if (humanCount < 2)
+        // Online tables require at least 2 real human players AND EVERY seated human to have IsReady == true
+        // before any start countdown can run. If anyone leaves, joins unready, or un-readies, cancel immediately.
+        if (!allSeatedHumansReady)
         {
-            if (lobby.Timer.HasStarted)
-            {
-                lobby.Timer.Duration = ITimerManager.LobbyTimerCanceled;
-                lobby.Timer.HasStarted = false;
-            }
+            lobby.Timer.Duration = ITimerManager.LobbyTimerCanceled;
+            lobby.Timer.HasStarted = false;
             return;
         }
 
         int totalReadyIncludingBots = lobby.PlayersInLobby.Count(p => p.IsReady);
-        if (lobby.Timer.HasStarted)
+        if (totalReadyIncludingBots >= lobby.MaxNumberOfPlayer)
         {
-            if (totalReadyIncludingBots == lobby.MaxNumberOfPlayer && lobby.Timer.Duration > ITimerManager.LobbyTimerAllReady)
+            if (!lobby.Timer.HasStarted || lobby.Timer.Duration > ITimerManager.LobbyTimerAllReady)
             {
                 lobby.Timer.Duration = ITimerManager.LobbyTimerAllReady;
-            }
-            else if (numberOfPlayerReady == 0)
-            {
-                lobby.Timer.Duration = ITimerManager.LobbyTimerCanceled;
-                lobby.Timer.HasStarted = false;
-            }
-        }
-        else
-        {
-            if (numberOfPlayerReady >= 1 && totalReadyIncludingBots < lobby.MaxNumberOfPlayer && humanCount > 1)
-            {
-                lobby.Timer.Duration = ITimerManager.LobbyTimerAtLeastOneReady;
                 lobby.Timer.HasStarted = true;
             }
+        }
+        else if (!lobby.Timer.HasStarted)
+        {
+            lobby.Timer.Duration = ITimerManager.LobbyTimerAtLeastOneReady;
+            lobby.Timer.HasStarted = true;
         }
     }
 }

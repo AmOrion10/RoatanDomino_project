@@ -68,5 +68,11 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
 
         [JsonProperty(PropertyName = "pdl", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? PlayDeadlineUtc { get; set; }
+
+        [JsonProperty(PropertyName = "crj", NullValueHandling = NullValueHandling.Ignore)]
+        public bool CanRejoin { get; set; }
+
+        [JsonProperty(PropertyName = "rjs", NullValueHandling = NullValueHandling.Ignore)]
+        public int RejoinSecondsRemaining { get; set; }
     }
 }

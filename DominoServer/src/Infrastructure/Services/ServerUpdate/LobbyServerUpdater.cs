@@ -1,5 +1,6 @@
-﻿using Application.Common;
+using Application.Common;
 using Application.Interfaces;
+using Application.Interfaces.Managers;
 using Application.Messages.Commands.Game;
 using Application.Messages.Commands.Lobby;
 using Application.Messages.Queries.Chat;
@@ -7,6 +8,7 @@ using Application.Messages.Queries.Lobby;
 
 using Domain;
 
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.NetworkFrame;
 
@@ -43,6 +45,50 @@ public class LobbyServerUpdater(IServiceProvider serviceProvider, ISeedGenerator
         {
             List<IClient> clients = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobbyId));
             Lobby lobby = await dispatcher.Dispatch(new GetLobbyQuery(lobbyId));
+
+            // Defense-in-depth: NEVER launch an online match unless >= 2 real humans are seated and EVERY seated human has IsReady == true
+            if (!lobby.AreAllSeatedHumansReady())
+            {
+                lobby.Timer.HasStarted = false;
+                lobby.Timer.Duration = ITimerManager.LobbyTimerCanceled;
+
+                List<LobbyPlayer> unreadyHumans = lobby.GetUnreadyHumanPlayers();
+                LobbyDto updatedTable = DtoBuilder.GetLobbyDtoObject(lobby);
+                NetworkFrame stateUpdateFrame = new([
+                    MessageFrameBuilder.LobbyTimerUpdatedFrame(DtoBuilder.GetTimerDto(lobby.Timer)),
+                    MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
+                ]);
+                foreach (IClient clientInLobby in clients)
+                {
+                    await clientInLobby.SendAsync(stateUpdateFrame);
+                }
+
+                if (lobby.GetHumanPlayers().Count >= 2 && unreadyHumans.Count > 0)
+                {
+                    List<long> unreadyIds = unreadyHumans.Select(p => p.Id).ToList();
+                    List<string> unreadyNames = unreadyHumans.Select(p => p.Login).ToList();
+                    LobbyReadyPromptDto prompt = new()
+                    {
+                        LobbyId = lobby.Id,
+                        UnreadyPlayerIds = unreadyIds,
+                        UnreadyPlayerNames = unreadyNames,
+                        RequestedByPlayerId = lobby.Creator.Id,
+                        RequestedByName = lobby.Creator.Login,
+                        Message = $"Hit Ready to Start! Waiting on: {string.Join(", ", unreadyNames)}"
+                    };
+                    NetworkFrame promptFrame = new(MessageFrameBuilder.LobbyReadyPromptFrame(prompt));
+                    HashSet<long> targetIds = unreadyIds.ToHashSet();
+                    foreach (IClient clientInLobby in clients)
+                    {
+                        if (clientInLobby.User is not null && targetIds.Contains(clientInLobby.User.Id))
+                        {
+                            await clientInLobby.SendAsync(promptFrame);
+                        }
+                    }
+                }
+                continue;
+            }
+
             Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));
 
             NetworkFrame frame = new([

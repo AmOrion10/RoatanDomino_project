@@ -104,6 +104,7 @@ public class MessageFrameEventHandler
     public event Action<ChatDto> JoinChatEvent;
     public event Action<ChatDto> LeaveChatEvent;
     public event Action<PlayerDto> PlayerLeftGameEvent;
+    public event Action<LobbyReadyPromptDto> LobbyReadyPromptEvent;
 
     public void MessageFrameReceive(MessageFrame frame)
     {
@@ -362,6 +363,9 @@ public class MessageFrameEventHandler
                 break;
             case FrameCommandType.PlayerLeftGame:
                 PlayerLeftGameEvent?.Invoke(frame.GetObjectFromMessage<PlayerDto>());
+                break;
+            case FrameCommandType.LobbyReadyPrompt:
+                LobbyReadyPromptEvent?.Invoke(frame.GetObjectFromMessage<LobbyReadyPromptDto>());
                 break;
         }
     }

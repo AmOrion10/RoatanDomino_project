@@ -59,13 +59,13 @@ public class GameFrameHandlers(
         }
 
         long userId = client.User?.Id ?? 0;
-        if (game.Players.Any(p => p.Id == userId))
+        if (game.Players.Any(p => p.Id == userId && !p.IsPermanentlyBot))
         {
             ResponseObjectDto<SpectatorMatchSnapshotDto> fail = new()
             {
                 OkResult = false,
                 ErrorType = ErrorTypes.Unknown,
-                ErrorMessage = "You are already playing in this match."
+                ErrorMessage = "You have an active seat in this match — tap PLAY to rejoin."
             };
             await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(fail, FrameCommandType.JoinAsSpectator)));
             return;
@@ -152,17 +152,41 @@ public class GameFrameHandlers(
 
     private async Task CheckActiveMatchCallback(MessageFrame frame, IClient client)
     {
-        RejoinSessionRequestDto req = frame.GetObjectFromMessage<RejoinSessionRequestDto>();
-        Game? game = gameManager.FindRejoinableGame(req.MatchId, req.PlayerId, req.ReconnectToken, out int remainingSeconds);
-        ResponseObjectDto<ActiveMatchCheckResponseDto> response = DtoBuilder.GetActiveMatchCheckResponseDto(game, req.PlayerId, remainingSeconds);
+        RejoinSessionRequestDto req = string.IsNullOrWhiteSpace(frame.Message)
+            ? new RejoinSessionRequestDto()
+            : frame.GetObjectFromMessage<RejoinSessionRequestDto>();
+        long effectivePlayerId = req.PlayerId > 0 ? req.PlayerId : (client.User?.Id ?? 0);
+        string? token = !string.IsNullOrWhiteSpace(req.ReconnectToken)
+            ? req.ReconnectToken
+            : (client.IsLoggedIn && client.User is not null && client.User.Id == effectivePlayerId ? null : string.Empty);
+
+        Game? game = gameManager.FindRejoinableGameForUser(effectivePlayerId, req.MatchId, token, out int remainingSeconds);
+        ResponseObjectDto<ActiveMatchCheckResponseDto> response = DtoBuilder.GetActiveMatchCheckResponseDto(game, effectivePlayerId, remainingSeconds);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, FrameCommandType.CheckActiveMatch)));
     }
 
     private async Task RejoinMatchCallback(MessageFrame frame, IClient client)
     {
-        RejoinSessionRequestDto req = frame.GetObjectFromMessage<RejoinSessionRequestDto>();
-        Game? game = gameManager.FindRejoinableGame(req.MatchId, req.PlayerId, req.ReconnectToken, out _);
-        if (game is null || !game.RejoinPlayer(req.PlayerId, req.ReconnectToken))
+        RejoinSessionRequestDto req = string.IsNullOrWhiteSpace(frame.Message)
+            ? new RejoinSessionRequestDto()
+            : frame.GetObjectFromMessage<RejoinSessionRequestDto>();
+        long effectivePlayerId = req.PlayerId > 0 ? req.PlayerId : (client.User?.Id ?? 0);
+        bool authenticatedSameUser = client.IsLoggedIn && client.User is not null && client.User.Id == effectivePlayerId;
+        bool hasToken = !string.IsNullOrWhiteSpace(req.ReconnectToken);
+
+        Game? game = hasToken
+            ? gameManager.FindRejoinableGame(req.MatchId, effectivePlayerId, req.ReconnectToken, out _)
+            : (authenticatedSameUser ? gameManager.FindRejoinableGameForUser(effectivePlayerId, req.MatchId, null, out _) : null);
+
+        bool rejoined = false;
+        if (game is not null)
+        {
+            rejoined = hasToken
+                ? game.RejoinPlayer(effectivePlayerId, req.ReconnectToken)
+                : (authenticatedSameUser && game.RejoinPlayerByUserId(effectivePlayerId));
+        }
+
+        if (game is null || !rejoined)
         {
             ResponseObjectDto<RejoinMatchSnapshotDto> fail = new()
             {
@@ -173,13 +197,22 @@ public class GameFrameHandlers(
             return;
         }
 
-        GamePlayer player = game.Players.First(p => p.Id == req.PlayerId);
+        GamePlayer player = game.Players.First(p => p.Id == effectivePlayerId);
 
-        // Re-bind the player's socket to their original seat and issue a valid auth token
+        // Re-bind the player's socket to their original seat and preserve/issue a valid auth token
+        Guid existingToken = authenticatedSameUser ? tokenManager.GetTokenForClient(client) : Guid.Empty;
         client.User = player;
         client.IsLoggedIn = true;
-        tokenManager.RemoveTokenForClientIfPresent(client);
-        Guid newAuthToken = tokenManager.GenerateTokenForClient(client);
+        Guid authToken;
+        if (existingToken != Guid.Empty)
+        {
+            authToken = existingToken;
+        }
+        else
+        {
+            tokenManager.RemoveTokenForClientIfPresent(client);
+            authToken = tokenManager.GenerateTokenForClient(client);
+        }
 
         if (game.ChatId > 0)
         {
@@ -193,26 +226,53 @@ public class GameFrameHandlers(
             }
         }
 
-        ResponseObjectDto<RejoinMatchSnapshotDto> snapshotResponse = DtoBuilder.GetRejoinMatchSnapshotDto(game, player, newAuthToken);
+        ResponseObjectDto<RejoinMatchSnapshotDto> snapshotResponse = DtoBuilder.GetRejoinMatchSnapshotDto(game, player, authToken);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(snapshotResponse, FrameCommandType.RejoinMatch)));
     }
 
     private async Task AbandonMatchCallback(MessageFrame frame, IClient client)
     {
-        RejoinSessionRequestDto req = frame.GetObjectFromMessage<RejoinSessionRequestDto>();
-        Game? game = gameManager.FindRejoinableGame(req.MatchId, req.PlayerId, req.ReconnectToken, out _);
+        RejoinSessionRequestDto req = string.IsNullOrWhiteSpace(frame.Message)
+            ? new RejoinSessionRequestDto()
+            : frame.GetObjectFromMessage<RejoinSessionRequestDto>();
+        long effectivePlayerId = req.PlayerId > 0 ? req.PlayerId : (client.User?.Id ?? 0);
+        bool authenticatedSameUser = client.IsLoggedIn && client.User is not null && client.User.Id == effectivePlayerId;
+        bool hasToken = !string.IsNullOrWhiteSpace(req.ReconnectToken);
+
+        Game? game = hasToken
+            ? gameManager.FindRejoinableGame(req.MatchId, effectivePlayerId, req.ReconnectToken, out _)
+            : (authenticatedSameUser ? gameManager.FindRejoinableGameForUser(effectivePlayerId, req.MatchId, null, out _) : null);
+
         if (game is not null)
         {
             List<GamePlayer> snapshot = game.Players.ToList();
-            if (abandonmentService is not null)
-            {
-                await abandonmentService.ApplyAbandonmentPenaltyAsync(game, req.PlayerId, snapshot);
-            }
+            bool abandoned = hasToken
+                ? game.AbandonDisconnectedSeat(effectivePlayerId, req.ReconnectToken)
+                : (authenticatedSameUser && game.AbandonDisconnectedSeatByUserId(effectivePlayerId));
 
-            game.AbandonDisconnectedSeat(req.PlayerId, req.ReconnectToken);
-            if (game.AreAllHumanSeatsTimedOut())
+            if (abandoned)
             {
-                gameManager.DeleteGame(game.Id);
+                MatchForfeitResult? immediateForfeit = game.EvaluateImmediateForfeitAfterAbandon();
+                if (immediateForfeit is not null)
+                {
+                    await gameServerUpdater.FinalizeForfeitedMatchAsync(game, immediateForfeit);
+                }
+                else
+                {
+                    if (abandonmentService is not null)
+                    {
+                        await abandonmentService.ApplyAbandonmentPenaltyAsync(
+                            game,
+                            effectivePlayerId,
+                            snapshot,
+                            awardOpponents: game.GetHumanSeats().Count <= 2);
+                    }
+
+                    if (game.AreAllHumanSeatsTimedOut())
+                    {
+                        gameManager.DeleteGame(game.Id);
+                    }
+                }
             }
         }
 
@@ -314,6 +374,30 @@ public class GameFrameHandlers(
         Game? activeGameBeforeLeave = gameManager.GetForClient(client);
         List<GamePlayer>? rosterSnapshot = activeGameBeforeLeave?.Players.ToList();
         long leavingUserId = client.User?.Id ?? 0;
+
+        // Modern online match in progress: reserve seat in 60-second grace window without dropping seat or penalizing immediately
+        if (activeGameBeforeLeave is not null &&
+            !activeGameBeforeLeave.IsLegacyDrawAdvance &&
+            !activeGameBeforeLeave.IsMatchOver &&
+            leavingUserId > 0)
+        {
+            activeGameBeforeLeave.MarkPlayerDisconnected(leavingUserId);
+
+            Chat? gameChat = activeGameBeforeLeave.ChatId > 0 ? chatManager.GetById(activeGameBeforeLeave.ChatId) : null;
+            if (gameChat is not null)
+            {
+                try { chatManager.ClientLeaveChat(client, gameChat.Id); } catch { }
+            }
+
+            List<MessageFrame> replyFrames = [];
+            if (gameChat is not null)
+            {
+                replyFrames.Add(MessageFrameBuilder.LeaveChatFrame(DtoBuilder.GetChatDto(gameChat)));
+            }
+            replyFrames.Add(MessageFrameBuilder.ResponseFrame(ResponseDto.Ok(), frame.CommandType));
+            await client.SendAsync(new NetworkFrame(replyFrames));
+            return;
+        }
 
         if (activeGameBeforeLeave is not null && leavingUserId > 0 && abandonmentService is not null)
         {
@@ -457,6 +541,16 @@ public class GameFrameHandlers(
 
     private async Task SendEndGame(int gameId, List<IClient> clientsInGame)
     {
+        Game? existingGame = gameManager.GetById(gameId);
+        if (existingGame is not null && !existingGame.IsLegacyDrawAdvance && existingGame.IsMatchOver)
+        {
+            MatchForfeitResult? pairForfeit = existingGame.EvaluateFullPairAbsentAtMatchEnd();
+            if (pairForfeit is not null && abandonmentService is not null)
+            {
+                await abandonmentService.ApplyMatchForfeitOutcomeAsync(existingGame, pairForfeit);
+            }
+        }
+
         Game game = await dispatcher.Dispatch(new GameEndingCommand(gameId));
         Chat chat = await dispatcher.Dispatch(new GetChatQuery(game.ChatId));
         List<MessageFrame> endFrames =

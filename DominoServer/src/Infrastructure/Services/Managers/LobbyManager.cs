@@ -299,6 +299,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
 
             LobbyPlayer bot = LobbyPlayer.CreateBot(nextBotId, botName, resolvedSeat, difficulty);
             lobby.PlayersInLobby.Add(bot);
+            timerManager.UpdateTimerInLobby(lobby);
             return bot;
         }
     }
@@ -315,6 +316,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
             if (bot is null || !bot.IsBot) return false;
 
             lobby.PlayersInLobby.Remove(bot);
+            timerManager.UpdateTimerInLobby(lobby);
             return true;
         }
     }

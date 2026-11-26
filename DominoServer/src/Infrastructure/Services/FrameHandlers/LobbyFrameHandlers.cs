@@ -140,7 +140,7 @@ public class LobbyFrameHandlers(
     {
         List<Lobby> lobbies = await dispatcher.Dispatch(new GetAllLobbiesQuery());
         List<Domain.Game.Game>? activeGames = gameManager?.GetAllActiveGames();
-        ResponseObjectDto<LobbiesInfoDto> response = DtoBuilder.GetLobbiesInfoDto(lobbies, activeGames);
+        ResponseObjectDto<LobbiesInfoDto> response = DtoBuilder.GetLobbiesInfoDto(lobbies, activeGames, client.User?.Id);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
     }
 
@@ -151,7 +151,7 @@ public class LobbyFrameHandlers(
         List<Domain.Game.Game>? activeGames = gameManager?.GetAllActiveGames()
             .Where(g => (g.MatchTitle ?? string.Empty).Contains(dto.Name ?? string.Empty, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        ResponseObjectDto<LobbiesInfoDto> response = DtoBuilder.GetLobbiesInfoDto(lobbies, activeGames);
+        ResponseObjectDto<LobbiesInfoDto> response = DtoBuilder.GetLobbiesInfoDto(lobbies, activeGames, client.User?.Id);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
     }
 
@@ -178,6 +178,13 @@ public class LobbyFrameHandlers(
                 MessageFrameBuilder.LobbyTimerUpdatedFrame(timerDto),
                 MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
             ]));
+        }
+
+        // If a human just clicked Ready and at least 2 humans are seated while other human(s) are still unready,
+        // send a targeted ready prompt to the unready human(s).
+        if (playerReadyDto.IsReady && lobby.GetHumanPlayers().Count >= 2 && lobby.GetUnreadyHumanPlayers().Count > 0)
+        {
+            await SendReadyPromptToUnreadyHumansAsync(lobby, clients, client.User!.Id, client.User.Login);
         }
     }
 
@@ -223,6 +230,12 @@ public class LobbyFrameHandlers(
 
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(DtoBuilder.GetLobbyDto(lobby), frame.CommandType)));
         await BroadcastTableStateAsync(lobby, excludeClientId: client.Id);
+
+        if (lobby.IsFull() && lobby.GetHumanPlayers().Count >= 2 && lobby.GetUnreadyHumanPlayers().Count > 0)
+        {
+            List<IClient> clientsInLobby = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
+            await SendReadyPromptToUnreadyHumansAsync(lobby, clientsInLobby, client.User!.Id, client.User.Login);
+        }
     }
 
     private async Task AddTableBotCallback(MessageFrame frame, IClient client)
@@ -272,6 +285,12 @@ public class LobbyFrameHandlers(
 
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(DtoBuilder.GetLobbyDto(lobby), frame.CommandType)));
         await BroadcastTableStateAsync(lobby, excludeClientId: client.Id);
+
+        if (lobby.IsFull() && lobby.GetHumanPlayers().Count >= 2 && lobby.GetUnreadyHumanPlayers().Count > 0)
+        {
+            List<IClient> clientsInLobby = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
+            await SendReadyPromptToUnreadyHumansAsync(lobby, clientsInLobby, client.User!.Id, client.User.Login);
+        }
     }
 
     private async Task RemoveTableBotCallback(MessageFrame frame, IClient client)
@@ -304,6 +323,12 @@ public class LobbyFrameHandlers(
 
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(DtoBuilder.GetLobbyDto(lobby), frame.CommandType)));
         await BroadcastTableStateAsync(lobby, excludeClientId: client.Id);
+
+        if (lobby.IsFull() && lobby.GetHumanPlayers().Count >= 2 && lobby.GetUnreadyHumanPlayers().Count > 0)
+        {
+            List<IClient> clientsInLobby = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
+            await SendReadyPromptToUnreadyHumansAsync(lobby, clientsInLobby, client.User!.Id, client.User.Login);
+        }
     }
 
     private async Task StartTableMatchCallback(MessageFrame frame, IClient client)
@@ -339,6 +364,34 @@ public class LobbyFrameHandlers(
             await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
                 ResponseDto.Error(ErrorTypes.Unknown, $"Fill all {lobby.MaxNumberOfPlayer} seats (or add bots) before starting the match."),
                 frame.CommandType)));
+            return;
+        }
+
+        // Enforce mandatory Ready gate: EVERY seated real human player must have IsReady == true
+        List<LobbyPlayer> unreadyHumans = lobby.GetUnreadyHumanPlayers();
+        if (unreadyHumans.Count > 0)
+        {
+            lobby.Timer.HasStarted = false;
+            lobby.Timer.Duration = ITimerManager.LobbyTimerCanceled;
+
+            List<string> unreadyNames = unreadyHumans.Select(p => p.Login).ToList();
+            string waitMsg = $"Hit Ready to Start! Waiting on: {string.Join(", ", unreadyNames)}";
+
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.Unknown, waitMsg),
+                frame.CommandType)));
+
+            List<IClient> seatedClients = await dispatcher.Dispatch(new GetAllClientsForLobbyQuery(lobby.Id));
+            NetworkFrame stateUpdateFrame = new([
+                MessageFrameBuilder.LobbyTimerUpdatedFrame(DtoBuilder.GetTimerDto(lobby.Timer)),
+                MessageFrameBuilder.TableStateUpdatedFrame(DtoBuilder.GetLobbyDtoObject(lobby))
+            ]);
+            foreach (IClient seatedClient in seatedClients)
+            {
+                await seatedClient.SendAsync(stateUpdateFrame);
+            }
+
+            await SendReadyPromptToUnreadyHumansAsync(lobby, seatedClients, client.User!.Id, client.User.Login);
             return;
         }
 
@@ -423,6 +476,34 @@ public class LobbyFrameHandlers(
         }
     }
 
+    private async Task SendReadyPromptToUnreadyHumansAsync(Lobby lobby, List<IClient> clientsInLobby, long requestedById, string requestedByName)
+    {
+        List<LobbyPlayer> unreadyHumans = lobby.GetUnreadyHumanPlayers();
+        if (unreadyHumans.Count == 0) return;
+
+        List<long> unreadyIds = unreadyHumans.Select(p => p.Id).ToList();
+        List<string> unreadyNames = unreadyHumans.Select(p => p.Login).ToList();
+        LobbyReadyPromptDto prompt = new()
+        {
+            LobbyId = lobby.Id,
+            UnreadyPlayerIds = unreadyIds,
+            UnreadyPlayerNames = unreadyNames,
+            RequestedByPlayerId = requestedById,
+            RequestedByName = requestedByName,
+            Message = $"Hit Ready to Start! Waiting on: {string.Join(", ", unreadyNames)}"
+        };
+
+        NetworkFrame promptFrame = new(MessageFrameBuilder.LobbyReadyPromptFrame(prompt));
+        HashSet<long> targetIds = unreadyIds.ToHashSet();
+        foreach (IClient seatedClient in clientsInLobby)
+        {
+            if (seatedClient.User is not null && targetIds.Contains(seatedClient.User.Id))
+            {
+                await seatedClient.SendAsync(promptFrame);
+            }
+        }
+    }
+
     private async Task SendLobbyToClientAndInformOtherClientsInLobby(IClient client, Lobby lobby)
     {
         PlayerDto playerDto = DtoBuilder.GetPlayerDto(client.User!);
@@ -437,15 +518,17 @@ public class LobbyFrameHandlers(
             MessageFrameBuilder.PlayerJoinedLobbyFrame(playerDto),
             MessageFrameBuilder.TableStateUpdatedFrame(updatedTable)
         ];
-        if (lobby.Timer.HasStarted)
+
+        MessageFrame frameTimerUpdated = MessageFrameBuilder.LobbyTimerUpdatedFrame(DtoBuilder.GetTimerDto(lobby.Timer));
+        if (lobby.Timer.HasStarted || lobby.Timer.Duration == ITimerManager.LobbyTimerCanceled)
         {
-            MessageFrame frameTimerUpdated = MessageFrameBuilder.LobbyTimerUpdatedFrame(DtoBuilder.GetTimerDto(lobby.Timer));
             messageFramesToClientWhoJoined.Add(frameTimerUpdated);
             messageFramesToAllClientsExceptTheClientWhoJoined.Add(frameTimerUpdated);
-            foreach (LobbyPlayer player in lobby.PlayersInLobby.Where(p => p.IsReady))
-            {
-                messageFramesToClientWhoJoined.Add(MessageFrameBuilder.PlayerReadyChangedFrame(DtoBuilder.GetPlayerReadyDto(player, lobby)));
-            }
+        }
+
+        foreach (LobbyPlayer player in lobby.PlayersInLobby.Where(p => p.IsReady))
+        {
+            messageFramesToClientWhoJoined.Add(MessageFrameBuilder.PlayerReadyChangedFrame(DtoBuilder.GetPlayerReadyDto(player, lobby)));
         }
 
         await client.SendAsync(new NetworkFrame(messageFramesToClientWhoJoined));
@@ -455,6 +538,13 @@ public class LobbyFrameHandlers(
         {
             if (clientInLobby.Id == client.Id) continue; // We do not send to the user who joined the lobby
             await clientInLobby.SendAsync(new NetworkFrame(messageFramesToAllClientsExceptTheClientWhoJoined));
+        }
+
+        if (lobby.GetHumanPlayers().Count >= 2 &&
+            lobby.GetUnreadyHumanPlayers().Count > 0 &&
+            (lobby.IsFull() || lobby.GetHumanPlayers().Any(p => p.IsReady)))
+        {
+            await SendReadyPromptToUnreadyHumansAsync(lobby, clients, lobby.Creator.Id, lobby.Creator.Login);
         }
     }
 }

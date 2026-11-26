@@ -711,6 +711,25 @@ public class RoatanMultiplayerTableAndAuthTests
             host.FramesSended.Clear();
             friend.FramesSended.Clear();
 
+            // Mandatory Ready gate: attempting to start while humans are unready MUST refuse and prompt unready humans!
+            await frameHandler.HandleAsync(MessageFrameBuilder.StartTableMatchFrame(), host);
+            ResponseDto unreadyReject = host.FramesSended
+                .SelectMany(nf => nf.Frames)
+                .Where(f => f.SubCommandType == FrameCommandType.StartTableMatch)
+                .Select(f => f.GetObjectFromMessage<ResponseDto>())
+                .Last();
+            Assert.False(unreadyReject.OkResult);
+            Assert.Contains("Hit Ready to Start!", unreadyReject.ErrorMessage);
+            Assert.Null(gameManager.GetById(table.Id));
+            Assert.Contains(friend.FramesSended.SelectMany(nf => nf.Frames), f => f.CommandType == FrameCommandType.LobbyReadyPrompt);
+
+            // Both humans click Ready
+            await frameHandler.HandleAsync(MessageFrameBuilder.ReadyLobbyFrame(), host);
+            await frameHandler.HandleAsync(MessageFrameBuilder.ReadyLobbyFrame(), friend);
+
+            host.FramesSended.Clear();
+            friend.FramesSended.Clear();
+
             // Host starts match -> game must exist BEFORE LobbyTimerExpired and immediately deal once both humans send ReadyInGame
             await frameHandler.HandleAsync(MessageFrameBuilder.StartTableMatchFrame(), host);
 

@@ -47,7 +47,7 @@ public class LogoutUserCommandHandler(IMessageDispatcher dispatcher, ITokenManag
         {
             if (request.IsSocketDrop && request.Client.User is not null)
             {
-                // Socket dropped during active match: hold seat in 40s grace window instead of aborting/removing
+                // Socket dropped during active match: hold seat in 60s grace window instead of aborting/removing
                 game.MarkPlayerDisconnected(request.Client.User.Id);
             }
             else

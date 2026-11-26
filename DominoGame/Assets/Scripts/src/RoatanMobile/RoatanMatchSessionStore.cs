@@ -66,7 +66,7 @@ public static class RoatanMatchSessionStore
             LobbyId = lobbyId,
             PlayerId = playerId,
             ReconnectToken = reconnectToken,
-            ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(40, ttlSeconds)).ToString("O"),
+            ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(60, ttlSeconds)).ToString("O"),
             ServerHost = string.IsNullOrWhiteSpace(serverHost) ? "127.0.0.1" : serverHost.Trim(),
             ServerPort = serverPort > 0 ? serverPort : 5000,
             ServerUrl = string.IsNullOrWhiteSpace(serverUrl) ? null : serverUrl.Trim()

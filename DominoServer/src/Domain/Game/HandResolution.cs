@@ -25,4 +25,23 @@ public class HandResolution
     public Dictionary<long, int> IndividualPipCounts { get; init; } = [];
     public Dictionary<int, int> TeamScoresSnapshot { get; init; } = [];
     public Dictionary<long, int> PlayerScoresSnapshot { get; init; } = [];
+    public string? ForfeitReason { get; init; }
+}
+
+public enum MatchForfeitReason
+{
+    None = 0,
+    InsufficientHumans = 1,
+    FullPairAbandoned = 2
+}
+
+public sealed class MatchForfeitResult
+{
+    public MatchForfeitReason Reason { get; init; }
+    public string ReasonMessage { get; init; } = string.Empty;
+    public int WinningTeamId { get; init; } = -1;
+    public GamePlayer? WinningPlayer { get; init; }
+    public List<long> WinningPlayerIds { get; init; } = [];
+    public List<long> ForfeitingPlayerIds { get; init; } = [];
+    public int PointsAwarded { get; init; }
 }

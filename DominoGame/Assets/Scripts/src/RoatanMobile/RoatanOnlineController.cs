@@ -269,9 +269,32 @@ public class RoatanOnlineController : MonoBehaviour
     private Button readyBtnObj;
     private TMP_Text readyBtnLabel;
     private Image readyBtnImg;
+    private GameObject readyPromptBannerObj;
+    private Image readyPromptBannerBg;
+    private TMP_Text readyPromptBannerLabel;
+    private bool readyPromptPulseActive;
+    private float readyPromptPulsePhase;
+    private float lastReadyPromptSoundTime = -10f;
     private TMP_Text leaveLobbyBtnLabel;
     private bool localReady;
     private LobbyDto currentLobby;
+
+    private sealed class LiveRejoinRowTracker
+    {
+        public int MatchId;
+        public string MatchName;
+        public float RemainingSeconds;
+        public Button ActionButton;
+        public Image ActionButtonImg;
+        public TMP_Text ActionButtonLabel;
+        public TMP_Text TitleLabel;
+        public int SpectatorCount;
+        public int NumberOfPlayer;
+        public int MaxNumberOfPlayer;
+        public bool SwitchedToSpectate;
+    }
+
+    private readonly List<LiveRejoinRowTracker> liveRejoinRowTrackers = new List<LiveRejoinRowTracker>();
 
     // Table Invite Modal (Incoming + Send Invite Popover)
     private GameObject incomingInviteModal;
@@ -651,6 +674,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.CancelOpenTeamChallengeResponseEvent += OnCancelOpenTeamChallengeResponse;
         eh.RequestAcceptTeamChallengeResponseEvent += OnRequestAcceptTeamChallengeResponse;
         eh.AcceptOpenTeamChallengeResponseEvent += OnAcceptOpenTeamChallengeResponse;
+        eh.LobbyReadyPromptEvent += OnLobbyReadyPrompt;
     }
 
     private void UnsubscribeClient()
@@ -724,6 +748,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.CancelOpenTeamChallengeResponseEvent -= OnCancelOpenTeamChallengeResponse;
         eh.RequestAcceptTeamChallengeResponseEvent -= OnRequestAcceptTeamChallengeResponse;
         eh.AcceptOpenTeamChallengeResponseEvent -= OnAcceptOpenTeamChallengeResponse;
+        eh.LobbyReadyPromptEvent -= OnLobbyReadyPrompt;
         subscribedClient = null;
     }
 
@@ -1473,6 +1498,10 @@ public class RoatanOnlineController : MonoBehaviour
         RoatanSoundFX.Instance?.PlayTap();
         if (subscribedClient == null) return;
         localReady = !localReady;
+        if (localReady)
+        {
+            ClearReadyPromptBanner();
+        }
         subscribedClient.AddToSendQueue(MessageFrameBuilder.ReadyLobbyFrame());
         RefreshLobbyReadyButton();
     }
@@ -1486,6 +1515,7 @@ public class RoatanOnlineController : MonoBehaviour
         }
         currentLobby = null;
         localReady = false;
+        ClearReadyPromptBanner();
         if (invitePlayersModal != null) invitePlayersModal.SetActive(false);
         ShowSubView(hubView);
         RequestLobbiesList();
@@ -1543,6 +1573,13 @@ public class RoatanOnlineController : MonoBehaviour
         subscribedClient.AddToSendQueue(new List<MessageFrame>
         {
             MessageFrameBuilder.ReadyConnectedFrame(),
+            MessageFrameBuilder.CheckActiveMatchFrame(new RejoinSessionRequestDto
+            {
+                MatchId = pendingSavedSession?.MatchId ?? 0,
+                LobbyId = pendingSavedSession?.LobbyId ?? 0,
+                PlayerId = subscribedClient.User != null ? subscribedClient.User.Id : (pendingSavedSession?.PlayerId ?? 0),
+                ReconnectToken = pendingSavedSession?.ReconnectToken
+            }),
             MessageFrameBuilder.GetAllLobbyFrame(),
             MessageFrameBuilder.GetPlayerRosterFrame(),
             MessageFrameBuilder.GetLeaderboardFrame(),
@@ -1846,6 +1883,7 @@ public class RoatanOnlineController : MonoBehaviour
     {
         foreach (GameObject row in spawnedLobbyRows) Destroy(row);
         spawnedLobbyRows.Clear();
+        liveRejoinRowTrackers.Clear();
 
         if (!dto.OkResult || dto.Object == null || dto.Object.Lobbies == null || dto.Object.Lobbies.Count == 0)
         {
@@ -1860,38 +1898,68 @@ public class RoatanOnlineController : MonoBehaviour
         {
             LobbyInfoDto captured = table;
             bool isLive = table.IsInProgress;
+            bool canRejoin = isLive && table.CanRejoin && table.RejoinSecondsRemaining > 0;
             bool isFull = table.NumberOfPlayer >= table.MaxNumberOfPlayer;
-            Color cardColor = isLive
-                ? new Color(0.11f, 0.21f, 0.30f, 0.97f)
-                : (table.IsHouseTable
-                    ? new Color(0.09f, 0.27f, 0.30f, 0.97f)
-                    : new Color(0.08f, 0.23f, 0.29f, 0.95f));
+            Color cardColor = canRejoin
+                ? new Color(0.10f, 0.32f, 0.24f, 0.98f)
+                : (isLive
+                    ? new Color(0.11f, 0.21f, 0.30f, 0.97f)
+                    : (table.IsHouseTable
+                        ? new Color(0.09f, 0.27f, 0.30f, 0.97f)
+                        : new Color(0.08f, 0.23f, 0.29f, 0.95f)));
 
             GameObject row = CreateCard(lobbiesListContent, $"Table_{table.Id}_{(isLive ? "Live" : "Open")}", cardColor, Vector2.zero, new Vector2(860f, 146f));
             row.AddComponent<LayoutElement>().preferredHeight = 146f;
 
-            string liveTag = isLive
-                ? $"  <color=#FF6B6B>[LIVE • {table.SpectatorCount} Watching]</color>"
-                : (table.IsHouseTable ? "  <color=#F7C948>[HOUSE]</color>" : string.Empty);
+            string liveTag = canRejoin
+                ? $"  <color=#4BE38D>[REJOIN • {table.RejoinSecondsRemaining}s]</color>"
+                : (isLive
+                    ? $"  <color=#FF6B6B>[LIVE • {table.SpectatorCount} Watching]</color>"
+                    : (table.IsHouseTable ? "  <color=#F7C948>[HOUSE]</color>" : string.Empty));
             string hostName = string.IsNullOrWhiteSpace(table.Creator) ? "House" : table.Creator;
             string modeBadge = FormatLobbyRulesBadge(table.MatchFormat, table.TableStyle, table.OneOnePlayoff);
             string seatedSummary = (table.SeatedPlayers != null && table.SeatedPlayers.Count > 0)
                 ? string.Join(", ", table.SeatedPlayers)
                 : "Open — tap Join to sit!";
 
-            CreateText(row.transform, "TTitle", $"{table.Name}{liveTag}  ({table.NumberOfPlayer}/{table.MaxNumberOfPlayer})", 23, FontStyles.Bold, Color.white, new Vector2(-125f, 42f), new Vector2(580f, 36f)).alignment = TextAlignmentOptions.MidlineLeft;
-            CreateText(row.transform, "TMeta", isLive ? $"In Progress  •  {modeBadge}" : $"Host: {hostName}  •  {modeBadge}", 19, FontStyles.Normal, RoatanVisualAssets.IslandGold, new Vector2(-125f, 4f), new Vector2(580f, 32f)).alignment = TextAlignmentOptions.MidlineLeft;
+            TMP_Text titleTxt = CreateText(row.transform, "TTitle", $"{table.Name}{liveTag}  ({table.NumberOfPlayer}/{table.MaxNumberOfPlayer})", 23, FontStyles.Bold, Color.white, new Vector2(-125f, 42f), new Vector2(580f, 36f));
+            titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+            CreateText(row.transform, "TMeta", canRejoin ? $"Your Seat Reserved  •  {modeBadge}" : (isLive ? $"In Progress  •  {modeBadge}" : $"Host: {hostName}  •  {modeBadge}"), 19, FontStyles.Normal, RoatanVisualAssets.IslandGold, new Vector2(-125f, 4f), new Vector2(580f, 32f)).alignment = TextAlignmentOptions.MidlineLeft;
             CreateText(row.transform, "TSeated", $"Players: {seatedSummary}", 18, FontStyles.Italic, new Color(0.80f, 0.93f, 0.96f), new Vector2(-125f, -36f), new Vector2(580f, 34f)).alignment = TextAlignmentOptions.MidlineLeft;
 
             if (isLive)
             {
-                CreatePillButton(row.transform, "BtnWatchLive", "Watch Live", RoatanVisualAssets.BrightLagoon, new Vector2(315f, 0f), new Vector2(190f, 74f), 22, () =>
+                if (canRejoin)
                 {
-                    RoatanSoundFX.Instance?.PlayTap();
-                    if (!EnsureConnectedForRequest()) return;
-                    subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = captured.Id }));
-                    SetFeedback($"Joining {captured.Name} as spectator...", RoatanVisualAssets.IslandGold);
-                });
+                    Button playBtn = CreatePillButton(row.transform, "BtnRejoinPlay", $"PLAY ({table.RejoinSecondsRemaining}s)", RoatanVisualAssets.PalmGreen, new Vector2(315f, 0f), new Vector2(190f, 74f), 22, () =>
+                    {
+                        RequestRejoinLiveMatch(captured.Id, captured.Name);
+                    });
+                    liveRejoinRowTrackers.Add(new LiveRejoinRowTracker
+                    {
+                        MatchId = captured.Id,
+                        MatchName = captured.Name,
+                        RemainingSeconds = captured.RejoinSecondsRemaining,
+                        ActionButton = playBtn,
+                        ActionButtonImg = playBtn.GetComponent<Image>(),
+                        ActionButtonLabel = playBtn.GetComponentInChildren<TMP_Text>(),
+                        TitleLabel = titleTxt,
+                        SpectatorCount = captured.SpectatorCount,
+                        NumberOfPlayer = captured.NumberOfPlayer,
+                        MaxNumberOfPlayer = captured.MaxNumberOfPlayer,
+                        SwitchedToSpectate = false
+                    });
+                }
+                else
+                {
+                    CreatePillButton(row.transform, "BtnSpectateLive", "SPECTATE", RoatanVisualAssets.BrightLagoon, new Vector2(315f, 0f), new Vector2(190f, 74f), 22, () =>
+                    {
+                        RoatanSoundFX.Instance?.PlayTap();
+                        if (!EnsureConnectedForRequest()) return;
+                        subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = captured.Id }));
+                        SetFeedback($"Joining {captured.Name} as spectator...", RoatanVisualAssets.IslandGold);
+                    });
+                }
             }
             else
             {
@@ -1912,6 +1980,28 @@ public class RoatanOnlineController : MonoBehaviour
 
             spawnedLobbyRows.Add(row);
         }
+    }
+
+    private void RequestRejoinLiveMatch(int matchId, string matchName)
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (!EnsureConnectedForRequest()) return;
+
+        string token = (pendingSavedSession != null && pendingSavedSession.MatchId == matchId)
+            ? pendingSavedSession.ReconnectToken
+            : null;
+        long playerId = subscribedClient?.User != null
+            ? subscribedClient.User.Id
+            : (pendingSavedSession?.PlayerId ?? 0);
+
+        subscribedClient.AddToSendQueue(MessageFrameBuilder.RejoinMatchFrame(new RejoinSessionRequestDto
+        {
+            MatchId = matchId,
+            LobbyId = matchId,
+            PlayerId = playerId,
+            ReconnectToken = token
+        }));
+        SetFeedback($"Rejoining {matchName}...", RoatanVisualAssets.PalmGreen);
     }
 
     private void OnLobbyEnteredResponse(ResponseObjectDto<LobbyDto> dto)
@@ -2048,23 +2138,101 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnLobbyReadyChanged(PlayerReadyDto dto)
     {
+        if (currentLobby?.Seats != null)
+        {
+            foreach (LobbySeatDto s in currentLobby.Seats)
+            {
+                if (s.Player != null && s.Player.Id == dto.PlayerId)
+                {
+                    s.IsReady = dto.IsReady;
+                    break;
+                }
+            }
+        }
+
         if (subscribedClient?.User != null && dto.PlayerId == subscribedClient.User.Id)
         {
             localReady = dto.IsReady;
+            if (localReady)
+            {
+                ClearReadyPromptBanner();
+            }
             RefreshLobbyReadyButton();
         }
+    }
+
+    private void OnLobbyReadyPrompt(LobbyReadyPromptDto prompt)
+    {
+        if (prompt == null) return;
+        long localUserId = subscribedClient?.User != null ? subscribedClient.User.Id : -1;
+        bool isLocalUnready = !localReady &&
+            (prompt.UnreadyPlayerIds == null || prompt.UnreadyPlayerIds.Count == 0 || prompt.UnreadyPlayerIds.Contains(localUserId));
+
+        if (isLocalUnready)
+        {
+            ActivateReadyPromptBanner("HIT READY TO START!\nThe table is waiting on you — tap READY now!", playAudio: true);
+            SetFeedback("Hit Ready to Start! Your table is waiting on you.", RoatanVisualAssets.IslandGold);
+        }
+        else if (!string.IsNullOrWhiteSpace(prompt.Message))
+        {
+            SetFeedback(prompt.Message, RoatanVisualAssets.IslandGold);
+        }
+    }
+
+    private void ActivateReadyPromptBanner(string message, bool playAudio)
+    {
+        bool wasActive = readyPromptPulseActive;
+        readyPromptPulseActive = true;
+        if (readyPromptBannerLabel != null)
+        {
+            readyPromptBannerLabel.text = string.IsNullOrWhiteSpace(message) ? "HIT READY TO START!" : message;
+        }
+        if (readyPromptBannerObj != null)
+        {
+            readyPromptBannerObj.SetActive(true);
+            readyPromptBannerObj.transform.SetAsLastSibling();
+        }
+        if (playAudio && (!wasActive || Time.unscaledTime - lastReadyPromptSoundTime >= 1.5f))
+        {
+            lastReadyPromptSoundTime = Time.unscaledTime;
+            RoatanSoundFX.Instance?.PlayEmoteCallout();
+        }
+    }
+
+    private void ClearReadyPromptBanner()
+    {
+        readyPromptPulseActive = false;
+        readyPromptPulsePhase = 0f;
+        if (readyPromptBannerObj != null)
+        {
+            readyPromptBannerObj.SetActive(false);
+        }
+        if (readyBtnObj != null)
+        {
+            readyBtnObj.transform.localScale = Vector3.one;
+        }
+        RefreshLobbyReadyButton();
     }
 
     private void OnLobbyTimerUpdated(TimerDto dto)
     {
         if (lobbyTimerLabel != null)
         {
-            lobbyTimerLabel.text = dto.HasStarted ? $"Match starting in {dto.Duration}s..." : "Tap an open seat to switch, add bots, or Ready up!";
+            if (dto.HasStarted)
+            {
+                lobbyTimerLabel.text = $"All players READY — match starting in {dto.Duration}s...";
+                lobbyTimerLabel.color = new Color(0.45f, 0.95f, 0.65f);
+            }
+            else
+            {
+                RefreshLobbyView();
+            }
         }
     }
 
     private void OnLobbyTimerExpired()
     {
+        ClearReadyPromptBanner();
         EnterOnlineMatchTable();
     }
 
@@ -2108,6 +2276,80 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void Update()
     {
+        // Pulse Ready button & prompt banner when local player is holding up a ready-to-launch table
+        if (readyPromptPulseActive && lobbyView != null && lobbyView.activeSelf && !localReady)
+        {
+            readyPromptPulsePhase += Time.deltaTime * 5.2f;
+            float wave = Mathf.Abs(Mathf.Sin(readyPromptPulsePhase));
+            if (readyBtnObj != null)
+            {
+                float scale = 1.0f + 0.065f * wave;
+                readyBtnObj.transform.localScale = new Vector3(scale, scale, 1f);
+            }
+            if (readyBtnImg != null)
+            {
+                readyBtnImg.color = Color.Lerp(RoatanVisualAssets.PalmGreen, RoatanVisualAssets.IslandGold, wave * 0.75f);
+            }
+            if (readyPromptBannerBg != null)
+            {
+                readyPromptBannerBg.color = Color.Lerp(new Color(0.76f, 0.34f, 0.12f, 0.96f), new Color(0.92f, 0.54f, 0.14f, 0.98f), wave);
+            }
+        }
+
+        // Live countdown on any "PLAY (Xs)" rejoin rows in the Tables hub — flips to "SPECTATE" when 60s expires
+        if (hubView != null && hubView.activeSelf && liveRejoinRowTrackers.Count > 0)
+        {
+            bool anyExpired = false;
+            for (int i = 0; i < liveRejoinRowTrackers.Count; i++)
+            {
+                LiveRejoinRowTracker tracker = liveRejoinRowTrackers[i];
+                if (tracker == null || tracker.SwitchedToSpectate) continue;
+
+                tracker.RemainingSeconds -= Time.deltaTime;
+                int sec = Mathf.Max(0, Mathf.CeilToInt(tracker.RemainingSeconds));
+                if (sec > 0)
+                {
+                    if (tracker.ActionButtonLabel != null)
+                    {
+                        tracker.ActionButtonLabel.text = $"PLAY ({sec}s)";
+                    }
+                    if (tracker.TitleLabel != null)
+                    {
+                        tracker.TitleLabel.text = $"{tracker.MatchName}  <color=#4BE38D>[REJOIN • {sec}s]</color>  ({tracker.NumberOfPlayer}/{tracker.MaxNumberOfPlayer})";
+                    }
+                }
+                else
+                {
+                    tracker.SwitchedToSpectate = true;
+                    anyExpired = true;
+                    int matchId = tracker.MatchId;
+                    string matchName = tracker.MatchName;
+                    if (tracker.ActionButtonLabel != null) tracker.ActionButtonLabel.text = "SPECTATE";
+                    if (tracker.ActionButtonImg != null) tracker.ActionButtonImg.color = RoatanVisualAssets.BrightLagoon;
+                    if (tracker.TitleLabel != null)
+                    {
+                        tracker.TitleLabel.text = $"{matchName}  <color=#FF6B6B>[LIVE • {tracker.SpectatorCount} Watching]</color>  ({tracker.NumberOfPlayer}/{tracker.MaxNumberOfPlayer})";
+                    }
+                    if (tracker.ActionButton != null)
+                    {
+                        tracker.ActionButton.onClick.RemoveAllListeners();
+                        tracker.ActionButton.onClick.AddListener(() =>
+                        {
+                            RoatanSoundFX.Instance?.PlayTap();
+                            if (!EnsureConnectedForRequest()) return;
+                            subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = matchId }));
+                            SetFeedback($"Joining {matchName} as spectator...", RoatanVisualAssets.IslandGold);
+                        });
+                    }
+                }
+            }
+
+            if (anyExpired && EnsureConnectedForRequest())
+            {
+                RequestLobbiesList();
+            }
+        }
+
         // Live countdown inside the "Match in Progress — Rejoin?" modal
         if (rejoinModalActive && rejoinModal != null && rejoinModal.activeSelf)
         {
@@ -2117,7 +2359,7 @@ public class RoatanOnlineController : MonoBehaviour
             {
                 rejoinModalTimerLabel.text = sec > 0
                     ? $"Time remaining to rejoin: {sec}s"
-                    : "Rejoin window expired — seat converted to bot.";
+                    : "Rejoin window expired — seat forfeited.";
                 rejoinModalTimerLabel.color = sec <= 10 ? RoatanVisualAssets.SunsetCoral : RoatanVisualAssets.IslandGold;
             }
             if (rejoinModalRemainingSeconds <= 0f)
@@ -2126,6 +2368,10 @@ public class RoatanOnlineController : MonoBehaviour
                 if (rejoinConfirmBtn != null) rejoinConfirmBtn.interactable = false;
                 RoatanMatchSessionStore.ClearSession();
                 pendingSavedSession = null;
+                if (hubView != null && hubView.activeSelf && EnsureConnectedForRequest())
+                {
+                    RequestLobbiesList();
+                }
             }
         }
 
@@ -2583,7 +2829,12 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (onlineEndOverlay != null)
         {
-            if (breakTriggered)
+            if (!string.IsNullOrWhiteSpace(dto?.ForfeitReason))
+            {
+                onlineEndTitleLabel.text = "FORFEIT VICTORY";
+                onlineEndBodyLabel.text = $"{winnerName}\n{dto.ForfeitReason}";
+            }
+            else if (breakTriggered)
             {
                 onlineEndTitleLabel.text = "GAME BRUK! (BREAK)";
                 onlineEndBodyLabel.text = $"{winnerName}\nScores reset to 0 — [6|6] poses next on Rematch.";
@@ -2760,8 +3011,8 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnOnlineLeaveGameResponse(ResponseDto dto)
     {
-        RoatanMatchSessionStore.ClearSession();
-        pendingSavedSession = null;
+        // Keep saved rejoin session intact if leaving an in-progress match so the 60s PLAY rejoin window works;
+        // session is cleared on MATCH_OVER, explicit Abandon/Forfeit, or grace expiry.
         ChatManager.Instance?.SetActiveRoundChatLocked(false);
         ShowSubView(hubView);
         RequestLobbiesList();
@@ -2784,11 +3035,22 @@ public class RoatanOnlineController : MonoBehaviour
         rejoinModalRemainingSeconds = info.RemainingGraceSeconds;
         rejoinModalActive = true;
 
+        if (pendingSavedSession == null || pendingSavedSession.MatchId != info.MatchId)
+        {
+            pendingSavedSession = new RoatanMatchSessionStore.ActiveMatchSessionData
+            {
+                MatchId = info.MatchId,
+                LobbyId = info.LobbyId > 0 ? info.LobbyId : info.MatchId,
+                PlayerId = info.PlayerId > 0 ? info.PlayerId : (subscribedClient?.User?.Id ?? 0),
+                ReconnectToken = pendingSavedSession != null && pendingSavedSession.MatchId == info.MatchId ? pendingSavedSession.ReconnectToken : null
+            };
+        }
+
         if (rejoinModal != null)
         {
             string rules = FormatLobbyRulesBadge(info.MatchFormat, info.TableStyle, null);
             string title = string.IsNullOrWhiteSpace(info.MatchTitle) ? $"Match #{info.MatchId}" : info.MatchTitle;
-            rejoinModalBodyLabel.text = $"You disconnected from an active online match:\n<b>{title}</b>\n{rules}\n\nRejoin now to reclaim your seat from the bot!";
+            rejoinModalBodyLabel.text = $"You have a reserved seat in an active match:\n<b>{title}</b>\n{rules}\n\nTap <b>PLAY</b> within the 60s window to reclaim your seat with zero penalty!";
             rejoinModalTimerLabel.text = $"Time remaining to rejoin: {info.RemainingGraceSeconds}s";
             rejoinModalTimerLabel.color = RoatanVisualAssets.IslandGold;
             if (rejoinConfirmBtn != null) rejoinConfirmBtn.interactable = true;
@@ -2863,6 +3125,12 @@ public class RoatanOnlineController : MonoBehaviour
     private void ApplyRejoinSnapshot(RejoinMatchSnapshotDto snap)
     {
         CancelOnlineShuffle();
+        ClearReadyPromptBanner();
+        isSpectatingMatch = false;
+        spectatingGameId = 0;
+        liveSpectatorCount = 0;
+        spectatingPlayers.Clear();
+        RefreshOnlineSpectatorHUD();
         isSignedIn = true;
         currentLobby = new LobbyDto
         {
@@ -3128,11 +3396,14 @@ public class RoatanOnlineController : MonoBehaviour
         Button backBtn = CreatePillButton(topBar.transform, "BtnOnlineHome", "< Home", new Color(0.06f, 0.17f, 0.22f, 0.94f), new Vector2(-395f, 0f), new Vector2(190f, 76f), 26, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
-            if (onlineGameView != null && onlineGameView.activeSelf)
+            if (onlineGameView != null && onlineGameView.activeSelf && !isSpectatingMatch)
             {
-                RoatanMatchSessionStore.ClearSession();
-                pendingSavedSession = null;
+                // Preserve saved session so the player has the full 60-second PLAY rejoin window
                 subscribedClient?.AddToSendQueue(MessageFrameBuilder.LeaveGameFrame());
+            }
+            else if (isSpectatingMatch)
+            {
+                LeaveSpectatingMatch();
             }
             HideOnline();
             onReturnHome?.Invoke();
@@ -3643,6 +3914,12 @@ public class RoatanOnlineController : MonoBehaviour
         lobbyInfoLabel = CreateText(card.transform, "TInfo", "", 22, FontStyles.Normal, new Color(0.84f, 0.95f, 0.98f), new Vector2(0f, 542f), new Vector2(860f, 66f));
         lobbyTimerLabel = CreateText(card.transform, "TTimer", "Tap an open seat to switch, or add bots to start!", 22, FontStyles.Italic, Color.white, new Vector2(0f, 480f), new Vector2(860f, 38f));
 
+        // Prominent "Hit Ready to Start!" Alert Banner (visible when table is waiting on local player)
+        readyPromptBannerObj = CreateCard(card.transform, "ReadyPromptBanner", new Color(0.84f, 0.42f, 0.12f, 0.97f), new Vector2(0f, -340f), new Vector2(860f, 74f));
+        readyPromptBannerBg = readyPromptBannerObj.GetComponent<Image>();
+        readyPromptBannerLabel = CreateText(readyPromptBannerObj.transform, "ReadyPromptTxt", "HIT READY TO START!", 24, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(820f, 62f));
+        readyPromptBannerObj.SetActive(false);
+
         // Visual 4-Seat / 2-Seat Domino Table Diagram
         GameObject diagramObj = new GameObject("DominoTableDiagram");
         diagramObj.transform.SetParent(card.transform, false);
@@ -3909,10 +4186,10 @@ public class RoatanOnlineController : MonoBehaviour
         GameObject card = CreateCard(rejoinModal.transform, "RejoinCard", RoatanVisualAssets.DarkSlate, Vector2.zero, new Vector2(880f, 680f));
         CreateText(card.transform, "RejoinTitle", "Match in Progress — Rejoin?", 40, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, 245f), new Vector2(800f, 64f));
         rejoinModalBodyLabel = CreateText(card.transform, "RejoinBody", "", 27, FontStyles.Normal, Color.white, new Vector2(0f, 92f), new Vector2(780f, 200f));
-        rejoinModalTimerLabel = CreateText(card.transform, "RejoinTimer", "Time remaining to rejoin: 40s", 30, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, -35f), new Vector2(780f, 52f));
+        rejoinModalTimerLabel = CreateText(card.transform, "RejoinTimer", "Time remaining to rejoin: 60s", 30, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, -35f), new Vector2(780f, 52f));
 
-        rejoinConfirmBtn = CreatePillButton(card.transform, "BtnRejoinMatch", "Rejoin Match", RoatanVisualAssets.PalmGreen, new Vector2(0f, -145f), new Vector2(540f, 96f), 34, RequestRejoinMatch);
-        CreatePillButton(card.transform, "BtnAbandonMatch", "Abandon", RoatanVisualAssets.SunsetCoral, new Vector2(0f, -258f), new Vector2(400f, 80f), 28, RequestAbandonMatch);
+        rejoinConfirmBtn = CreatePillButton(card.transform, "BtnRejoinMatch", "PLAY (Rejoin)", RoatanVisualAssets.PalmGreen, new Vector2(0f, -145f), new Vector2(540f, 96f), 34, RequestRejoinMatch);
+        CreatePillButton(card.transform, "BtnAbandonMatch", "Forfeit / Abandon", RoatanVisualAssets.SunsetCoral, new Vector2(0f, -258f), new Vector2(400f, 80f), 28, RequestAbandonMatch);
 
         rejoinModal.SetActive(false);
     }
@@ -6926,6 +7203,7 @@ public class RoatanOnlineController : MonoBehaviour
             if (s.IsOccupied && !s.IsBot && s.Player != null && s.Player.Id == localUserId)
             {
                 localSeatIndex = s.SeatIndex;
+                localReady = s.IsReady;
                 break;
             }
         }
@@ -7001,8 +7279,8 @@ public class RoatanOnlineController : MonoBehaviour
                     : (seat.Player.Id == localUserId ? $"{seat.Player.Name} (You)" : seat.Player.Name);
                 string seatRankBadge = RoatanRankTierHelper.FormatRichBadge(ResolveDisplayElo(seat.Player.Elo));
                 string subLine = seat.IsBot
-                    ? $"Bot • {seat.BotDifficulty ?? "Pro"}"
-                    : (seat.IsReady ? $"{seatRankBadge} • READY" : seatRankBadge);
+                    ? $"Bot • {seat.BotDifficulty ?? "Pro"} • READY"
+                    : (seat.IsReady ? $"{seatRankBadge} • <color=#4BE38D>READY</color>" : $"{seatRankBadge} • <color=#FF9E64>NOT READY</color>");
 
                 // Circular seat avatar thumbnail
                 GameObject seatAvObj = new GameObject("SeatAvatar");
@@ -7064,11 +7342,15 @@ public class RoatanOnlineController : MonoBehaviour
             spawnedSeatCards.Add(seatCard);
         }
 
-        // Enforce Minimum 2 Real Human Players for Online Matches
-        int humanCount = currentLobby.Players != null ? currentLobby.Players.Count(p => !p.IsBot) : 0;
+        // Enforce Minimum 2 Real Human Players AND Mandatory Ready Gate for All Seated Humans
+        List<LobbySeatDto> humanSeats = seats.Where(s => s.IsOccupied && !s.IsBot && s.Player != null).ToList();
+        int humanCount = humanSeats.Count;
+        int readyHumanCount = humanSeats.Count(s => s.IsReady);
+        List<string> unreadyNames = humanSeats.Where(s => !s.IsReady).Select(s => s.Player.Name).ToList();
         bool hasEnoughHumans = humanCount >= 2;
         bool allFilled = seatedCount >= currentLobby.MaxNumberOfPlayer;
-        bool canStart = allFilled && hasEnoughHumans;
+        bool allHumansReady = hasEnoughHumans && unreadyNames.Count == 0;
+        bool canLaunchNow = allFilled && allHumansReady;
 
         if (lobbyTimerLabel != null)
         {
@@ -7082,23 +7364,44 @@ public class RoatanOnlineController : MonoBehaviour
                 lobbyTimerLabel.text = "Tap an open seat to switch, add bots, or Ready up!";
                 lobbyTimerLabel.color = Color.white;
             }
+            else if (!allHumansReady)
+            {
+                lobbyTimerLabel.text = !localReady
+                    ? "HIT READY TO START! Tap Ready below to launch."
+                    : $"Waiting on Ready: {string.Join(", ", unreadyNames)}";
+                lobbyTimerLabel.color = RoatanVisualAssets.IslandGold;
+            }
             else
             {
                 lobbyTimerLabel.text = isHost
-                    ? "All seats filled — tap Start Match when ready!"
-                    : "All seats filled — waiting for Host to start match...";
+                    ? "All players READY — tap Start Match!"
+                    : "All players READY — starting match...";
                 lobbyTimerLabel.color = new Color(0.45f, 0.95f, 0.65f);
             }
+        }
+
+        // Show prominent "Hit Ready to Start!" banner and pulse Ready button when local player is unready at a ready-to-launch table
+        bool localNeedsReadyPrompt = localSeatIndex >= 0 && !localReady && hasEnoughHumans && (allFilled || readyHumanCount > 0);
+        if (localNeedsReadyPrompt)
+        {
+            ActivateReadyPromptBanner("HIT READY TO START!\nThe table is waiting on you — tap READY now!", playAudio: allFilled);
+        }
+        else if (localReady || !hasEnoughHumans)
+        {
+            ClearReadyPromptBanner();
         }
 
         // Host Start Match Button vs Ready Button layout
         if (startMatchBtn != null)
         {
             startMatchBtn.gameObject.SetActive(isHost);
-            startMatchBtn.interactable = canStart;
+            // Allow host to tap when seats are full with 2+ humans even if someone is unready so it sends a Ready Prompt
+            startMatchBtn.interactable = allFilled && hasEnoughHumans;
             if (startMatchBtnImg != null)
             {
-                startMatchBtnImg.color = canStart ? RoatanVisualAssets.PalmGreen : new Color(0.22f, 0.30f, 0.34f, 0.90f);
+                startMatchBtnImg.color = canLaunchNow
+                    ? RoatanVisualAssets.PalmGreen
+                    : (allFilled && hasEnoughHumans ? RoatanVisualAssets.IslandGold : new Color(0.22f, 0.30f, 0.34f, 0.90f));
             }
             if (startMatchBtnLabel != null)
             {
@@ -7109,6 +7412,10 @@ public class RoatanOnlineController : MonoBehaviour
                 else if (!allFilled)
                 {
                     startMatchBtnLabel.text = $"Fill Seats ({seatedCount}/{currentLobby.MaxNumberOfPlayer})";
+                }
+                else if (!allHumansReady)
+                {
+                    startMatchBtnLabel.text = $"Prompt Ready ({readyHumanCount}/{humanCount})";
                 }
                 else
                 {

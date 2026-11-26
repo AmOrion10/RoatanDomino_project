@@ -17,7 +17,7 @@ public class Game
     public const double TurnActionTimeoutSeconds = 10.0;
     public const int BotTakeoverStrikeLimit = 3;
     public const double BotTakeoverDelaySeconds = 1.2;
-    public const double DisconnectGraceWindowSeconds = 40.0;
+    public const double DisconnectGraceWindowSeconds = 60.0;
 
     public int Id { get; }
     public int LobbyId { get; set; }
@@ -82,7 +82,11 @@ public class Game
     public bool EloAppliedForCurrentMatch { get; set; }
     public bool TeamChallengeAbandonmentApplied { get; set; }
     public HashSet<long> PenalizedAbandonerIds { get; } = [];
+    public HashSet<long> ForfeitWinCreditedPlayerIds { get; } = [];
     public MatchEloBreakdownDto? LastMatchEloBreakdown { get; set; }
+    public double? SingleHumanGraceRemainingSeconds { get; private set; }
+    public Dictionary<int, double> PairAbandonmentGraceRemainingSeconds { get; } = [];
+    public MatchForfeitResult? ForfeitOutcome { get; private set; }
 
     private readonly HashSet<long> spectatorUserIds = [];
 
@@ -100,7 +104,7 @@ public class Game
     public bool AddSpectator(long userId)
     {
         if (userId <= 0) return false;
-        if (Players.Any(p => p.Id == userId)) return false;
+        if (Players.Any(p => p.Id == userId && !p.IsPermanentlyBot)) return false;
         lock (spectatorUserIds)
         {
             return spectatorUserIds.Add(userId);
@@ -196,6 +200,10 @@ public class Game
 
         for (int i = 0; i < Players.Count; i++)
         {
+            if (Players[i].Id > 0 && !Players[i].IsPermanentlyBot)
+            {
+                Players[i].IsHumanSeat = true;
+            }
             Players[i].TeamId = IsTeam2v2 ? (i % 2) : i;
             Players[i].MatchScore = 0;
             if (string.IsNullOrEmpty(Players[i].ReconnectToken))
@@ -269,6 +277,10 @@ public class Game
         MatchWinningTeamId = -1;
         EloAppliedForCurrentMatch = false;
         LastMatchEloBreakdown = null;
+        ForfeitOutcome = null;
+        SingleHumanGraceRemainingSeconds = null;
+        PairAbandonmentGraceRemainingSeconds.Clear();
+        ForfeitWinCreditedPlayerIds.Clear();
         CutThroatedPlayerIds.Clear();
         LastHandWasDraw = false;
         LastHandWinnerId = null;
@@ -775,8 +787,33 @@ public class Game
         return true;
     }
 
+    public List<GamePlayer> GetHumanSeats()
+    {
+        return Players.Where(p => p.IsHumanSeat && p.Id > 0).ToList();
+    }
+
+    public List<GamePlayer> GetConnectedHumanPlayers()
+    {
+        return Players.Where(p => p.IsHumanSeat && p.Id > 0 && !p.IsDisconnected && !p.IsPermanentlyBot).ToList();
+    }
+
+    public List<GamePlayer> GetRejoinableDisconnectedHumanPlayers()
+    {
+        return Players.Where(p => p.IsHumanSeat && p.Id > 0 && p.IsDisconnected && !p.IsPermanentlyBot && p.DisconnectGraceRemainingSeconds > 0.0).ToList();
+    }
+
+    public bool IsCurrentPlayerTurnPausedForReconnect()
+    {
+        return !IsMatchOver &&
+               Players.Count > 0 &&
+               PlayerPlaying.IsHumanSeat &&
+               PlayerPlaying.IsDisconnected &&
+               !PlayerPlaying.IsPermanentlyBot &&
+               PlayerPlaying.DisconnectGraceRemainingSeconds > 0.0;
+    }
+
     /// <summary>
-    /// Marks a player's seat as Disconnected and starts the 40-second rejoin grace window
+    /// Marks a player's seat as Disconnected and starts the 60-second rejoin grace window
     /// without aborting the match or removing the seat.
     /// </summary>
     public bool MarkPlayerDisconnected(long playerId)
@@ -791,7 +828,67 @@ public class Game
         }
 
         player.MarkDisconnected(DisconnectGraceWindowSeconds);
+        RefreshDisconnectForfeitTimers();
         return true;
+    }
+
+    private void RefreshDisconnectForfeitTimers()
+    {
+        if (!IsOnlineMatch || IsMatchOver) return;
+
+        List<GamePlayer> allHumans = GetHumanSeats();
+        List<GamePlayer> connectedHumans = GetConnectedHumanPlayers();
+
+        if (allHumans.Count >= 2 && connectedHumans.Count == 1)
+        {
+            if (!SingleHumanGraceRemainingSeconds.HasValue)
+            {
+                SingleHumanGraceRemainingSeconds = DisconnectGraceWindowSeconds;
+            }
+        }
+        else if (connectedHumans.Count >= 2)
+        {
+            SingleHumanGraceRemainingSeconds = null;
+        }
+
+        if (IsTeam2v2 && Players.Count == 4)
+        {
+            for (int teamId = 0; teamId <= 1; teamId++)
+            {
+                List<GamePlayer> teamHumans = Players.Where(p => p.TeamId == teamId && p.IsHumanSeat && p.Id > 0).ToList();
+                if (teamHumans.Count == 2 && teamHumans.All(p => p.IsDisconnected || p.IsPermanentlyBot))
+                {
+                    if (!PairAbandonmentGraceRemainingSeconds.ContainsKey(teamId))
+                    {
+                        PairAbandonmentGraceRemainingSeconds[teamId] = DisconnectGraceWindowSeconds;
+                    }
+                }
+                else
+                {
+                    PairAbandonmentGraceRemainingSeconds.Remove(teamId);
+                }
+            }
+        }
+    }
+
+    private void ClearResolvedForfeitTimersAfterRejoin()
+    {
+        if (GetConnectedHumanPlayers().Count >= 2)
+        {
+            SingleHumanGraceRemainingSeconds = null;
+        }
+
+        if (IsTeam2v2 && Players.Count == 4)
+        {
+            foreach (int teamId in PairAbandonmentGraceRemainingSeconds.Keys.ToList())
+            {
+                bool anyConnected = Players.Any(p => p.TeamId == teamId && p.IsHumanSeat && p.Id > 0 && !p.IsDisconnected && !p.IsPermanentlyBot);
+                if (anyConnected)
+                {
+                    PairAbandonmentGraceRemainingSeconds.Remove(teamId);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -800,7 +897,22 @@ public class Game
     /// </summary>
     public (List<long> PermanentlyConvertedPlayerIds, bool ShouldCloseRoom) TickDisconnectGraceTimers(double deltaSeconds)
     {
+        (List<long> converted, bool shouldClose, _) = TickDisconnectGraceTimersWithForfeit(deltaSeconds);
+        return (converted, shouldClose);
+    }
+
+    /// <summary>
+    /// Advances 60-second seat disconnect timers, 1-human minimum countdown, and 2v2 full-pair abandonment countdown.
+    /// Returns converted seat IDs, whether the room has 0 humans left and should close, and any match-ending forfeit outcome.
+    /// </summary>
+    public (List<long> PermanentlyConvertedPlayerIds, bool ShouldCloseRoom, MatchForfeitResult? ForfeitResult) TickDisconnectGraceTimersWithForfeit(double deltaSeconds)
+    {
         List<long> converted = [];
+        if (IsMatchOver)
+        {
+            return (converted, false, null);
+        }
+
         double step = Math.Max(0.0, deltaSeconds);
 
         foreach (GamePlayer player in Players)
@@ -815,7 +927,209 @@ public class Game
             }
         }
 
-        return (converted, AreAllHumanSeatsTimedOut());
+        if (SingleHumanGraceRemainingSeconds.HasValue)
+        {
+            if (GetConnectedHumanPlayers().Count >= 2)
+            {
+                SingleHumanGraceRemainingSeconds = null;
+            }
+            else
+            {
+                SingleHumanGraceRemainingSeconds = Math.Max(0.0, SingleHumanGraceRemainingSeconds.Value - step);
+            }
+        }
+
+        foreach (int teamId in PairAbandonmentGraceRemainingSeconds.Keys.ToList())
+        {
+            bool anyConnected = Players.Any(p => p.TeamId == teamId && p.IsHumanSeat && p.Id > 0 && !p.IsDisconnected && !p.IsPermanentlyBot);
+            if (anyConnected)
+            {
+                PairAbandonmentGraceRemainingSeconds.Remove(teamId);
+            }
+            else
+            {
+                PairAbandonmentGraceRemainingSeconds[teamId] = Math.Max(0.0, PairAbandonmentGraceRemainingSeconds[teamId] - step);
+            }
+        }
+
+        if (AreAllHumanSeatsTimedOut())
+        {
+            return (converted, true, null);
+        }
+
+        MatchForfeitResult? forfeit = EvaluateDisconnectForfeit(matchConcluding: false);
+        return (converted, false, forfeit);
+    }
+
+    /// <summary>
+    /// Evaluates whether an explicit abandonment immediately triggers a Full-Pair Abandonment or Insufficient-Humans forfeit.
+    /// </summary>
+    public MatchForfeitResult? EvaluateImmediateForfeitAfterAbandon()
+    {
+        if (IsMatchOver || AreAllHumanSeatsTimedOut()) return null;
+        return EvaluateDisconnectForfeit(matchConcluding: false);
+    }
+
+    /// <summary>
+    /// If a 2v2 match concludes while BOTH partners of a pair are still disconnected/absent,
+    /// automatically forfeits the absent pair and awards the opposing team the full match win and points.
+    /// </summary>
+    public MatchForfeitResult? EvaluateFullPairAbsentAtMatchEnd()
+    {
+        if (ForfeitOutcome is not null) return ForfeitOutcome;
+        return EvaluateDisconnectForfeit(matchConcluding: true);
+    }
+
+    private MatchForfeitResult? EvaluateDisconnectForfeit(bool matchConcluding)
+    {
+        if (!IsOnlineMatch) return null;
+
+        // 1. 2v2 / Paired Match Full-Pair Abandonment Rule (4-player 2v2 where a pair has 2 human partners)
+        if (IsTeam2v2 && Players.Count == 4)
+        {
+            for (int absentTeamId = 0; absentTeamId <= 1; absentTeamId++)
+            {
+                List<GamePlayer> absentPair = Players.Where(p => p.TeamId == absentTeamId && p.IsHumanSeat && p.Id > 0).ToList();
+                if (absentPair.Count != 2) continue;
+
+                bool bothAbsent = absentPair.All(p => p.IsDisconnected || p.IsPermanentlyBot);
+                if (!bothAbsent) continue;
+
+                int opposingTeamId = absentTeamId == 0 ? 1 : 0;
+                List<GamePlayer> opposingHumans = Players.Where(p => p.TeamId == opposingTeamId && p.IsHumanSeat && p.Id > 0 && !p.IsDisconnected && !p.IsPermanentlyBot).ToList();
+                if (opposingHumans.Count == 0) continue;
+
+                bool pairGraceExpired =
+                    absentPair.All(p => p.IsPermanentlyBot) ||
+                    (PairAbandonmentGraceRemainingSeconds.TryGetValue(absentTeamId, out double pairRem) && pairRem <= 0.0);
+
+                if (matchConcluding || pairGraceExpired)
+                {
+                    foreach (GamePlayer p in absentPair)
+                    {
+                        if (!p.IsPermanentlyBot) p.ConvertToPermanentBot();
+                    }
+
+                    return ApplyForfeitWin(
+                        MatchForfeitReason.FullPairAbandoned,
+                        opposingTeamId,
+                        opposingHumans,
+                        absentPair,
+                        "Opposing pair abandoned the match — forfeit victory awarded!");
+                }
+            }
+        }
+
+        if (matchConcluding || IsMatchOver) return null;
+
+        // 2. Minimum 2 Real Humans Rule (All Online Matches)
+        List<GamePlayer> allHumanSeats = GetHumanSeats();
+        List<GamePlayer> connectedHumans = GetConnectedHumanPlayers();
+        List<GamePlayer> rejoinableHumans = GetRejoinableDisconnectedHumanPlayers();
+
+        if (allHumanSeats.Count >= 2 && connectedHumans.Count == 1)
+        {
+            bool graceExpired =
+                rejoinableHumans.Count == 0 ||
+                (SingleHumanGraceRemainingSeconds.HasValue && SingleHumanGraceRemainingSeconds.Value <= 0.0);
+
+            if (graceExpired)
+            {
+                GamePlayer soleWinner = connectedHumans[0];
+                List<GamePlayer> forfeiters = allHumanSeats
+                    .Where(p => p.Id != soleWinner.Id && (p.IsDisconnected || p.IsPermanentlyBot))
+                    .ToList();
+
+                foreach (GamePlayer p in forfeiters)
+                {
+                    if (!p.IsPermanentlyBot) p.ConvertToPermanentBot();
+                }
+
+                return ApplyForfeitWin(
+                    MatchForfeitReason.InsufficientHumans,
+                    soleWinner.TeamId,
+                    [soleWinner],
+                    forfeiters,
+                    "Opponent disconnected for over 60 seconds — win awarded to remaining player!");
+            }
+        }
+
+        return null;
+    }
+
+    private MatchForfeitResult ApplyForfeitWin(
+        MatchForfeitReason reason,
+        int winningTeamId,
+        List<GamePlayer> winningHumans,
+        List<GamePlayer> forfeitingHumans,
+        string reasonMessage)
+    {
+        GamePlayer primaryWinner = winningHumans[0];
+        int fullMatchPoints = TargetHandWins;
+
+        if (IsTeam2v2)
+        {
+            TeamScores[winningTeamId] = fullMatchPoints;
+            SyncTeamScoresToPlayers();
+        }
+        else
+        {
+            PlayerScores[primaryWinner.Id] = fullMatchPoints;
+            primaryWinner.MatchScore = fullMatchPoints;
+        }
+
+        IsMatchOver = true;
+        MatchWinner = primaryWinner;
+        MatchWinningTeamId = winningTeamId;
+        Phase = MatchPhase.MATCH_OVER;
+        EndTime = DateTime.Now;
+        GeneralTimer.HasStarted = false;
+        PlayerTurnTimer.HasStarted = false;
+        SingleHumanGraceRemainingSeconds = null;
+        PairAbandonmentGraceRemainingSeconds.Clear();
+
+        HashSet<long> winnerIdSet = winningHumans.Select(w => w.Id).ToHashSet();
+        Classement.Clear();
+        foreach (GamePlayer p in Players.OrderByDescending(p => winnerIdSet.Contains(p.Id) || (IsTeam2v2 && p.TeamId == winningTeamId) ? 1 : 0)
+            .ThenBy(p => p.IsPermanentlyBot ? 1 : 0)
+            .ThenBy(p => p.HandPipSum()))
+        {
+            Classement.Add(p);
+        }
+
+        LastHandResolution = new HandResolution
+        {
+            IsOver = true,
+            WasBlocked = false,
+            IsDraw = false,
+            Winner = primaryWinner,
+            WinningTeamId = winningTeamId,
+            PointsAwarded = fullMatchPoints,
+            IsKeyWin = false,
+            BreakTriggered = false,
+            MatchOver = true,
+            MatchWinner = primaryWinner,
+            MatchWinningTeamId = winningTeamId,
+            AvailablePostHandActions = GetPostHandActions(breakTriggered: false, matchOver: true),
+            IndividualPipCounts = Players.ToDictionary(p => p.Id, p => p.HandPipSum()),
+            TeamScoresSnapshot = new Dictionary<int, int>(TeamScores),
+            PlayerScoresSnapshot = new Dictionary<long, int>(PlayerScores),
+            ForfeitReason = reasonMessage
+        };
+        currentHandScored = true;
+
+        ForfeitOutcome = new MatchForfeitResult
+        {
+            Reason = reason,
+            ReasonMessage = reasonMessage,
+            WinningTeamId = winningTeamId,
+            WinningPlayer = primaryWinner,
+            WinningPlayerIds = winningHumans.Select(w => w.Id).ToList(),
+            ForfeitingPlayerIds = forfeitingHumans.Select(f => f.Id).ToList(),
+            PointsAwarded = fullMatchPoints
+        };
+
+        return ForfeitOutcome;
     }
 
     public bool AreAllHumanSeatsTimedOut()
@@ -856,6 +1170,34 @@ public class Game
         return true;
     }
 
+    public bool CanPlayerRejoinByUserId(long playerId, out int remainingGraceSeconds)
+    {
+        remainingGraceSeconds = 0;
+        if (IsMatchOver || playerId <= 0)
+        {
+            return false;
+        }
+
+        GamePlayer? player = Players.FirstOrDefault(p => p.Id == playerId);
+        if (player is null || !player.IsHumanSeat || player.IsPermanentlyBot)
+        {
+            return false;
+        }
+
+        if (player.IsDisconnected)
+        {
+            if (player.DisconnectGraceRemainingSeconds <= 0.0)
+            {
+                return false;
+            }
+            remainingGraceSeconds = (int)Math.Ceiling(player.DisconnectGraceRemainingSeconds);
+            return true;
+        }
+
+        remainingGraceSeconds = (int)DisconnectGraceWindowSeconds;
+        return true;
+    }
+
     public bool RejoinPlayer(long playerId, string reconnectToken)
     {
         if (!CanPlayerRejoin(playerId, reconnectToken, out _))
@@ -865,6 +1207,22 @@ public class Game
 
         GamePlayer player = Players.First(p => p.Id == playerId);
         player.RestoreFromReconnect();
+        RemoveSpectator(playerId);
+        ClearResolvedForfeitTimersAfterRejoin();
+        return true;
+    }
+
+    public bool RejoinPlayerByUserId(long playerId)
+    {
+        if (!CanPlayerRejoinByUserId(playerId, out _))
+        {
+            return false;
+        }
+
+        GamePlayer player = Players.First(p => p.Id == playerId);
+        player.RestoreFromReconnect();
+        RemoveSpectator(playerId);
+        ClearResolvedForfeitTimersAfterRejoin();
         return true;
     }
 
@@ -872,6 +1230,18 @@ public class Game
     {
         GamePlayer? player = Players.FirstOrDefault(p => p.Id == playerId);
         if (player is null || !string.Equals(player.ReconnectToken, reconnectToken, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        player.ConvertToPermanentBot();
+        return true;
+    }
+
+    public bool AbandonDisconnectedSeatByUserId(long playerId)
+    {
+        GamePlayer? player = Players.FirstOrDefault(p => p.Id == playerId && p.IsHumanSeat);
+        if (player is null || player.IsPermanentlyBot)
         {
             return false;
         }

@@ -37,7 +37,8 @@ public class MatchAbandonmentService(
     public async Task<AbandonmentPenaltyResult> ApplyAbandonmentPenaltyAsync(
         Game game,
         long abandoningPlayerId,
-        IReadOnlyList<GamePlayer>? playersSnapshot = null)
+        IReadOnlyList<GamePlayer>? playersSnapshot = null,
+        bool awardOpponents = true)
     {
         if (game is null || abandoningPlayerId <= 0 || !game.IsOnlineMatch || game.IsMatchOver)
         {
@@ -69,6 +70,7 @@ public class MatchAbandonmentService(
         }
 
         List<IClient> onlineClients = clientManager.GetAllLoggedInClients();
+        DateTime nowUtc = DateTime.UtcNow;
 
         // 1. Deduct -15 Elo (floored at 100) and increment AbandonedMatches on the abandoning player
         User? abandonerUser = await SafeGetUserByIdAsync(abandoningPlayerId);
@@ -82,12 +84,14 @@ public class MatchAbandonmentService(
         abandonerSeat.Elo = abandonerNewElo;
         abandonerSeat.Losses++;
         abandonerSeat.AbandonedMatches = newAbandonedCount;
+        RecordOnlineActivity(abandonerSeat, nowUtc);
 
         if (abandonerUser is not null)
         {
             abandonerUser.Elo = abandonerNewElo;
             abandonerUser.Losses++;
             abandonerUser.AbandonedMatches = newAbandonedCount;
+            RecordOnlineActivity(abandonerUser, nowUtc);
             await SafeUpdateRankedStatsAsync(abandonerUser);
         }
 
@@ -97,44 +101,59 @@ public class MatchAbandonmentService(
             abandonerClient.User.Elo = abandonerNewElo;
             abandonerClient.User.Losses = abandonerUser?.Losses ?? abandonerSeat.Losses;
             abandonerClient.User.AbandonedMatches = newAbandonedCount;
+            abandonerClient.User.OnlineMatchesLast7Days = abandonerUser?.OnlineMatchesLast7Days ?? abandonerSeat.OnlineMatchesLast7Days;
+            abandonerClient.User.LastOnlineMatchUtc = abandonerUser?.LastOnlineMatchUtc ?? abandonerSeat.LastOnlineMatchUtc;
         }
 
-        // 2. Award +15 Elo forfeit win to remaining opposing human player(s)
+        // 2. Award +15 Elo forfeit win to remaining opposing human player(s) when requested
         Dictionary<long, int> opponentNewElos = [];
-        IEnumerable<GamePlayer> opponents = humanPlayers.Where(p =>
-            p.Id != abandoningPlayerId &&
-            (!game.IsTeam2v2 || p.TeamId != abandonerSeat.TeamId));
-
-        foreach (GamePlayer oppSeat in opponents)
+        if (awardOpponents)
         {
-            User? oppUser = await SafeGetUserByIdAsync(oppSeat.Id);
-            int oppBaseElo = oppUser is not null
-                ? RoatanRankTierHelper.ClampElo(oppUser.Elo)
-                : RoatanRankTierHelper.ClampElo(oppSeat.Elo);
-            int oppNewElo = RoatanRankTierHelper.ClampElo(oppBaseElo + PlayerAbandonmentEloDelta);
+            IEnumerable<GamePlayer> opponents = humanPlayers.Where(p =>
+                p.Id != abandoningPlayerId &&
+                (!game.IsTeam2v2 || p.TeamId != abandonerSeat.TeamId));
 
-            oppSeat.Elo = oppNewElo;
-            oppSeat.Wins++;
-            opponentNewElos[oppSeat.Id] = oppNewElo;
-
-            if (oppUser is not null)
+            foreach (GamePlayer oppSeat in opponents)
             {
-                oppUser.Elo = oppNewElo;
-                oppUser.Wins++;
-                await SafeUpdateRankedStatsAsync(oppUser);
-            }
+                lock (game.ForfeitWinCreditedPlayerIds)
+                {
+                    if (!game.ForfeitWinCreditedPlayerIds.Add(oppSeat.Id)) continue;
+                }
 
-            IClient? oppClient = onlineClients.FirstOrDefault(c => c.User is not null && c.User.Id == oppSeat.Id);
-            if (oppClient?.User is not null)
-            {
-                oppClient.User.Elo = oppNewElo;
-                oppClient.User.Wins = oppUser?.Wins ?? oppSeat.Wins;
+                User? oppUser = await SafeGetUserByIdAsync(oppSeat.Id);
+                int oppBaseElo = oppUser is not null
+                    ? RoatanRankTierHelper.ClampElo(oppUser.Elo)
+                    : RoatanRankTierHelper.ClampElo(oppSeat.Elo);
+                int oppNewElo = RoatanRankTierHelper.ClampElo(oppBaseElo + PlayerAbandonmentEloDelta);
+
+                oppSeat.Elo = oppNewElo;
+                oppSeat.Wins++;
+                RecordOnlineActivity(oppSeat, nowUtc);
+                opponentNewElos[oppSeat.Id] = oppNewElo;
+
+                if (oppUser is not null)
+                {
+                    oppUser.Elo = oppNewElo;
+                    oppUser.Wins++;
+                    RecordOnlineActivity(oppUser, nowUtc);
+                    await SafeUpdateRankedStatsAsync(oppUser);
+                }
+
+                IClient? oppClient = onlineClients.FirstOrDefault(c => c.User is not null && c.User.Id == oppSeat.Id);
+                if (oppClient?.User is not null)
+                {
+                    oppClient.User.Elo = oppNewElo;
+                    oppClient.User.Wins = oppUser?.Wins ?? oppSeat.Wins;
+                    oppClient.User.OnlineMatchesLast7Days = oppUser?.OnlineMatchesLast7Days ?? oppSeat.OnlineMatchesLast7Days;
+                    oppClient.User.LastOnlineMatchUtc = oppUser?.LastOnlineMatchUtc ?? oppSeat.LastOnlineMatchUtc;
+                }
             }
         }
 
         // 3. If Team Challenge, apply -15 / +15 TeamElo penalty and mark challenge Completed so it cannot be re-farmed
         TeamEloBreakdownDto? teamBreakdown = null;
-        if (game.IsTeamChallenge &&
+        if (awardOpponents &&
+            game.IsTeamChallenge &&
             !game.TeamChallengeAbandonmentApplied &&
             game.TeamAId.HasValue &&
             game.TeamBId.HasValue &&
@@ -163,7 +182,7 @@ public class MatchAbandonmentService(
         }
 
         // Prevent double-scoring if the match immediately terminates due to abandonment
-        if (humanPlayers.Count <= 2 || game.IsTeamChallenge)
+        if (awardOpponents && (humanPlayers.Count <= 2 || game.IsTeamChallenge))
         {
             game.EloAppliedForCurrentMatch = true;
         }
@@ -177,6 +196,197 @@ public class MatchAbandonmentService(
             OpponentNewElos = opponentNewElos,
             TeamBreakdown = teamBreakdown
         };
+    }
+
+    /// <summary>
+    /// Atomically applies the terminal match forfeit outcome (Minimum 2 Real Humans Rule or 2v2 Full-Pair Abandonment):
+    /// awards +15 Elo, Win credit, and leaderboard activity once to each winning human player;
+    /// deducts -15 Elo, Loss, and AbandonedMatches++ from each unpenalized forfeiting human player;
+    /// updates Team Challenge Elo when applicable; and populates game.LastMatchEloBreakdown.
+    /// </summary>
+    public async Task<MatchEloBreakdownDto> ApplyMatchForfeitOutcomeAsync(Game game, MatchForfeitResult forfeit)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        ArgumentNullException.ThrowIfNull(forfeit);
+
+        if (game.EloAppliedForCurrentMatch && game.LastMatchEloBreakdown is not null)
+        {
+            return game.LastMatchEloBreakdown;
+        }
+
+        DateTime nowUtc = DateTime.UtcNow;
+        List<IClient> onlineClients = clientManager.GetAllLoggedInClients();
+        MatchEloBreakdownDto breakdown = new()
+        {
+            GameId = game.Id,
+            IsRankedMatch = game.IsOnlineMatch && game.GetHumanSeats().Count >= 2,
+            Players = []
+        };
+
+        // 1. Apply abandonment penalty to all forfeiting humans who haven't been penalized yet
+        foreach (long forfeiterId in forfeit.ForfeitingPlayerIds.Distinct())
+        {
+            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == forfeiterId && p.Id > 0);
+            if (seat is null) continue;
+
+            bool newlyPenalized;
+            lock (game.PenalizedAbandonerIds)
+            {
+                newlyPenalized = game.PenalizedAbandonerIds.Add(forfeiterId);
+            }
+
+            User? user = await SafeGetUserByIdAsync(forfeiterId);
+            int currentElo = user is not null
+                ? RoatanRankTierHelper.ClampElo(user.Elo)
+                : RoatanRankTierHelper.ClampElo(seat.Elo);
+
+            int prevElo = newlyPenalized ? currentElo : RoatanRankTierHelper.ClampElo(currentElo + PlayerAbandonmentEloDelta);
+            int newElo = newlyPenalized ? RoatanRankTierHelper.ClampElo(currentElo - PlayerAbandonmentEloDelta) : currentElo;
+
+            if (newlyPenalized)
+            {
+                int newAbandoned = (user?.AbandonedMatches ?? seat.AbandonedMatches) + 1;
+                seat.Elo = newElo;
+                seat.Losses++;
+                seat.AbandonedMatches = newAbandoned;
+                RecordOnlineActivity(seat, nowUtc);
+
+                if (user is not null)
+                {
+                    user.Elo = newElo;
+                    user.Losses++;
+                    user.AbandonedMatches = newAbandoned;
+                    RecordOnlineActivity(user, nowUtc);
+                    await SafeUpdateRankedStatsAsync(user);
+                }
+
+                IClient? client = onlineClients.FirstOrDefault(c => c.User is not null && c.User.Id == forfeiterId);
+                if (client?.User is not null)
+                {
+                    client.User.Elo = newElo;
+                    client.User.Losses = user?.Losses ?? seat.Losses;
+                    client.User.AbandonedMatches = newAbandoned;
+                    client.User.OnlineMatchesLast7Days = user?.OnlineMatchesLast7Days ?? seat.OnlineMatchesLast7Days;
+                    client.User.LastOnlineMatchUtc = user?.LastOnlineMatchUtc ?? seat.LastOnlineMatchUtc;
+                }
+            }
+
+            RoatanRankTierInfo newTierInfo = RoatanRankTierHelper.GetInfoForElo(newElo);
+            breakdown.Players.Add(new PlayerEloBreakdownDto
+            {
+                PlayerId = forfeiterId,
+                Username = seat.Login,
+                PreviousElo = prevElo,
+                NewElo = newElo,
+                Delta = newElo - prevElo,
+                PreviousTier = RoatanRankTierHelper.FromElo(prevElo),
+                NewTier = newTierInfo.Tier,
+                TierName = newTierInfo.DisplayName,
+                TierColorHex = newTierInfo.BadgeColorHex,
+                ResultLabel = "Forfeit Loss (Abandoned)",
+                BaseEloDelta = newElo - prevElo,
+                SpecialWinBonus = 0,
+                PerformanceModifier = 0,
+                IsRankedApplied = true
+            });
+        }
+
+        // 2. Award match win, +15 Elo, and leaderboard activity once to each winning human player
+        foreach (long winnerId in forfeit.WinningPlayerIds.Distinct())
+        {
+            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == winnerId && p.Id > 0);
+            if (seat is null) continue;
+
+            bool newlyCredited;
+            lock (game.ForfeitWinCreditedPlayerIds)
+            {
+                newlyCredited = game.ForfeitWinCreditedPlayerIds.Add(winnerId);
+            }
+
+            User? user = await SafeGetUserByIdAsync(winnerId);
+            int currentElo = user is not null
+                ? RoatanRankTierHelper.ClampElo(user.Elo)
+                : RoatanRankTierHelper.ClampElo(seat.Elo);
+
+            int prevElo = newlyCredited ? currentElo : RoatanRankTierHelper.ClampElo(currentElo - PlayerAbandonmentEloDelta);
+            int newElo = newlyCredited ? RoatanRankTierHelper.ClampElo(currentElo + PlayerAbandonmentEloDelta) : currentElo;
+
+            if (newlyCredited)
+            {
+                seat.Elo = newElo;
+                seat.Wins++;
+                RecordOnlineActivity(seat, nowUtc);
+
+                if (user is not null)
+                {
+                    user.Elo = newElo;
+                    user.Wins++;
+                    RecordOnlineActivity(user, nowUtc);
+                    await SafeUpdateRankedStatsAsync(user);
+                }
+
+                IClient? client = onlineClients.FirstOrDefault(c => c.User is not null && c.User.Id == winnerId);
+                if (client?.User is not null)
+                {
+                    client.User.Elo = newElo;
+                    client.User.Wins = user?.Wins ?? seat.Wins;
+                    client.User.OnlineMatchesLast7Days = user?.OnlineMatchesLast7Days ?? seat.OnlineMatchesLast7Days;
+                    client.User.LastOnlineMatchUtc = user?.LastOnlineMatchUtc ?? seat.LastOnlineMatchUtc;
+                }
+            }
+
+            RoatanRankTierInfo newTierInfo = RoatanRankTierHelper.GetInfoForElo(newElo);
+            breakdown.Players.Add(new PlayerEloBreakdownDto
+            {
+                PlayerId = winnerId,
+                Username = seat.Login,
+                PreviousElo = prevElo,
+                NewElo = newElo,
+                Delta = newElo - prevElo,
+                PreviousTier = RoatanRankTierHelper.FromElo(prevElo),
+                NewTier = newTierInfo.Tier,
+                TierName = newTierInfo.DisplayName,
+                TierColorHex = newTierInfo.BadgeColorHex,
+                ResultLabel = "Forfeit Win",
+                BaseEloDelta = newElo - prevElo,
+                SpecialWinBonus = 0,
+                PerformanceModifier = 0,
+                IsRankedApplied = true
+            });
+        }
+
+        // 3. Team Challenge Elo update if applicable
+        if (game.IsTeamChallenge &&
+            !game.TeamChallengeAbandonmentApplied &&
+            game.TeamAId.HasValue &&
+            game.TeamBId.HasValue &&
+            teamChallengeEloUpdater is not null)
+        {
+            game.TeamChallengeAbandonmentApplied = true;
+            long abandoningTeamId = forfeit.WinningTeamId == 0 ? game.TeamBId.Value : game.TeamAId.Value;
+            breakdown.TeamBreakdown = await teamChallengeEloUpdater.ApplyTeamChallengeAbandonmentPenaltyAsync(
+                game.TeamChallengeId,
+                game.TeamAId.Value,
+                game.TeamBId.Value,
+                abandoningTeamId);
+        }
+
+        game.LastMatchEloBreakdown = breakdown;
+        game.EloAppliedForCurrentMatch = true;
+        return breakdown;
+    }
+
+    private static void RecordOnlineActivity(User user, DateTime nowUtc)
+    {
+        if (user.LastOnlineMatchUtc.HasValue && (nowUtc - user.LastOnlineMatchUtc.Value).TotalDays <= 7.0)
+        {
+            user.OnlineMatchesLast7Days++;
+        }
+        else
+        {
+            user.OnlineMatchesLast7Days = 1;
+        }
+        user.LastOnlineMatchUtc = nowUtc;
     }
 
     private async Task<User?> SafeGetUserByIdAsync(long userId)

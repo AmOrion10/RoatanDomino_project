@@ -1,4 +1,4 @@
-﻿using Application.Common;
+using Application.Common;
 using Application.Interfaces.Managers;
 
 namespace Application.Messages.Commands.Game;
@@ -19,6 +19,12 @@ public class UpdatePlayerTurnGameTimerCommandHandler(IGameManager gameManager) :
 
         foreach (Game game in games)
         {
+            // Pause the active player's turn timer while they are disconnected inside their 60-second rejoin grace window
+            if (!game.IsLegacyDrawAdvance && game.IsCurrentPlayerTurnPausedForReconnect())
+            {
+                continue;
+            }
+
             int newTimerDuration = game.PlayerTurnTimer.Duration - request.TimeElapsed;
             if (newTimerDuration <= 0)
             {

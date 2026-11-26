@@ -74,5 +74,14 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
 
         [JsonProperty(PropertyName = "pdl", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? PlayDeadlineUtc { get; set; }
+
+        [JsonProperty(PropertyName = "ahr", NullValueHandling = NullValueHandling.Ignore)]
+        public bool AllHumansReady { get; set; }
+
+        [JsonProperty(PropertyName = "uhi", NullValueHandling = NullValueHandling.Ignore)]
+        public List<long> UnreadyHumanIds { get; set; } = new List<long>();
+
+        [JsonProperty(PropertyName = "uhn", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> UnreadyHumanNames { get; set; } = new List<string>();
     }
 }

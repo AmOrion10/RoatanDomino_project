@@ -124,5 +124,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame
         CancelOpenTeamChallenge,
         RequestAcceptTeamChallenge,
         AcceptOpenTeamChallenge,
+
+        // Lobby Readiness Prompt
+        LobbyReadyPrompt,
     }
 }
