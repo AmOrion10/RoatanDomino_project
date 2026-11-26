@@ -112,6 +112,9 @@ public class RoatanMobileApp : MonoBehaviour
     private TMP_Text matchStatusBanner;
     private TMP_Text matchSoundBtnLabel;
     private RectTransform handContainer;
+    private RectTransform handScrollViewport;
+    private ScrollRect handScrollRect;
+    private HorizontalLayoutGroup handLayoutGroup;
     private Button actionButton;
     private TMP_Text actionButtonLabel;
     private Button slamButton;
@@ -123,6 +126,7 @@ public class RoatanMobileApp : MonoBehaviour
     // Match Resilience HUD refs (10s turn timer, 5s auto-pass, Bot Auto-Playing + Resume Control)
     private GameObject humanTimerBadgeObj;
     private Image humanTimerBadgeBg;
+    private Image humanTimerBadgeOutline;
     private TMP_Text humanTimerLabel;
     private GameObject humanBotIndicatorObj;
     private TMP_Text humanBotIndicatorLabel;
@@ -136,9 +140,21 @@ public class RoatanMobileApp : MonoBehaviour
     private readonly List<GameObject> humanPassedPipObjs = new List<GameObject>();
 
     // Summary overlay refs
+    private RectTransform summaryCardRect;
+    private Image summaryCardOutline;
+    private Image summaryTrophyDiscBg;
+    private Image summaryTrophyRing;
+    private Image summaryTrophyIcon;
     private TMP_Text summaryTitleLabel;
-    private TMP_Text summaryBodyLabel;
+    private Image summaryReasonPillBg;
+    private Image summaryReasonPillOutline;
+    private LayoutElement summaryReasonPillLayout;
+    private TMP_Text summaryReasonLabel;
+    private TMP_Text summaryStandingsHeaderLabel;
+    private Transform summaryStandingsContainer;
+    private readonly List<GameObject> spawnedSummaryRows = new List<GameObject>();
     private Button summaryNextBtn;
+    private Image summaryNextBtnOutline;
     private TMP_Text summaryNextBtnLabel;
     private Button summaryNewMatchBtn;
     private TMP_Text summaryNewMatchBtnLabel;
@@ -971,6 +987,11 @@ public class RoatanMobileApp : MonoBehaviour
         RoatanMatchEngine.MatchPlayer champion = null;
         bool hasChampion = !result.IsDraw && engine.HasMatchChampion(out champion);
 
+        bool humanWonRound = !result.IsDraw && result.Winner != null &&
+                             (result.Winner.Id == 0 || (engine.IsTeam2v2 && result.WinningTeamId == engine.Players[0].TeamId));
+        bool humanWonMatch = hasChampion && champion != null &&
+                             (champion.Id == 0 || (engine.IsTeam2v2 && result.MatchWinningTeamId == engine.Players[0].TeamId));
+
         if (!result.IsDraw && result.Winner != null && result.Winner.Id == 0)
         {
             RoatanSoundFX.Instance?.PlayWin();
@@ -994,7 +1015,7 @@ public class RoatanMobileApp : MonoBehaviour
         string reason = result.WasBlocked ? RoatanLocalization.T("blocked_reason") : RoatanLocalization.T("domino_reason");
         if (result.IsDraw)
         {
-            summaryTitleLabel.text = $"ROUND {engine.RoundNumber} — DRAW (TIE)!";
+            summaryTitleLabel.text = $"ROUND {engine.RoundNumber} — DRAW!";
         }
         else if (result.BreakTriggered)
         {
@@ -1011,58 +1032,119 @@ public class RoatanMobileApp : MonoBehaviour
         else
         {
             summaryTitleLabel.text = hasChampion
-                ? (champion.Id == 0 ? "MATCH CHAMPION!" : $"{champion.Name} WINS MATCH")
-                : (result.Winner.Id == 0 ? $"YOU WON ROUND {engine.RoundNumber}!" : $"{result.Winner.Name} WON ROUND {engine.RoundNumber}");
+                ? (humanWonMatch ? "MATCH VICTORY!" : $"{champion.Name.ToUpperInvariant()} WINS MATCH")
+                : (humanWonRound ? $"YOU WON ROUND {engine.RoundNumber}!" : $"ROUND {engine.RoundNumber} OVER");
         }
 
-        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        // Dynamic modal framing accents (gold for victories/keys, warm coral-gold for breaks, island gold for standard round end)
+        Color accentBorder = result.BreakTriggered
+            ? RoatanVisualAssets.SunsetCoral
+            : ((humanWonMatch || humanWonRound || result.IsKeyWin) ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.IslandGold);
+        if (summaryCardOutline != null) summaryCardOutline.color = accentBorder;
+        if (summaryTrophyRing != null) summaryTrophyRing.color = accentBorder;
+        if (summaryTrophyIcon != null)
+        {
+            summaryTrophyIcon.color = result.BreakTriggered
+                ? RoatanVisualAssets.IslandGold
+                : ((humanWonMatch || humanWonRound || result.IsKeyWin) ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.IvoryTile);
+        }
+        if (summaryTrophyDiscBg != null)
+        {
+            summaryTrophyDiscBg.color = result.BreakTriggered
+                ? new Color(0.36f, 0.13f, 0.14f, 1f)
+                : ((humanWonMatch || humanWonRound) ? new Color(0.07f, 0.32f, 0.28f, 1f) : new Color(0.06f, 0.22f, 0.30f, 1f));
+        }
+        if (summaryTitleLabel != null)
+        {
+            summaryTitleLabel.color = result.BreakTriggered
+                ? new Color(1f, 0.80f, 0.48f, 1f)
+                : ((humanWonMatch || humanWonRound || result.IsKeyWin) ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.IvoryTile);
+        }
+
+        string reasonSummary;
+        bool hasSecondaryNote = false;
         if (result.IsDraw)
         {
             string samePoserName = (result.NextPoserIndex >= 0 && result.NextPoserIndex < engine.Players.Count)
                 ? engine.Players[result.NextPoserIndex].Name
                 : "Poser";
-            sb.AppendLine($"{reason}   •   0 pts awarded (Tie)   •   {samePoserName} poses next");
+            reasonSummary = $"{reason}  •  0 pts (Tie)  •  {samePoserName} poses next";
         }
         else if (result.BreakTriggered)
         {
-            sb.AppendLine($"{reason}   •   {result.Winner.Name} broke the streak! Scores reset to 0 ([6|6] poses next)");
+            reasonSummary = $"{reason}  •  {result.Winner.Name} broke the streak! Scores reset to 0 ([6|6] poses next)";
+            hasSecondaryNote = true;
         }
         else
         {
-            if (result.IsKeyWin)
-            {
-                sb.AppendLine($"Won by KEY / CAPICÚ (+{result.PointsAwarded}) — {result.Winner.Name}");
-            }
-            else
-            {
-                sb.AppendLine($"{reason}   •   +{result.PointsAwarded} hand win to {result.Winner.Name}");
-            }
+            reasonSummary = result.IsKeyWin
+                ? $"Won by KEY / CAPICÚ (+{result.PointsAwarded})  •  {result.Winner.Name}"
+                : $"{reason}  •  +{result.PointsAwarded} hand win to {result.Winner.Name}";
             if (result.CutThroatedPlayers != null && result.CutThroatedPlayers.Count > 0)
             {
                 string victims = string.Join(", ", result.CutThroatedPlayers.Select(p => p.Name));
-                sb.AppendLine($"Cut-Throated at 0: {victims}");
+                reasonSummary += $"\n<color=#F7C948>Cut-Throated at 0: {victims}</color>";
+                hasSecondaryNote = true;
             }
         }
-        sb.AppendLine();
-        foreach (RoatanMatchEngine.MatchPlayer p in result.Standings)
+
+        if (summaryReasonLabel != null)
         {
-            string tag = (!result.IsDraw && result.Winner != null && p.Id == result.Winner.Id) ? "* " : "  ";
-            sb.AppendLine($"{tag}{p.Name,-10}   Hand: {p.HandPipSum(),2} pips ({p.Hand.Count} tiles)   |   Wins: {p.MatchScore}/{engine.TargetMatchScore}");
+            summaryReasonLabel.text = reasonSummary;
+        }
+        if (summaryReasonPillLayout != null)
+        {
+            summaryReasonPillLayout.preferredHeight = hasSecondaryNote ? 92f : 68f;
+        }
+        if (summaryReasonPillBg != null)
+        {
+            summaryReasonPillBg.color = result.BreakTriggered
+                ? new Color(0.28f, 0.12f, 0.14f, 0.96f)
+                : new Color(0.05f, 0.22f, 0.30f, 0.96f);
+        }
+        if (summaryReasonPillOutline != null)
+        {
+            summaryReasonPillOutline.color = result.BreakTriggered
+                ? new Color(0.95f, 0.50f, 0.38f, 0.70f)
+                : new Color(0.22f, 0.64f, 0.72f, 0.58f);
         }
 
-        summaryBodyLabel.text = sb.ToString();
+        if (summaryStandingsHeaderLabel != null)
+        {
+            summaryStandingsHeaderLabel.text = engine.IsTeam2v2 ? "TEAM STANDINGS (2v2)" : "PLAYER STANDINGS";
+        }
+
+        // Rebuild structured high-contrast standing rows
+        foreach (GameObject oldRow in spawnedSummaryRows)
+        {
+            if (oldRow != null) Destroy(oldRow);
+        }
+        spawnedSummaryRows.Clear();
+
+        if (summaryStandingsContainer != null && result.Standings != null)
+        {
+            foreach (RoatanMatchEngine.MatchPlayer p in result.Standings)
+            {
+                bool isRoundWinner = !result.IsDraw && result.Winner != null && p.Id == result.Winner.Id;
+                bool isWinningRow = isRoundWinner ||
+                                    (!result.IsDraw && engine.IsTeam2v2 && result.WinningTeamId >= 0 && p.TeamId == result.WinningTeamId);
+                bool isPartner = engine.IsTeam2v2 && p.Id != 0 && p.TeamId == engine.Players[0].TeamId;
+                spawnedSummaryRows.Add(CreateSummaryStandingRow(summaryStandingsContainer, p, isWinningRow, isPartner));
+            }
+        }
 
         // Post-Hand UI Options:
         // - Break (Game Bruk): NO "Next Round" -> show Rematch, New Match, Leave
-        // - Match Champion: show Rematch, New Match, Leave
+        // - Match Champion: show Play Again, New Match, Leave
         // - Normal non-Break hand end: show Next Round and Leave ONLY
         bool showRematchLayout = result.BreakTriggered || hasChampion;
 
         summaryNextBtn.onClick.RemoveAllListeners();
         if (showRematchLayout)
         {
-            summaryNextBtnLabel.text = "Rematch";
-            summaryNextBtn.GetComponent<Image>().color = RoatanVisualAssets.PalmGreen;
+            summaryNextBtnLabel.text = hasChampion ? "Play Again" : "Rematch";
+            summaryNextBtn.GetComponent<Image>().color = RoatanVisualAssets.VibrantGreen;
+            if (summaryNextBtnOutline != null) summaryNextBtnOutline.color = new Color(0.95f, 0.78f, 0.28f, 0.85f);
             summaryNextBtn.onClick.AddListener(() =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -1076,7 +1158,8 @@ public class RoatanMobileApp : MonoBehaviour
         else
         {
             summaryNextBtnLabel.text = RoatanLocalization.Tf("next_round", engine.RoundNumber + 1);
-            summaryNextBtn.GetComponent<Image>().color = RoatanVisualAssets.PalmGreen;
+            summaryNextBtn.GetComponent<Image>().color = RoatanVisualAssets.VibrantGreen;
+            if (summaryNextBtnOutline != null) summaryNextBtnOutline.color = new Color(0.55f, 0.94f, 0.68f, 0.78f);
             summaryNextBtn.onClick.AddListener(() =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -1093,7 +1176,123 @@ public class RoatanMobileApp : MonoBehaviour
             summaryMenuBtnLabel.text = "Leave";
         }
 
+        roundSummaryOverlay.transform.SetAsLastSibling();
         roundSummaryOverlay.SetActive(true);
+        if (summaryCardRect != null)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(summaryCardRect);
+        }
+    }
+
+    private GameObject CreateSummaryStandingRow(Transform parent, RoatanMatchEngine.MatchPlayer player, bool isWinningRow, bool isPartner)
+    {
+        GameObject rowObj = CreateCard(
+            parent,
+            $"StandingRow_{player.Id}",
+            isWinningRow ? new Color(0.07f, 0.30f, 0.25f, 0.98f) : new Color(0.055f, 0.165f, 0.245f, 0.96f),
+            Vector2.zero,
+            new Vector2(780f, 88f));
+        LayoutElement rowLe = rowObj.AddComponent<LayoutElement>();
+        rowLe.preferredHeight = 88f;
+        rowLe.minHeight = 88f;
+
+        Image rowOutline = CreateOutline(
+            rowObj.transform,
+            isWinningRow ? RoatanVisualAssets.BrightGold : new Color(0.24f, 0.46f, 0.56f, 0.50f));
+        rowOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        // Left Trophy (winner) or User icon
+        GameObject iconObj = new GameObject("RowIcon");
+        iconObj.transform.SetParent(rowObj.transform, false);
+        RectTransform iconRect = iconObj.AddComponent<RectTransform>();
+        iconRect.anchorMin = new Vector2(0f, 0.5f);
+        iconRect.anchorMax = new Vector2(0f, 0.5f);
+        iconRect.pivot = new Vector2(0.5f, 0.5f);
+        iconRect.anchoredPosition = new Vector2(40f, 0f);
+        iconRect.sizeDelta = isWinningRow ? new Vector2(34f, 34f) : new Vector2(28f, 28f);
+        Image iconImg = iconObj.AddComponent<Image>();
+        iconImg.sprite = isWinningRow ? RoatanVisualAssets.IconTrophySprite : RoatanVisualAssets.IconUserSprite;
+        iconImg.preserveAspect = true;
+        iconImg.color = isWinningRow ? RoatanVisualAssets.BrightGold : new Color(0.56f, 0.72f, 0.78f, 0.82f);
+        iconImg.raycastTarget = false;
+
+        // Player Name (bold)
+        string displayName = isPartner ? $"{player.Name} (Padna)" : player.Name;
+        TMP_Text nameLbl = CreateText(
+            rowObj.transform,
+            "PlayerName",
+            displayName,
+            27,
+            FontStyles.Bold,
+            isWinningRow ? RoatanVisualAssets.BrightGold : Color.white,
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform nameRect = nameLbl.GetComponent<RectTransform>();
+        nameRect.anchorMin = new Vector2(0f, 0.5f);
+        nameRect.anchorMax = new Vector2(1f, 1f);
+        nameRect.offsetMin = new Vector2(74f, 0f);
+        nameRect.offsetMax = new Vector2(-214f, -8f);
+        nameLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        nameLbl.enableWordWrapping = false;
+        nameLbl.enableAutoSizing = true;
+        nameLbl.fontSizeMin = 20;
+        nameLbl.fontSizeMax = 27;
+        nameLbl.raycastTarget = false;
+
+        // Pip / Tile Breakdown
+        int pips = player.HandPipSum();
+        int tiles = player.Hand.Count;
+        string tileWord = tiles == 1 ? "tile" : "tiles";
+        string detailText = tiles == 0 ? "Domino!  •  0 pips" : $"Hand: {pips} pips ({tiles} {tileWord})";
+        TMP_Text detailLbl = CreateText(
+            rowObj.transform,
+            "HandDetail",
+            detailText,
+            21,
+            FontStyles.Normal,
+            isWinningRow ? new Color(0.88f, 0.97f, 0.93f) : new Color(0.76f, 0.89f, 0.94f),
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform detailRect = detailLbl.GetComponent<RectTransform>();
+        detailRect.anchorMin = new Vector2(0f, 0f);
+        detailRect.anchorMax = new Vector2(1f, 0.5f);
+        detailRect.offsetMin = new Vector2(74f, 8f);
+        detailRect.offsetMax = new Vector2(-214f, 0f);
+        detailLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        detailLbl.enableWordWrapping = false;
+        detailLbl.enableAutoSizing = true;
+        detailLbl.fontSizeMin = 17;
+        detailLbl.fontSizeMax = 21;
+        detailLbl.raycastTarget = false;
+
+        // Right Wins: X/Y Pill Badge
+        GameObject winsBadge = CreateCard(
+            rowObj.transform,
+            "WinsBadge",
+            isWinningRow ? new Color(0.10f, 0.42f, 0.30f, 1f) : RoatanVisualAssets.DeepNavyField,
+            Vector2.zero,
+            new Vector2(184f, 52f));
+        RectTransform wbRect = winsBadge.GetComponent<RectTransform>();
+        wbRect.anchorMin = new Vector2(1f, 0.5f);
+        wbRect.anchorMax = new Vector2(1f, 0.5f);
+        wbRect.pivot = new Vector2(1f, 0.5f);
+        wbRect.anchoredPosition = new Vector2(-16f, 0f);
+        winsBadge.GetComponent<Image>().raycastTarget = false;
+        CreateOutline(winsBadge.transform, isWinningRow ? RoatanVisualAssets.IslandGold : new Color(0.28f, 0.48f, 0.58f, 0.58f));
+
+        TMP_Text winsLbl = CreateText(
+            winsBadge.transform,
+            "WinsText",
+            $"Wins: {player.MatchScore}/{engine.TargetMatchScore}",
+            23,
+            FontStyles.Bold,
+            isWinningRow ? RoatanVisualAssets.BrightGold : Color.white,
+            Vector2.zero,
+            new Vector2(168f, 44f));
+        winsLbl.enableWordWrapping = false;
+        winsLbl.raycastTarget = false;
+
+        return rowObj;
     }
 
     // ==================== RESILIENCE TIMERS & BOT TAKEOVER ====================
@@ -1131,17 +1330,26 @@ public class RoatanMobileApp : MonoBehaviour
             if (isAutoPass)
             {
                 if (actionButtonLabel != null) actionButtonLabel.text = $"Pass ({displaySec}s)";
-                if (humanTimerLabel != null) humanTimerLabel.text = $"AUTO-PASS {displaySec}s";
+                if (humanTimerLabel != null) humanTimerLabel.text = $"{displaySec}s";
                 if (humanTimerBadgeBg != null) humanTimerBadgeBg.color = RoatanVisualAssets.SunsetCoral;
+                if (humanTimerBadgeOutline != null) humanTimerBadgeOutline.color = new Color(1f, 0.80f, 0.74f, 0.90f);
             }
             else
             {
-                if (humanTimerLabel != null) humanTimerLabel.text = $"TURN TIMER: {displaySec}s";
+                if (humanTimerLabel != null) humanTimerLabel.text = $"{displaySec}s";
+                bool isCritical = displaySec <= 2;
+                bool isUrgent = displaySec <= 4;
                 if (humanTimerBadgeBg != null)
                 {
-                    humanTimerBadgeBg.color = remaining <= 3f
+                    humanTimerBadgeBg.color = isCritical
                         ? RoatanVisualAssets.SunsetCoral
-                        : (remaining <= 5f ? RoatanVisualAssets.AmberHighlight : new Color(0.08f, 0.34f, 0.38f, 0.96f));
+                        : (isUrgent ? RoatanVisualAssets.AmberHighlight : new Color(0.08f, 0.34f, 0.38f, 0.96f));
+                }
+                if (humanTimerBadgeOutline != null)
+                {
+                    humanTimerBadgeOutline.color = isCritical
+                        ? new Color(1f, 0.80f, 0.74f, 0.90f)
+                        : (isUrgent ? new Color(1f, 0.90f, 0.45f, 0.90f) : new Color(0.42f, 0.82f, 0.86f, 0.55f));
                 }
             }
 
@@ -1637,6 +1845,28 @@ public class RoatanMobileApp : MonoBehaviour
         }
     }
 
+    private float GetHandViewportWidth()
+    {
+        if (handScrollViewport != null)
+        {
+            float w = handScrollViewport.rect.width;
+            if (w <= 100f)
+            {
+                Canvas.ForceUpdateCanvases();
+                LayoutRebuilder.ForceRebuildLayoutImmediate(handScrollViewport);
+                w = handScrollViewport.rect.width;
+            }
+            if (w > 100f) return w;
+        }
+
+        if (safeAreaRoot != null && safeAreaRoot.rect.width > 100f)
+        {
+            return safeAreaRoot.rect.width - 36f;
+        }
+
+        return 890f;
+    }
+
     private void RebuildHumanHand()
     {
         foreach (GameObject go in spawnedHandTiles) Destroy(go);
@@ -1646,8 +1876,23 @@ public class RoatanMobileApp : MonoBehaviour
         RoatanMatchEngine.MatchPlayer human = engine.Players[0];
 
         int count = human.Hand.Count;
-        float tileW = count <= 7 ? 112f : Mathf.Max(78f, 840f / count);
-        float tileH = tileW * 2f;
+        RoatanBoardView.HandTileLayoutMetrics metrics = RoatanBoardView.ComputeHandTileMetrics(
+            count,
+            GetHandViewportWidth(),
+            defaultTileWidth: 112f,
+            defaultTileHeight: 224f,
+            defaultSpacing: 14f,
+            defaultSideMargin: 20f);
+
+        if (handLayoutGroup != null)
+        {
+            handLayoutGroup.spacing = metrics.Spacing;
+            int padX = Mathf.RoundToInt(metrics.SideMargin);
+            handLayoutGroup.padding = new RectOffset(padX, padX, 10, 10);
+        }
+
+        float tileW = metrics.TileWidth;
+        float tileH = metrics.TileHeight;
 
         foreach (DominoDto tile in human.Hand)
         {
@@ -1664,13 +1909,15 @@ public class RoatanMobileApp : MonoBehaviour
             slot.transform.SetParent(handContainer, false);
             LayoutElement le = slot.AddComponent<LayoutElement>();
             le.preferredWidth = tileW;
-            le.preferredHeight = tileH + 26f;
+            le.preferredHeight = metrics.SlotHeight;
 
             GameObject tileBtnObj = new GameObject("TileVisual");
             tileBtnObj.transform.SetParent(slot.transform, false);
             RectTransform rect = tileBtnObj.AddComponent<RectTransform>();
             rect.sizeDelta = new Vector2(tileW, tileH);
-            rect.anchoredPosition = new Vector2(0f, isSelected ? 22f : (isPlayable ? 10f : -6f));
+            rect.anchoredPosition = new Vector2(
+                0f,
+                isSelected ? metrics.SelectedOffsetY : (isPlayable ? metrics.PlayableOffsetY : metrics.IdleOffsetY));
 
             if (isPlayable || isSelected)
             {
@@ -1679,8 +1926,8 @@ public class RoatanMobileApp : MonoBehaviour
                 RectTransform ringRect = ringObj.AddComponent<RectTransform>();
                 ringRect.anchorMin = Vector2.zero;
                 ringRect.anchorMax = Vector2.one;
-                ringRect.offsetMin = new Vector2(-6f, -6f);
-                ringRect.offsetMax = new Vector2(6f, 6f);
+                ringRect.offsetMin = new Vector2(-metrics.GlowPadding, -metrics.GlowPadding);
+                ringRect.offsetMax = new Vector2(metrics.GlowPadding, metrics.GlowPadding);
                 Image ringImg = ringObj.AddComponent<Image>();
                 ringImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
                 ringImg.type = Image.Type.Sliced;
@@ -1708,6 +1955,17 @@ public class RoatanMobileApp : MonoBehaviour
             });
 
             spawnedHandTiles.Add(slot);
+        }
+
+        if (handContainer != null)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(handContainer);
+            handContainer.anchoredPosition = Vector2.zero;
+        }
+        if (handScrollRect != null)
+        {
+            handScrollRect.StopMovement();
+            handScrollRect.horizontalNormalizedPosition = 0.5f;
         }
     }
 
@@ -2472,13 +2730,14 @@ public class RoatanMobileApp : MonoBehaviour
         actionButtonLabel.color = new Color(0.08f, 0.10f, 0.13f, 1f);
         actionButton.gameObject.SetActive(false);
 
-        // Dedicated SLAM Button (appears when a valid playable tile is selected)
+        // Dedicated SLAM Button (appears centered above status bar when a valid playable tile is selected)
         slamButton = CreatePillButton(matchScreen.transform, "BtnSlamTile", "SLAM TILE!", RoatanVisualAssets.SunsetCoral, Vector2.zero, new Vector2(326f, 90f), 32, OnSlamButtonClicked);
+        CreateOutline(slamButton.transform, new Color(1f, 0.80f, 0.70f, 0.62f));
         RectTransform slamRect = slamButton.GetComponent<RectTransform>();
         slamRect.anchorMin = new Vector2(0.5f, 0f);
         slamRect.anchorMax = new Vector2(0.5f, 0f);
         slamRect.pivot = new Vector2(0.5f, 0f);
-        slamRect.anchoredPosition = new Vector2(-120f, 434f);
+        slamRect.anchoredPosition = new Vector2(0f, 434f);
         slamButton.gameObject.SetActive(false);
 
         // Fast-Access Anti-Cheating Table Talk / Quick-Emote Wheel Button
@@ -2497,16 +2756,20 @@ public class RoatanMobileApp : MonoBehaviour
         emoteRect.pivot = new Vector2(1f, 0f);
         emoteRect.anchoredPosition = new Vector2(-24f, 540f);
 
-        // Enlarged 10s Turn Timer / 5s Auto-Pass Pill with Clock Icon
-        humanTimerBadgeObj = CreateCard(matchScreen.transform, "HumanTurnTimerBadge", new Color(0.08f, 0.34f, 0.38f, 0.97f), Vector2.zero, new Vector2(356f, 76f));
+        // Compact Clock-Only Turn Timer Pill (zero overlap with SLAM TILE! or Pass)
+        humanTimerBadgeObj = CreateCard(matchScreen.transform, "HumanTurnTimerBadge", new Color(0.08f, 0.34f, 0.38f, 0.96f), Vector2.zero, new Vector2(138f, 74f));
+        humanTimerBadgeOutline = CreateOutline(humanTimerBadgeObj.transform, new Color(0.42f, 0.82f, 0.86f, 0.55f));
         RectTransform timerRect = humanTimerBadgeObj.GetComponent<RectTransform>();
         timerRect.anchorMin = new Vector2(0f, 0f);
         timerRect.anchorMax = new Vector2(0f, 0f);
         timerRect.pivot = new Vector2(0f, 0f);
-        timerRect.anchoredPosition = new Vector2(24f, 444f);
+        timerRect.anchoredPosition = new Vector2(24f, 442f);
         humanTimerBadgeBg = humanTimerBadgeObj.GetComponent<Image>();
-        CreateIcon(humanTimerBadgeObj.transform, "ClockIcon", RoatanVisualAssets.IconClockSprite, Color.white, new Vector2(-134f, 0f), new Vector2(38f, 38f));
-        humanTimerLabel = CreateText(humanTimerBadgeObj.transform, "TimerText", "TURN TIMER: 10s", 26, FontStyles.Bold, Color.white, new Vector2(24f, 0f), new Vector2(276f, 56f));
+        humanTimerBadgeBg.raycastTarget = false;
+        CreateIcon(humanTimerBadgeObj.transform, "ClockIcon", RoatanVisualAssets.IconClockSprite, Color.white, new Vector2(-33f, 0f), new Vector2(34f, 34f));
+        humanTimerLabel = CreateText(humanTimerBadgeObj.transform, "TimerText", "10s", 30, FontStyles.Bold, Color.white, new Vector2(22f, 0f), new Vector2(76f, 52f));
+        humanTimerLabel.enableWordWrapping = false;
+        humanTimerLabel.raycastTarget = false;
         humanTimerBadgeObj.SetActive(false);
 
         // "Bot Auto-Playing" Avatar/HUD Indicator + Instant "Resume Control" Banner
@@ -2559,11 +2822,13 @@ public class RoatanMobileApp : MonoBehaviour
         scrollRectTransform.offsetMin = new Vector2(18f, 16f);
         scrollRectTransform.offsetMax = new Vector2(-18f, -16f);
         scrollObj.AddComponent<RectMask2D>();
+        handScrollViewport = scrollRectTransform;
 
         ScrollRect scroll = scrollObj.AddComponent<ScrollRect>();
         scroll.horizontal = true;
         scroll.vertical = false;
         scroll.movementType = ScrollRect.MovementType.Elastic;
+        handScrollRect = scroll;
 
         GameObject contentObj = new GameObject("HandContent");
         contentObj.transform.SetParent(scrollObj.transform, false);
@@ -2579,6 +2844,7 @@ public class RoatanMobileApp : MonoBehaviour
         hlg.childControlWidth = false;
         hlg.childControlHeight = false;
         hlg.padding = new RectOffset(20, 20, 10, 10);
+        handLayoutGroup = hlg;
 
         ContentSizeFitter fitter = contentObj.AddComponent<ContentSizeFitter>();
         fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
@@ -2680,33 +2946,186 @@ public class RoatanMobileApp : MonoBehaviour
 
     private void BuildRoundSummaryOverlay()
     {
-        roundSummaryOverlay = CreateStretchPanel(safeAreaRoot, "RoundSummaryOverlay", new Color(0f, 0f, 0f, 0.76f));
+        roundSummaryOverlay = CreateStretchPanel(safeAreaRoot, "RoundSummaryOverlay", new Color(0f, 0f, 0f, 0.80f));
 
-        GameObject card = CreateCard(roundSummaryOverlay.transform, "SummaryCard", RoatanVisualAssets.DarkSlate, Vector2.zero, new Vector2(920f, 920f));
-        summaryTitleLabel = CreateText(card.transform, "SummaryTitle", "ROUND COMPLETE", 44, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, 365f), new Vector2(840f, 74f));
-        summaryBodyLabel = CreateText(card.transform, "SummaryBody", "", 26, FontStyles.Normal, Color.white, new Vector2(0f, 95f), new Vector2(820f, 410f));
-        summaryBodyLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        // High-contrast Deep Navy/Teal Modal Card with Crisp Gold Border (matches ROATAN MENU)
+        GameObject card = CreateCard(roundSummaryOverlay.transform, "SummaryCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(856f, 820f));
+        summaryCardRect = card.GetComponent<RectTransform>();
 
-        // Primary CTA: "Next Round" (normal hand) or "Rematch" (Break / Match Over)
-        summaryNextBtn = CreatePillButton(card.transform, "BtnNextRound", "Next Round", RoatanVisualAssets.PalmGreen, new Vector2(0f, -180f), new Vector2(560f, 96f), 34, BeginRound);
+        summaryCardOutline = CreateOutline(card.transform, RoatanVisualAssets.BrightGold);
+        summaryCardOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        VerticalLayoutGroup cardVlg = card.AddComponent<VerticalLayoutGroup>();
+        cardVlg.padding = new RectOffset(36, 36, 34, 32);
+        cardVlg.spacing = 16f;
+        cardVlg.childAlignment = TextAnchor.UpperCenter;
+        cardVlg.childControlWidth = true;
+        cardVlg.childControlHeight = false;
+        cardVlg.childForceExpandWidth = true;
+        cardVlg.childForceExpandHeight = false;
+
+        ContentSizeFitter cardFitter = card.AddComponent<ContentSizeFitter>();
+        cardFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        cardFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        // 1. Styled Header Section (Circular Gold-Rimmed Trophy Emblem + Bold Title + Gold Hairline)
+        GameObject headerObj = new GameObject("SummaryHeader");
+        headerObj.transform.SetParent(card.transform, false);
+        headerObj.AddComponent<RectTransform>().sizeDelta = new Vector2(784f, 150f);
+        LayoutElement headerLe = headerObj.AddComponent<LayoutElement>();
+        headerLe.preferredHeight = 150f;
+
+        GameObject emblemObj = new GameObject("TrophyEmblem");
+        emblemObj.transform.SetParent(headerObj.transform, false);
+        RectTransform emblemRect = emblemObj.AddComponent<RectTransform>();
+        emblemRect.anchoredPosition = new Vector2(0f, 34f);
+        emblemRect.sizeDelta = new Vector2(82f, 82f);
+        summaryTrophyDiscBg = emblemObj.AddComponent<Image>();
+        summaryTrophyDiscBg.sprite = RoatanVisualAssets.CircleSprite;
+        summaryTrophyDiscBg.color = new Color(0.07f, 0.30f, 0.28f, 1f);
+        summaryTrophyDiscBg.raycastTarget = false;
+
+        GameObject ringObj = new GameObject("TrophyRing");
+        ringObj.transform.SetParent(emblemObj.transform, false);
+        RectTransform ringRect = ringObj.AddComponent<RectTransform>();
+        ringRect.anchorMin = Vector2.zero;
+        ringRect.anchorMax = Vector2.one;
+        ringRect.offsetMin = new Vector2(-3f, -3f);
+        ringRect.offsetMax = new Vector2(3f, 3f);
+        summaryTrophyRing = ringObj.AddComponent<Image>();
+        summaryTrophyRing.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        summaryTrophyRing.color = RoatanVisualAssets.BrightGold;
+        summaryTrophyRing.raycastTarget = false;
+
+        summaryTrophyIcon = CreateIcon(emblemObj.transform, "TrophyIcon", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(46f, 46f));
+
+        summaryTitleLabel = CreateText(headerObj.transform, "SummaryTitle", "ROUND OVER", 40, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, -38f), new Vector2(776f, 58f));
+        summaryTitleLabel.enableWordWrapping = false;
+        summaryTitleLabel.enableAutoSizing = true;
+        summaryTitleLabel.fontSizeMin = 26;
+        summaryTitleLabel.fontSizeMax = 42;
+        summaryTitleLabel.outlineWidth = 0.14f;
+        summaryTitleLabel.outlineColor = new Color32(6, 16, 24, 255);
+        summaryTitleLabel.raycastTarget = false;
+
+        GameObject dividerObj = new GameObject("HeaderDivider");
+        dividerObj.transform.SetParent(headerObj.transform, false);
+        RectTransform divRect = dividerObj.AddComponent<RectTransform>();
+        divRect.anchoredPosition = new Vector2(0f, -72f);
+        divRect.sizeDelta = new Vector2(680f, 2f);
+        Image divImg = dividerObj.AddComponent<Image>();
+        divImg.color = new Color(0.95f, 0.74f, 0.24f, 0.34f);
+        divImg.raycastTarget = false;
+
+        // 2. Round Summary Reason Pill Badge
+        GameObject reasonPill = CreateCard(card.transform, "SummaryReasonPill", new Color(0.05f, 0.22f, 0.30f, 0.96f), Vector2.zero, new Vector2(784f, 68f));
+        summaryReasonPillBg = reasonPill.GetComponent<Image>();
+        summaryReasonPillBg.raycastTarget = false;
+        summaryReasonPillLayout = reasonPill.AddComponent<LayoutElement>();
+        summaryReasonPillLayout.preferredHeight = 68f;
+        summaryReasonPillOutline = CreateOutline(reasonPill.transform, new Color(0.22f, 0.64f, 0.72f, 0.58f));
+        summaryReasonPillOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        summaryReasonLabel = CreateText(reasonPill.transform, "ReasonText", "", 24, FontStyles.Bold, RoatanVisualAssets.IvoryTile, Vector2.zero, Vector2.zero);
+        RectTransform reasonTxtRect = summaryReasonLabel.GetComponent<RectTransform>();
+        reasonTxtRect.anchorMin = Vector2.zero;
+        reasonTxtRect.anchorMax = Vector2.one;
+        reasonTxtRect.offsetMin = new Vector2(20f, 8f);
+        reasonTxtRect.offsetMax = new Vector2(-20f, -8f);
+        summaryReasonLabel.enableAutoSizing = true;
+        summaryReasonLabel.fontSizeMin = 18;
+        summaryReasonLabel.fontSizeMax = 24;
+        summaryReasonLabel.raycastTarget = false;
+
+        // 3. Structured Player / Team Standing Rows
+        summaryStandingsHeaderLabel = CreateText(card.transform, "StandingsHeading", "PLAYER STANDINGS", 21, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(784f, 28f));
+        summaryStandingsHeaderLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        summaryStandingsHeaderLabel.raycastTarget = false;
+        summaryStandingsHeaderLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+
+        GameObject standingsListObj = new GameObject("StandingsList");
+        standingsListObj.transform.SetParent(card.transform, false);
+        standingsListObj.AddComponent<RectTransform>().sizeDelta = new Vector2(784f, 200f);
+        VerticalLayoutGroup listVlg = standingsListObj.AddComponent<VerticalLayoutGroup>();
+        listVlg.spacing = 12f;
+        listVlg.childAlignment = TextAnchor.UpperCenter;
+        listVlg.childControlWidth = true;
+        listVlg.childControlHeight = false;
+        listVlg.childForceExpandWidth = true;
+        listVlg.childForceExpandHeight = false;
+        ContentSizeFitter listFitter = standingsListObj.AddComponent<ContentSizeFitter>();
+        listFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        listFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        summaryStandingsContainer = standingsListObj.transform;
+
+        // Subtle spacing before action buttons
+        GameObject btnSpacer = new GameObject("ActionsSpacer");
+        btnSpacer.transform.SetParent(card.transform, false);
+        btnSpacer.AddComponent<RectTransform>().sizeDelta = new Vector2(10f, 6f);
+        btnSpacer.AddComponent<LayoutElement>().preferredHeight = 6f;
+
+        // 4. High-Contrast Action Buttons (matching ROATAN MENU touch targets & framing)
+        summaryNextBtn = CreatePillButton(card.transform, "BtnNextRound", "Next Round", RoatanVisualAssets.VibrantGreen, Vector2.zero, new Vector2(784f, 96f), 34, BeginRound);
+        summaryNextBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 96f;
+        summaryNextBtnOutline = CreateOutline(summaryNextBtn.transform, new Color(0.95f, 0.78f, 0.28f, 0.85f));
         summaryNextBtnLabel = summaryNextBtn.GetComponentInChildren<TMP_Text>();
+        if (summaryNextBtnLabel != null)
+        {
+            RectTransform nxtLblRect = summaryNextBtnLabel.GetComponent<RectTransform>();
+            nxtLblRect.anchorMin = Vector2.zero;
+            nxtLblRect.anchorMax = Vector2.one;
+            nxtLblRect.offsetMin = new Vector2(84f, 6f);
+            nxtLblRect.offsetMax = new Vector2(-84f, -6f);
+        }
+        Image nextPlayIcon = CreateIcon(summaryNextBtn.transform, "NextPlayIcon", RoatanVisualAssets.IconPlaySprite, new Color(0.88f, 0.98f, 0.88f, 1f), Vector2.zero, new Vector2(36f, 36f));
+        RectTransform nextPlayRect = nextPlayIcon.GetComponent<RectTransform>();
+        nextPlayRect.anchorMin = new Vector2(0f, 0.5f);
+        nextPlayRect.anchorMax = new Vector2(0f, 0.5f);
+        nextPlayRect.pivot = new Vector2(0.5f, 0.5f);
+        nextPlayRect.anchoredPosition = new Vector2(54f, 0f);
 
-        // Secondary CTA (shown ONLY on Break / Match Over): "New Match" -> returns to match/lobby config
-        summaryNewMatchBtn = CreatePillButton(card.transform, "BtnSummaryNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -292f), new Vector2(500f, 84f), 30, () =>
+        // Secondary CTA (shown ONLY on Break / Match Over): "New Match"
+        summaryNewMatchBtn = CreatePillButton(card.transform, "BtnSummaryNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, Vector2.zero, new Vector2(784f, 84f), 30, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             ShowHomeScreen();
         });
+        summaryNewMatchBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 84f;
+        CreateOutline(summaryNewMatchBtn.transform, new Color(0.48f, 0.90f, 0.94f, 0.72f));
         summaryNewMatchBtnLabel = summaryNewMatchBtn.GetComponentInChildren<TMP_Text>();
+        if (summaryNewMatchBtnLabel != null)
+        {
+            RectTransform nmLblRect = summaryNewMatchBtnLabel.GetComponent<RectTransform>();
+            nmLblRect.anchorMin = Vector2.zero;
+            nmLblRect.anchorMax = Vector2.one;
+            nmLblRect.offsetMin = new Vector2(40f, 6f);
+            nmLblRect.offsetMax = new Vector2(-40f, -6f);
+        }
         summaryNewMatchBtn.gameObject.SetActive(false);
 
-        // Leave button (always visible)
-        Button menuBtn = CreatePillButton(card.transform, "BtnSummaryMenu", "Leave", new Color(0.24f, 0.20f, 0.24f, 1f), new Vector2(0f, -396f), new Vector2(400f, 78f), 28, () =>
+        // Leave button (always visible, styled like ROATAN MENU dark-teal framed button)
+        Button menuBtn = CreatePillButton(card.transform, "BtnSummaryMenu", "Leave", RoatanVisualAssets.DarkTealButton, Vector2.zero, new Vector2(784f, 82f), 29, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             ShowHomeScreen();
         });
+        menuBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 82f;
+        CreateOutline(menuBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
         summaryMenuBtnLabel = menuBtn.GetComponentInChildren<TMP_Text>();
+        if (summaryMenuBtnLabel != null)
+        {
+            RectTransform menuLblRect = summaryMenuBtnLabel.GetComponent<RectTransform>();
+            menuLblRect.anchorMin = Vector2.zero;
+            menuLblRect.anchorMax = Vector2.one;
+            menuLblRect.offsetMin = new Vector2(84f, 6f);
+            menuLblRect.offsetMax = new Vector2(-84f, -6f);
+        }
+        Image exitIcon = CreateIcon(menuBtn.transform, "LeaveDoorIcon", RoatanVisualAssets.IconDoorExitSprite, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(32f, 32f));
+        RectTransform exitRect = exitIcon.GetComponent<RectTransform>();
+        exitRect.anchorMin = new Vector2(0f, 0.5f);
+        exitRect.anchorMax = new Vector2(0f, 0.5f);
+        exitRect.pivot = new Vector2(0.5f, 0.5f);
+        exitRect.anchoredPosition = new Vector2(54f, 0f);
 
         roundSummaryOverlay.SetActive(false);
     }

@@ -30,6 +30,77 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         }
     }
 
+    public struct HandTileLayoutMetrics
+    {
+        public float TileWidth;
+        public float TileHeight;
+        public float Spacing;
+        public float SideMargin;
+        public float SelectedOffsetY;
+        public float PlayableOffsetY;
+        public float IdleOffsetY;
+        public float GlowPadding;
+        public float SlotHeight;
+        public float ScaleRatio;
+    }
+
+    /// <summary>
+    /// Computes player hand domino dimensions inside the wooden hand rack.
+    /// Keeps exact large default dimensions for <= 7 tiles, and scales proportionally
+    /// for 8+ tiles (9-tile Cut-Throat hands or multi-draw boneyard hands) so every
+    /// tile stays 100% inside the visible inner rack width with comfortable side margins.
+    /// </summary>
+    public static HandTileLayoutMetrics ComputeHandTileMetrics(
+        int handCount,
+        float viewportWidth,
+        float defaultTileWidth = 112f,
+        float defaultTileHeight = 224f,
+        float defaultSpacing = 14f,
+        float defaultSideMargin = 20f)
+    {
+        float aspectRatio = defaultTileWidth > 0.001f ? (defaultTileHeight / defaultTileWidth) : 2f;
+
+        if (handCount <= 7)
+        {
+            return new HandTileLayoutMetrics
+            {
+                TileWidth = defaultTileWidth,
+                TileHeight = defaultTileHeight,
+                Spacing = defaultSpacing,
+                SideMargin = defaultSideMargin,
+                SelectedOffsetY = 22f,
+                PlayableOffsetY = 10f,
+                IdleOffsetY = -6f,
+                GlowPadding = 6f,
+                SlotHeight = defaultTileHeight + 26f,
+                ScaleRatio = 1f
+            };
+        }
+
+        float effectiveViewportW = viewportWidth > 120f ? viewportWidth : 890f;
+        float sideMargin = handCount >= 12 ? 12f : 16f;
+        float spacing = handCount >= 12 ? 8f : 10f;
+        float innerRackWidth = Mathf.Max(220f, effectiveViewportW - sideMargin * 2f);
+        float maxTileWidth = (innerRackWidth - spacing * (handCount - 1)) / handCount;
+        float effectiveTileWidth = Mathf.Max(36f, Mathf.Min(defaultTileWidth, maxTileWidth));
+        float effectiveTileHeight = effectiveTileWidth * aspectRatio;
+        float scaleRatio = defaultTileWidth > 0.001f ? (effectiveTileWidth / defaultTileWidth) : 1f;
+
+        return new HandTileLayoutMetrics
+        {
+            TileWidth = effectiveTileWidth,
+            TileHeight = effectiveTileHeight,
+            Spacing = spacing,
+            SideMargin = sideMargin,
+            SelectedOffsetY = 22f * scaleRatio,
+            PlayableOffsetY = 10f * scaleRatio,
+            IdleOffsetY = -6f * scaleRatio,
+            GlowPadding = Mathf.Max(3.5f, 6f * scaleRatio),
+            SlotHeight = effectiveTileHeight + 26f * scaleRatio,
+            ScaleRatio = scaleRatio
+        };
+    }
+
     public event Action<BoardEnd> EndSlotClicked;
     public Vector2 LastPlacedTilePos { get; private set; }
     public BoardSafeMargins SafeMargins => boardSafeMargins;

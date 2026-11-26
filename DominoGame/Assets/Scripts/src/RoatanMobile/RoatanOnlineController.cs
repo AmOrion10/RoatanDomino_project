@@ -403,10 +403,14 @@ public class RoatanOnlineController : MonoBehaviour
     private RectTransform onlineTilesLayer;
     private RectTransform onlineSlotsLayer;
     private RectTransform onlineHandContent;
+    private RectTransform onlineHandScrollViewport;
+    private ScrollRect onlineHandScrollRect;
+    private HorizontalLayoutGroup onlineHandLayoutGroup;
     private Button onlineDrawBtn;
     private TMP_Text onlineDrawBtnLabel;
     private GameObject onlineTimerBadgeObj;
     private Image onlineTimerBadgeBg;
+    private Image onlineTimerBadgeOutline;
     private TMP_Text onlineTimerLabel;
     private GameObject onlineBotIndicatorObj;
     private Button onlineResumeControlBtn;
@@ -2904,18 +2908,27 @@ public class RoatanOnlineController : MonoBehaviour
         if (onlineIsAutoPassTurn)
         {
             if (onlineDrawBtnLabel != null) onlineDrawBtnLabel.text = $"Pass ({displaySec}s)";
-            if (onlineTimerLabel != null) onlineTimerLabel.text = $"AUTO-PASS {displaySec}s";
+            if (onlineTimerLabel != null) onlineTimerLabel.text = $"{displaySec}s";
             if (onlineTimerBadgeBg != null) onlineTimerBadgeBg.color = RoatanVisualAssets.SunsetCoral;
+            if (onlineTimerBadgeOutline != null) onlineTimerBadgeOutline.color = new Color(1f, 0.80f, 0.74f, 0.90f);
         }
         else
         {
             if (onlineDrawBtnLabel != null) onlineDrawBtnLabel.text = "Draw / Pass";
-            if (onlineTimerLabel != null) onlineTimerLabel.text = $"TURN TIMER: {displaySec}s";
+            if (onlineTimerLabel != null) onlineTimerLabel.text = $"{displaySec}s";
+            bool isCritical = displaySec <= 2;
+            bool isUrgent = displaySec <= 4;
             if (onlineTimerBadgeBg != null)
             {
-                onlineTimerBadgeBg.color = displaySec <= 3
+                onlineTimerBadgeBg.color = isCritical
                     ? RoatanVisualAssets.SunsetCoral
-                    : (displaySec <= 5 ? RoatanVisualAssets.AmberHighlight : new Color(0.08f, 0.34f, 0.38f, 0.96f));
+                    : (isUrgent ? RoatanVisualAssets.AmberHighlight : new Color(0.08f, 0.34f, 0.38f, 0.96f));
+            }
+            if (onlineTimerBadgeOutline != null)
+            {
+                onlineTimerBadgeOutline.color = isCritical
+                    ? new Color(1f, 0.80f, 0.74f, 0.90f)
+                    : (isUrgent ? new Color(1f, 0.90f, 0.45f, 0.90f) : new Color(0.42f, 0.82f, 0.86f, 0.55f));
             }
         }
     }
@@ -3648,14 +3661,46 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private float GetOnlineHandViewportWidth()
+    {
+        if (onlineHandScrollViewport != null)
+        {
+            float w = onlineHandScrollViewport.rect.width;
+            if (w <= 100f)
+            {
+                Canvas.ForceUpdateCanvases();
+                LayoutRebuilder.ForceRebuildLayoutImmediate(onlineHandScrollViewport);
+                w = onlineHandScrollViewport.rect.width;
+            }
+            if (w > 100f) return w;
+        }
+
+        return 890f;
+    }
+
     private void RebuildOnlineHandUI()
     {
         foreach (GameObject go in onlineHandObjs) Destroy(go);
         onlineHandObjs.Clear();
 
         int count = onlineHand.Count;
-        float tileW = count <= 7 ? 116f : Mathf.Max(84f, 860f / count);
-        float tileH = tileW * 2f;
+        RoatanBoardView.HandTileLayoutMetrics metrics = RoatanBoardView.ComputeHandTileMetrics(
+            count,
+            GetOnlineHandViewportWidth(),
+            defaultTileWidth: 116f,
+            defaultTileHeight: 232f,
+            defaultSpacing: 14f,
+            defaultSideMargin: 16f);
+
+        if (onlineHandLayoutGroup != null)
+        {
+            onlineHandLayoutGroup.spacing = metrics.Spacing;
+            int padX = Mathf.RoundToInt(metrics.SideMargin);
+            onlineHandLayoutGroup.padding = new RectOffset(padX, padX, 8, 8);
+        }
+
+        float tileW = metrics.TileWidth;
+        float tileH = metrics.TileHeight;
 
         foreach (DominoDto tile in onlineHand)
         {
@@ -3671,13 +3716,15 @@ public class RoatanOnlineController : MonoBehaviour
             slot.transform.SetParent(onlineHandContent, false);
             LayoutElement le = slot.AddComponent<LayoutElement>();
             le.preferredWidth = tileW;
-            le.preferredHeight = tileH + 28f;
+            le.preferredHeight = metrics.SlotHeight;
 
             GameObject btnObj = new GameObject("Face");
             btnObj.transform.SetParent(slot.transform, false);
             RectTransform rect = btnObj.AddComponent<RectTransform>();
             rect.sizeDelta = new Vector2(tileW, tileH);
-            rect.anchoredPosition = new Vector2(0f, selected ? 20f : (playable ? 12f : -6f));
+            rect.anchoredPosition = new Vector2(
+                0f,
+                selected ? metrics.SelectedOffsetY : (playable ? metrics.PlayableOffsetY : metrics.IdleOffsetY));
 
             if (playable || selected)
             {
@@ -3686,8 +3733,8 @@ public class RoatanOnlineController : MonoBehaviour
                 RectTransform ringRect = ringObj.AddComponent<RectTransform>();
                 ringRect.anchorMin = Vector2.zero;
                 ringRect.anchorMax = Vector2.one;
-                ringRect.offsetMin = new Vector2(-7f, -7f);
-                ringRect.offsetMax = new Vector2(7f, 7f);
+                ringRect.offsetMin = new Vector2(-metrics.GlowPadding, -metrics.GlowPadding);
+                ringRect.offsetMax = new Vector2(metrics.GlowPadding, metrics.GlowPadding);
                 Image ringImg = ringObj.AddComponent<Image>();
                 ringImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
                 ringImg.type = Image.Type.Sliced;
@@ -3704,6 +3751,17 @@ public class RoatanOnlineController : MonoBehaviour
             btn.onClick.AddListener(() => OnOnlineHandTileClicked(captured));
 
             onlineHandObjs.Add(slot);
+        }
+
+        if (onlineHandContent != null)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(onlineHandContent);
+            onlineHandContent.anchoredPosition = Vector2.zero;
+        }
+        if (onlineHandScrollRect != null)
+        {
+            onlineHandScrollRect.StopMovement();
+            onlineHandScrollRect.horizontalNormalizedPosition = 0.5f;
         }
     }
 
@@ -4602,16 +4660,20 @@ public class RoatanOnlineController : MonoBehaviour
         onlineDrawBtnLabel.color = new Color(0.06f, 0.09f, 0.13f, 1f);
         onlineDrawBtn.gameObject.SetActive(false);
 
-        // Enlarged Online 10s Turn Timer / 5s Auto-Pass Pill with Clock Icon (Bottom-Left above prompt banner)
-        onlineTimerBadgeObj = CreateCard(onlineGameView.transform, "OnlineTurnTimerBadge", new Color(0.08f, 0.34f, 0.38f, 0.97f), Vector2.zero, new Vector2(364f, 78f));
+        // Compact Clock-Only Online Turn Timer Pill (Bottom-Left above prompt banner, zero overlap)
+        onlineTimerBadgeObj = CreateCard(onlineGameView.transform, "OnlineTurnTimerBadge", new Color(0.08f, 0.34f, 0.38f, 0.96f), Vector2.zero, new Vector2(138f, 74f));
+        onlineTimerBadgeOutline = CreateOutline(onlineTimerBadgeObj.transform, new Color(0.42f, 0.82f, 0.86f, 0.55f));
         RectTransform otRect = onlineTimerBadgeObj.GetComponent<RectTransform>();
         otRect.anchorMin = new Vector2(0f, 0f);
         otRect.anchorMax = new Vector2(0f, 0f);
         otRect.pivot = new Vector2(0f, 0f);
         otRect.anchoredPosition = new Vector2(24f, 404f);
         onlineTimerBadgeBg = onlineTimerBadgeObj.GetComponent<Image>();
-        CreateIcon(onlineTimerBadgeObj.transform, "ClockIcon", RoatanVisualAssets.IconClockSprite, Color.white, new Vector2(-136f, 0f), new Vector2(38f, 38f));
-        onlineTimerLabel = CreateText(onlineTimerBadgeObj.transform, "TimerText", "TURN TIMER: 10s", 26, FontStyles.Bold, Color.white, new Vector2(24f, 0f), new Vector2(282f, 56f));
+        onlineTimerBadgeBg.raycastTarget = false;
+        CreateIcon(onlineTimerBadgeObj.transform, "ClockIcon", RoatanVisualAssets.IconClockSprite, Color.white, new Vector2(-33f, 0f), new Vector2(34f, 34f));
+        onlineTimerLabel = CreateText(onlineTimerBadgeObj.transform, "TimerText", "10s", 30, FontStyles.Bold, Color.white, new Vector2(22f, 0f), new Vector2(76f, 52f));
+        onlineTimerLabel.enableWordWrapping = false;
+        onlineTimerLabel.raycastTarget = false;
         onlineTimerBadgeObj.SetActive(false);
 
         // Online "Bot Auto-Playing" Indicator + Instant "Resume Control" Banner
@@ -4632,22 +4694,57 @@ public class RoatanOnlineController : MonoBehaviour
         orcRect.anchoredPosition = new Vector2(0f, 396f);
         onlineResumeControlBtn.gameObject.SetActive(false);
 
-        // Online Post-Hand / Post-Break Overlay (with Post-Match Elo & Rank Breakdown)
-        onlineEndOverlay = CreateStretchPanel(onlineGameView.transform, "OnlineEndOverlay", new Color(0f, 0f, 0f, 0.76f));
-        GameObject endCard = CreateCard(onlineEndOverlay.transform, "EndCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(910f, 880f));
-        CreateOutline(endCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.85f));
-        onlineEndTitleLabel = CreateText(endCard.transform, "EndTitle", "MATCH COMPLETE", 44, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 354f), new Vector2(830f, 64f));
-        onlineEndBodyLabel = CreateText(endCard.transform, "EndBody", "", 27, FontStyles.Normal, Color.white, new Vector2(0f, 242f), new Vector2(810f, 130f));
+        // Online Post-Hand / Post-Break Overlay (High-Fidelity ROATAN MENU Style + Post-Match Elo Breakdown)
+        onlineEndOverlay = CreateStretchPanel(onlineGameView.transform, "OnlineEndOverlay", new Color(0f, 0f, 0f, 0.80f));
+        GameObject endCard = CreateCard(onlineEndOverlay.transform, "EndCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(856f, 940f));
+        CreateOutline(endCard.transform, RoatanVisualAssets.BrightGold);
 
-        onlineEndEloBreakdownCard = CreateCard(endCard.transform, "EloBreakdownCard", new Color(0.05f, 0.17f, 0.24f, 0.96f), new Vector2(0f, 88f), new Vector2(826f, 156f));
-        onlineEndEloBreakdownTitle = CreateText(onlineEndEloBreakdownCard.transform, "EloTitle", "", 26, FontStyles.Bold, Color.white, new Vector2(0f, 36f), new Vector2(786f, 46f));
-        onlineEndEloBreakdownBody = CreateText(onlineEndEloBreakdownCard.transform, "EloBody", "", 21, FontStyles.Normal, new Color(0.86f, 0.95f, 0.98f), new Vector2(0f, -26f), new Vector2(786f, 76f));
+        // Circular Gold-Rimmed Trophy Emblem
+        GameObject endEmblem = new GameObject("EndTrophyEmblem");
+        endEmblem.transform.SetParent(endCard.transform, false);
+        RectTransform eeRect = endEmblem.AddComponent<RectTransform>();
+        eeRect.anchoredPosition = new Vector2(0f, 394f);
+        eeRect.sizeDelta = new Vector2(82f, 82f);
+        Image eeBg = endEmblem.AddComponent<Image>();
+        eeBg.sprite = RoatanVisualAssets.CircleSprite;
+        eeBg.color = new Color(0.07f, 0.30f, 0.28f, 1f);
+        eeBg.raycastTarget = false;
+        GameObject eeRing = new GameObject("Ring");
+        eeRing.transform.SetParent(endEmblem.transform, false);
+        RectTransform eerRect = eeRing.AddComponent<RectTransform>();
+        eerRect.anchorMin = Vector2.zero;
+        eerRect.anchorMax = Vector2.one;
+        eerRect.offsetMin = new Vector2(-3f, -3f);
+        eerRect.offsetMax = new Vector2(3f, 3f);
+        Image eerImg = eeRing.AddComponent<Image>();
+        eerImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        eerImg.color = RoatanVisualAssets.BrightGold;
+        eerImg.raycastTarget = false;
+        CreateIcon(endEmblem.transform, "TrophyIcon", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(46f, 46f));
+
+        onlineEndTitleLabel = CreateText(endCard.transform, "EndTitle", "MATCH COMPLETE", 42, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 316f), new Vector2(784f, 60f));
+        onlineEndTitleLabel.enableAutoSizing = true;
+        onlineEndTitleLabel.fontSizeMin = 28;
+        onlineEndTitleLabel.fontSizeMax = 42;
+
+        GameObject endReasonPill = CreateCard(endCard.transform, "EndReasonPill", new Color(0.05f, 0.22f, 0.30f, 0.96f), new Vector2(0f, 224f), new Vector2(784f, 94f));
+        CreateOutline(endReasonPill.transform, new Color(0.22f, 0.64f, 0.72f, 0.58f));
+        onlineEndBodyLabel = CreateText(endReasonPill.transform, "EndBody", "", 25, FontStyles.Bold, RoatanVisualAssets.IvoryTile, Vector2.zero, new Vector2(744f, 82f));
+        onlineEndBodyLabel.enableAutoSizing = true;
+        onlineEndBodyLabel.fontSizeMin = 19;
+        onlineEndBodyLabel.fontSizeMax = 25;
+
+        onlineEndEloBreakdownCard = CreateCard(endCard.transform, "EloBreakdownCard", new Color(0.05f, 0.17f, 0.24f, 0.96f), new Vector2(0f, 76f), new Vector2(784f, 162f));
+        CreateOutline(onlineEndEloBreakdownCard.transform, new Color(0.28f, 0.52f, 0.62f, 0.52f));
+        onlineEndEloBreakdownTitle = CreateText(onlineEndEloBreakdownCard.transform, "EloTitle", "", 26, FontStyles.Bold, Color.white, new Vector2(0f, 38f), new Vector2(744f, 46f));
+        onlineEndEloBreakdownBody = CreateText(onlineEndEloBreakdownCard.transform, "EloBody", "", 21, FontStyles.Normal, new Color(0.86f, 0.95f, 0.98f), new Vector2(0f, -26f), new Vector2(744f, 78f));
         onlineEndEloBreakdownCard.SetActive(false);
 
-        onlineEndPrimaryBtn = CreatePillButton(endCard.transform, "BtnOnlinePrimary", "Next Round", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -98f), new Vector2(560f, 94f), 34, () => { });
+        onlineEndPrimaryBtn = CreatePillButton(endCard.transform, "BtnOnlinePrimary", "Next Round", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -112f), new Vector2(784f, 96f), 34, () => { });
+        CreateOutline(onlineEndPrimaryBtn.transform, new Color(0.95f, 0.78f, 0.28f, 0.85f));
         onlineEndPrimaryBtnLabel = onlineEndPrimaryBtn.GetComponentInChildren<TMP_Text>();
 
-        onlineEndNewMatchBtn = CreatePillButton(endCard.transform, "BtnOnlineNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -210f), new Vector2(500f, 86f), 29, () =>
+        onlineEndNewMatchBtn = CreatePillButton(endCard.transform, "BtnOnlineNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -226f), new Vector2(784f, 84f), 30, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             onlineEndOverlay.SetActive(false);
@@ -4655,9 +4752,10 @@ public class RoatanOnlineController : MonoBehaviour
             RequestLobbiesList();
             RequestLeaderboard();
         });
+        CreateOutline(onlineEndNewMatchBtn.transform, new Color(0.48f, 0.90f, 0.94f, 0.72f));
         onlineEndNewMatchBtn.gameObject.SetActive(false);
 
-        CreatePillButton(endCard.transform, "BtnOnlineLeave", "Leave", new Color(0.24f, 0.20f, 0.24f, 1f), new Vector2(0f, -320f), new Vector2(420f, 80f), 28, () =>
+        Button onlineLeaveBtn = CreatePillButton(endCard.transform, "BtnOnlineLeave", "Leave", RoatanVisualAssets.DarkTealButton, new Vector2(0f, -334f), new Vector2(784f, 82f), 29, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             RoatanMatchSessionStore.ClearSession();
@@ -4668,6 +4766,7 @@ public class RoatanOnlineController : MonoBehaviour
             RequestLobbiesList();
             RequestLeaderboard();
         });
+        CreateOutline(onlineLeaveBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
         onlineEndOverlay.SetActive(false);
 
         // Flush Bottom Wood Hand Dock (no stale footer underneath!)
@@ -4689,18 +4788,26 @@ public class RoatanOnlineController : MonoBehaviour
         srRect.offsetMin = new Vector2(14f, 12f);
         srRect.offsetMax = new Vector2(-14f, -12f);
         scrollObj.AddComponent<RectMask2D>();
+        onlineHandScrollViewport = srRect;
         ScrollRect sr = scrollObj.AddComponent<ScrollRect>();
         sr.horizontal = true;
         sr.vertical = false;
+        onlineHandScrollRect = sr;
 
         GameObject hcObj = new GameObject("HandContent");
         hcObj.transform.SetParent(scrollObj.transform, false);
         onlineHandContent = hcObj.AddComponent<RectTransform>();
+        onlineHandContent.anchorMin = new Vector2(0.5f, 0.5f);
+        onlineHandContent.anchorMax = new Vector2(0.5f, 0.5f);
+        onlineHandContent.pivot = new Vector2(0.5f, 0.5f);
+        onlineHandContent.sizeDelta = new Vector2(960f, 266f);
         HorizontalLayoutGroup hlg = hcObj.AddComponent<HorizontalLayoutGroup>();
         hlg.childAlignment = TextAnchor.MiddleCenter;
         hlg.spacing = 14f;
         hlg.childControlWidth = false;
         hlg.childControlHeight = false;
+        hlg.padding = new RectOffset(16, 16, 8, 8);
+        onlineHandLayoutGroup = hlg;
         hcObj.AddComponent<ContentSizeFitter>().horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
         sr.content = onlineHandContent;
         sr.viewport = srRect;
