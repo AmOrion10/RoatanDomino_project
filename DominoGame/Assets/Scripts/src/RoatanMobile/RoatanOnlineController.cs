@@ -446,9 +446,12 @@ public class RoatanOnlineController : MonoBehaviour
     // Online Match View (Roatan Tropical Tabletop!)
     private TMP_Text onlineMatchHeader;
     private TMP_Text onlineMatchStatus;
+    private RoatanBoardView onlineBoardView;
     private RectTransform onlineBoardContent;
     private RectTransform onlineTilesLayer;
     private RectTransform onlineSlotsLayer;
+    private Button onlineRecenterBtn;
+    private TMP_Text onlineRecenterBtnLabel;
     private RectTransform onlineHandContent;
     private RectTransform onlineHandScrollViewport;
     private ScrollRect onlineHandScrollRect;
@@ -513,6 +516,7 @@ public class RoatanOnlineController : MonoBehaviour
     private float onlineSyncRetryTimer;
     private bool onlineSyncInFlight;
     private readonly HashSet<int> spawnedOnlineBoardCellKeys = new HashSet<int>();
+    private readonly List<string> renderedOnlineMoveKeys = new List<string>();
 
     private IClient subscribedClient;
     private bool isConnecting;
@@ -522,6 +526,15 @@ public class RoatanOnlineController : MonoBehaviour
         onlineRoot != null && onlineRoot.activeSelf &&
         onlineGameView != null && onlineGameView.activeSelf &&
         !isSpectatingMatch;
+
+    public bool IsInAnyOnlineMatchView =>
+        onlineRoot != null && onlineRoot.activeSelf &&
+        onlineGameView != null && onlineGameView.activeSelf;
+
+    public void RecenterOnlineBoard()
+    {
+        onlineBoardView?.RecenterBoard();
+    }
 
     public void Initialize(RectTransform safeRoot, TMP_FontAsset font, Action returnHomeCallback, Action onRejoinEnteredMatchCallback = null)
     {
@@ -3168,6 +3181,8 @@ public class RoatanOnlineController : MonoBehaviour
             ? currentLobby.Players.Count
             : 4;
 
+        onlineBoardView?.CenterForShuffle();
+
         yield return StartCoroutine(RoatanBoardView.PlayShuffleAndDealOnLayerCoroutine(
             onlineTilesLayer,
             OnlineShuffleVisualDurationSeconds,
@@ -3330,11 +3345,12 @@ public class RoatanOnlineController : MonoBehaviour
                 if (found != null) onlineHand.Remove(found);
             }
 
-            SpawnOnlineBoardMove(dto.Moves);
-            RoatanSoundFX.Instance?.PlayTilePlace();
             onlinePossibleMoves = null;
             onlineSelectedDomino = null;
             ClearOnlineSlots();
+            onlineBoardView?.SetOpenEndTargetMoves(null, allowAutoFit: false);
+            SpawnOnlineBoardMove(dto.Moves, animate: true, recenterOnPlace: true);
+            RoatanSoundFX.Instance?.PlayTilePlace();
             RebuildOnlineHandUI();
         }
         else if (dto.PlayActionType == PlayActionType.Draw)
@@ -3437,6 +3453,7 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         onlinePossibleMoves = dto;
+        onlineBoardView?.SetOpenEndTargetMoves(dto?.Moves, allowAutoFit: true);
 
         bool isMyTurn = subscribedClient?.User != null && onlineActiveUserId == subscribedClient.User.Id;
         if (isMyTurn && !onlineIsBotControlled)
@@ -4068,8 +4085,7 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
-        // Reset board & sync live tiles + player hand + possible moves + turn timer
-        ClearOnlineBoardVisuals();
+        // Sync live tiles without jitter (preserves manual pan on unchanged ticks; auto-centers on new tiles or rejoin)
         onlineHand.Clear();
         onlineSelectedDomino = null;
         onlineConsecutiveAutoPlays = 0;
@@ -4077,13 +4093,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineTurnActionDispatched = false;
         RefreshOnlineTakeoverIndicators();
 
-        if (snap.BoardMoves != null)
-        {
-            foreach (MoveDto move in snap.BoardMoves)
-            {
-                SpawnOnlineBoardMove(move);
-            }
-        }
+        SyncOnlineBoardFromSnapshot(snap.BoardMoves, snap.PossibleMoves?.Moves, isRejoin: isRejoin);
 
         if (snap.Hand != null)
         {
@@ -4151,47 +4161,99 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
-    private void SpawnOnlineBoardMove(MoveDto move)
+    private static string BuildOnlineMoveSignature(MoveDto move)
     {
-        if (move == null || move.Domino == null) return;
+        if (move == null || move.Domino == null) return string.Empty;
+        return $"{move.Row}:{move.Col}:{(int)move.Orientation}:{move.Domino.Side1}:{move.Domino.Side2}:{move.InnerPip}:{move.OuterPip}";
+    }
+
+    private void SyncOnlineBoardFromSnapshot(IReadOnlyList<MoveDto> boardMoves, IReadOnlyList<MoveDto> openEndTargets, bool isRejoin)
+    {
+        int incomingCount = boardMoves != null ? boardMoves.Count : 0;
+
+        // 1. Exact match with already-rendered board: avoid tearing down tiles (zero jitter) and NEVER overwrite manual user pan.
+        if (!isRejoin && incomingCount == renderedOnlineMoveKeys.Count)
+        {
+            bool identical = true;
+            for (int i = 0; i < incomingCount; i++)
+            {
+                if (!string.Equals(BuildOnlineMoveSignature(boardMoves[i]), renderedOnlineMoveKeys[i], StringComparison.Ordinal))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+
+            if (identical)
+            {
+                onlineBoardView?.SetOpenEndTargetMoves(openEndTargets, allowAutoFit: true);
+                return;
+            }
+        }
+
+        // 2. Pure append (1+ new tiles added onto the existing chain): only spawn the missing tail tiles & smoothly auto-center.
+        if (!isRejoin && incomingCount > renderedOnlineMoveKeys.Count && renderedOnlineMoveKeys.Count > 0)
+        {
+            bool prefixMatches = true;
+            for (int i = 0; i < renderedOnlineMoveKeys.Count; i++)
+            {
+                if (!string.Equals(BuildOnlineMoveSignature(boardMoves[i]), renderedOnlineMoveKeys[i], StringComparison.Ordinal))
+                {
+                    prefixMatches = false;
+                    break;
+                }
+            }
+
+            if (prefixMatches)
+            {
+                ClearOnlineSlots();
+                bool anyAppended = false;
+                for (int i = renderedOnlineMoveKeys.Count; i < incomingCount; i++)
+                {
+                    bool animateThis = i == incomingCount - 1;
+                    if (SpawnOnlineBoardMove(boardMoves[i], animate: animateThis, recenterOnPlace: false))
+                    {
+                        anyAppended = true;
+                    }
+                }
+
+                onlineBoardView?.SetOpenEndTargetMoves(openEndTargets, allowAutoFit: false);
+                if (anyAppended)
+                {
+                    onlineBoardView?.OnNewTilesPlaced(snapImmediately: false);
+                }
+                else
+                {
+                    onlineBoardView?.SetOpenEndTargetMoves(openEndTargets, allowAutoFit: true);
+                }
+                return;
+            }
+        }
+
+        // 3. Full rebuild (initial deal, new hand, rejoin, or resync after mismatch)
+        ClearOnlineBoardTilesOnly();
+        if (boardMoves != null)
+        {
+            for (int i = 0; i < boardMoves.Count; i++)
+            {
+                bool animateOpening = !isRejoin && boardMoves.Count == 1 && i == 0;
+                SpawnOnlineBoardMove(boardMoves[i], animate: animateOpening, recenterOnPlace: false);
+            }
+        }
+
+        onlineBoardView?.SetOpenEndTargetMoves(openEndTargets, allowAutoFit: false);
+        onlineBoardView?.OnNewTilesPlaced(snapImmediately: isRejoin || incomingCount <= 1);
+    }
+
+    private bool SpawnOnlineBoardMove(MoveDto move, bool animate = true, bool recenterOnPlace = true)
+    {
+        if (move == null || move.Domino == null) return false;
 
         // Prevent double-spawning the same cell if both PlayerPlays and SyncMatchStatePush deliver the same move
         int cellKey = move.Row * 1000 + move.Col;
         if (!spawnedOnlineBoardCellKeys.Add(cellKey))
         {
-            return;
-        }
-
-        const float cellSize = 46f;
-        Vector2 pos = new Vector2((move.Col - 30) * cellSize, (30 - move.Row) * cellSize);
-        float rotZ = 0f;
-
-        switch (move.Orientation)
-        {
-            case Orientation.HorizontalRight:
-                pos.x += cellSize * 0.5f;
-                rotZ = -90f;
-                break;
-            case Orientation.HorizontalLeft:
-                pos.x -= cellSize * 0.5f;
-                rotZ = 90f;
-                break;
-            case Orientation.VerticalUp:
-                pos.y += cellSize * 0.5f;
-                rotZ = 0f;
-                break;
-            case Orientation.VerticalDown:
-                pos.y -= cellSize * 0.5f;
-                rotZ = 180f;
-                break;
-            case Orientation.PerpendicularHorizontalFromBottom:
-            case Orientation.PerpendicularHorizontalFromTop:
-                rotZ = 90f;
-                break;
-            case Orientation.PerpendicularVerticalFromLeft:
-            case Orientation.PerpendicularVerticalFromRight:
-                rotZ = 0f;
-                break;
+            return false;
         }
 
         // Resolve exact (InnerPip, OuterPip) from server-authoritative chain metadata so the matching pip
@@ -4216,18 +4278,14 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         RecordOnlineGridPips(move, innerPip, outerPip);
+        renderedOnlineMoveKeys.Add(BuildOnlineMoveSignature(move));
 
-        GameObject go = new GameObject("OnlineTile");
-        go.transform.SetParent(onlineTilesLayer, false);
-        RectTransform rect = go.AddComponent<RectTransform>();
-        rect.sizeDelta = new Vector2(46f, 92f);
-        rect.anchoredPosition = pos;
-        rect.localRotation = Quaternion.Euler(0f, 0f, rotZ);
+        if (onlineBoardView != null)
+        {
+            onlineBoardView.AddOnlineTile(move, innerPip, outerPip, animate, recenterOnPlace);
+        }
 
-        Image img = go.AddComponent<Image>();
-        img.sprite = RoatanVisualAssets.GetDominoSprite(outerPip, innerPip);
-        img.raycastTarget = false;
-        onlineBoardObjs.Add(go);
+        return true;
     }
 
     private int ResolveFallbackInnerPip(MoveDto move)
@@ -4414,56 +4472,12 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         onlineSelectedDomino = tile;
+        RebuildOnlineHandUI();
         ClearOnlineSlots();
 
-        const float cellSize = 46f;
-        foreach (MoveDto move in matching)
+        if (onlineBoardView != null)
         {
-            MoveDto captured = move;
-            Vector2 slotPos = new Vector2((move.Col - 30) * cellSize, (30 - move.Row) * cellSize);
-            float slotRotZ = 0f;
-            switch (move.Orientation)
-            {
-                case Orientation.HorizontalRight:
-                    slotPos.x += cellSize * 0.5f;
-                    slotRotZ = -90f;
-                    break;
-                case Orientation.HorizontalLeft:
-                    slotPos.x -= cellSize * 0.5f;
-                    slotRotZ = 90f;
-                    break;
-                case Orientation.VerticalUp:
-                    slotPos.y += cellSize * 0.5f;
-                    slotRotZ = 0f;
-                    break;
-                case Orientation.VerticalDown:
-                    slotPos.y -= cellSize * 0.5f;
-                    slotRotZ = 180f;
-                    break;
-                case Orientation.PerpendicularHorizontalFromBottom:
-                case Orientation.PerpendicularHorizontalFromTop:
-                    slotRotZ = 90f;
-                    break;
-            }
-
-            GameObject slotObj = new GameObject("OnlineSlot");
-            slotObj.transform.SetParent(onlineSlotsLayer, false);
-            RectTransform rect = slotObj.AddComponent<RectTransform>();
-            rect.sizeDelta = new Vector2(54f, 102f);
-            rect.anchoredPosition = slotPos;
-            rect.localRotation = Quaternion.Euler(0f, 0f, slotRotZ);
-
-            Image img = slotObj.AddComponent<Image>();
-            img.sprite = RoatanVisualAssets.GlowSlotSprite;
-
-            Button btn = slotObj.AddComponent<Button>();
-            btn.targetGraphic = img;
-            btn.onClick.AddListener(() =>
-            {
-                SubmitOnlineMove(captured);
-            });
-
-            onlineSlotObjs.Add(slotObj);
+            onlineBoardView.ShowOnlineMoveSlots(matching, SubmitOnlineMove);
         }
     }
 
@@ -4486,11 +4500,16 @@ public class RoatanOnlineController : MonoBehaviour
         }));
     }
 
-    private void ClearOnlineBoardVisuals()
+    private void ClearOnlineBoardTilesOnly()
     {
-        foreach (GameObject go in onlineBoardObjs) Destroy(go);
+        onlineBoardView?.ClearBoard();
+        foreach (GameObject go in onlineBoardObjs)
+        {
+            if (go != null) Destroy(go);
+        }
         onlineBoardObjs.Clear();
         spawnedOnlineBoardCellKeys.Clear();
+        renderedOnlineMoveKeys.Clear();
         for (int r = 0; r < 60; r++)
         {
             for (int c = 0; c < 60; c++)
@@ -4499,13 +4518,25 @@ public class RoatanOnlineController : MonoBehaviour
             }
         }
         ClearOnlineSlots();
-        foreach (GameObject go in onlineHandObjs) Destroy(go);
+    }
+
+    private void ClearOnlineBoardVisuals()
+    {
+        ClearOnlineBoardTilesOnly();
+        foreach (GameObject go in onlineHandObjs)
+        {
+            if (go != null) Destroy(go);
+        }
         onlineHandObjs.Clear();
     }
 
     private void ClearOnlineSlots()
     {
-        foreach (GameObject go in onlineSlotObjs) Destroy(go);
+        onlineBoardView?.ClearSlots();
+        foreach (GameObject go in onlineSlotObjs)
+        {
+            if (go != null) Destroy(go);
+        }
         onlineSlotObjs.Clear();
     }
 
@@ -4533,14 +4564,17 @@ public class RoatanOnlineController : MonoBehaviour
         titleLabel = CreateText(topBar.transform, "OnlineTitle", "ONLINE MULTIPLAYER", 31, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-128f, 0f), new Vector2(400f, 62f));
         titleLabel.alignment = TextAlignmentOptions.MidlineLeft;
         titleLabel.enableWordWrapping = false;
+        titleLabel.raycastTarget = false;
 
         // Compact Server Status Pill (green "● Server Connected") + [Edit] Button
         GameObject badgeCard = CreateCard(topBar.transform, "ConnBadge", new Color(0.08f, 0.34f, 0.22f, 0.96f), new Vector2(246f, 0f), new Vector2(276f, 58f));
+        badgeCard.GetComponent<Image>().raycastTarget = false;
         CreateOutline(badgeCard.transform, new Color(0.24f, 0.78f, 0.46f, 0.70f));
         onlineTopConnBadgeObj = badgeCard;
         connectionBadgeBg = badgeCard.GetComponent<Image>();
         connectionBadgeText = CreateText(badgeCard.transform, "ConnText", "● Server Connected", 21, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(256f, 48f));
         connectionBadgeText.enableWordWrapping = false;
+        connectionBadgeText.raycastTarget = false;
 
         Button editServerBtn = CreatePillButton(topBar.transform, "BtnEditServer", "Edit", new Color(0.08f, 0.16f, 0.24f, 0.98f), new Vector2(452f, 0f), new Vector2(114f, 58f), 24, () =>
         {
@@ -4580,6 +4614,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Icon Footer Status Bar (hidden automatically during active live gameplay)
         onlineToastCardObj = CreateCard(onlineRoot.transform, "OnlineToast", new Color(0.05f, 0.22f, 0.20f, 0.96f), Vector2.zero, new Vector2(970f, 74f));
+        onlineToastCardObj.GetComponent<Image>().raycastTarget = false;
         CreateOutline(onlineToastCardObj.transform, new Color(0.22f, 0.62f, 0.48f, 0.55f));
         RectTransform toastRect = onlineToastCardObj.GetComponent<RectTransform>();
         toastRect.anchorMin = new Vector2(0.5f, 0f);
@@ -4588,6 +4623,7 @@ public class RoatanOnlineController : MonoBehaviour
         toastRect.anchoredPosition = new Vector2(0f, 14f);
         onlineToastIconImg = CreateIcon(onlineToastCardObj.transform, "ToastIcon", RoatanVisualAssets.IconCheckSprite, new Color(0.30f, 0.92f, 0.56f, 1f), new Vector2(-438f, 0f), new Vector2(36f, 36f));
         feedbackToast = CreateText(onlineToastCardObj.transform, "ToastText", "Sign in to join Roatan House Table or create your own table.", 24, FontStyles.Bold, new Color(0.86f, 0.97f, 0.94f), new Vector2(18f, 0f), new Vector2(880f, 60f));
+        feedbackToast.raycastTarget = false;
 
         BuildAuthView(onlineRoot.transform);
         BuildHubView(onlineRoot.transform);
@@ -5273,6 +5309,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Enlarged Top Tile-Count Bar ("player1: X tiles • opponent: Y tiles") with Flanking Mini Domino Graphics
         GameObject hdr = CreateCard(onlineGameView.transform, "OnlineMatchHdr", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(968f, 84f));
+        hdr.GetComponent<Image>().raycastTarget = false;
         CreateOutline(hdr.transform, new Color(0.32f, 0.48f, 0.62f, 0.60f));
         RectTransform hdrRect = hdr.GetComponent<RectTransform>();
         hdrRect.anchorMin = new Vector2(0.5f, 1f);
@@ -5301,9 +5338,45 @@ public class RoatanOnlineController : MonoBehaviour
         rtImg.raycastTarget = false;
 
         onlineMatchHeader = CreateText(hdr.transform, "Text", "ONLINE MATCH", 28, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(780f, 64f));
+        onlineMatchHeader.raycastTarget = false;
+
+        // Board area (uses shared RoatanBoardView for identical bounding-box fit, pan, pinch-zoom & double-tap recenter)
+        GameObject boardVp = new GameObject("OnlineBoardVP");
+        boardVp.transform.SetParent(onlineGameView.transform, false);
+        RectTransform vpRect = boardVp.AddComponent<RectTransform>();
+        vpRect.anchorMin = Vector2.zero;
+        vpRect.anchorMax = Vector2.one;
+        vpRect.offsetMin = new Vector2(12f, 386f);
+        vpRect.offsetMax = new Vector2(-12f, -210f);
+        boardVp.AddComponent<RectMask2D>();
+
+        onlineBoardView = boardVp.AddComponent<RoatanBoardView>();
+        onlineBoardView.Initialize(vpRect);
+        onlineBoardView.SetSafeMargins(left: 44f, right: 44f, top: 74f, bottom: 132f);
+        onlineBoardContent = onlineBoardView.BoardContent;
+        onlineTilesLayer = onlineBoardView.TilesLayer;
+        onlineSlotsLayer = onlineBoardView.SlotsLayer;
+
+        // Responsive One-Tap Recenter Board Pill (Top-Left below header, clear of board tiles and spectator badge)
+        onlineRecenterBtn = CreatePillButton(onlineGameView.transform, "BtnOnlineRecenter", "", RoatanVisualAssets.DarkTealButton, Vector2.zero, new Vector2(204f, 56f), 22, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            RecenterOnlineBoard();
+        });
+        CreateOutline(onlineRecenterBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.74f));
+        CreateIcon(onlineRecenterBtn.transform, "RecenterIco", RoatanVisualAssets.IconRefreshSprite, RoatanVisualAssets.BrightGold, new Vector2(-66f, 0f), new Vector2(26f, 26f));
+        onlineRecenterBtnLabel = CreateText(onlineRecenterBtn.transform, "RecenterTxt", "Recenter", 22, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(134f, 44f));
+        onlineRecenterBtnLabel.enableWordWrapping = false;
+        onlineRecenterBtnLabel.raycastTarget = false;
+        RectTransform recRect = onlineRecenterBtn.GetComponent<RectTransform>();
+        recRect.anchorMin = new Vector2(0f, 1f);
+        recRect.anchorMax = new Vector2(0f, 1f);
+        recRect.pivot = new Vector2(0f, 1f);
+        recRect.anchoredPosition = new Vector2(24f, -206f);
 
         // Live Spectator Viewer Count Badge + Leave Spectating Button
         onlineSpectatorBadgeObj = CreateCard(onlineGameView.transform, "OnlineSpectatorBadge", new Color(0.10f, 0.25f, 0.35f, 0.96f), Vector2.zero, new Vector2(266f, 56f));
+        onlineSpectatorBadgeObj.GetComponent<Image>().raycastTarget = false;
         CreateOutline(onlineSpectatorBadgeObj.transform, new Color(0.95f, 0.74f, 0.24f, 0.65f));
         RectTransform spBadgeRect = onlineSpectatorBadgeObj.GetComponent<RectTransform>();
         spBadgeRect.anchorMin = new Vector2(1f, 1f);
@@ -5312,6 +5385,7 @@ public class RoatanOnlineController : MonoBehaviour
         spBadgeRect.anchoredPosition = new Vector2(-24f, -206f);
         CreateIcon(onlineSpectatorBadgeObj.transform, "SpecEye", RoatanVisualAssets.IconEyeSprite, RoatanVisualAssets.BrightGold, new Vector2(-96f, 0f), new Vector2(30f, 30f));
         onlineSpectatorBadgeLabel = CreateText(onlineSpectatorBadgeObj.transform, "SpectatorCountTxt", "Watching: 0", 22, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(18f, 0f), new Vector2(200f, 42f));
+        onlineSpectatorBadgeLabel.raycastTarget = false;
         onlineSpectatorBadgeObj.SetActive(false);
 
         onlineLeaveSpectateBtn = CreatePillButton(onlineGameView.transform, "BtnLeaveSpectating", "", RoatanVisualAssets.SunsetCoral, Vector2.zero, new Vector2(420f, 84f), 27, LeaveSpectatingMatch);
@@ -5325,31 +5399,9 @@ public class RoatanOnlineController : MonoBehaviour
         lsRect.anchoredPosition = new Vector2(0f, 44f);
         onlineLeaveSpectateBtn.gameObject.SetActive(false);
 
-        // Board area (generous space between top tile-count bar and bottom hand dock)
-        GameObject boardVp = new GameObject("OnlineBoardVP");
-        boardVp.transform.SetParent(onlineGameView.transform, false);
-        RectTransform vpRect = boardVp.AddComponent<RectTransform>();
-        vpRect.anchorMin = Vector2.zero;
-        vpRect.anchorMax = Vector2.one;
-        vpRect.offsetMin = new Vector2(12f, 386f);
-        vpRect.offsetMax = new Vector2(-12f, -210f);
-        boardVp.AddComponent<RectMask2D>();
-
-        GameObject contentObj = new GameObject("Content");
-        contentObj.transform.SetParent(boardVp.transform, false);
-        onlineBoardContent = contentObj.AddComponent<RectTransform>();
-        onlineBoardContent.anchoredPosition = Vector2.zero;
-
-        GameObject tilesObj = new GameObject("Tiles");
-        tilesObj.transform.SetParent(onlineBoardContent, false);
-        onlineTilesLayer = tilesObj.AddComponent<RectTransform>();
-
-        GameObject slotsObj = new GameObject("Slots");
-        slotsObj.transform.SetParent(onlineBoardContent, false);
-        onlineSlotsLayer = slotsObj.AddComponent<RectTransform>();
-
         // Enlarged Turn Prompt Banner ("Your turn! Tap a glowing domino to place.")
         GameObject statusCard = CreateCard(onlineGameView.transform, "OnlineStatusCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(980f, 78f));
+        statusCard.GetComponent<Image>().raycastTarget = false;
         CreateOutline(statusCard.transform, new Color(0.28f, 0.44f, 0.56f, 0.55f));
         RectTransform sRect = statusCard.GetComponent<RectTransform>();
         sRect.anchorMin = new Vector2(0.5f, 0f);
@@ -5357,6 +5409,7 @@ public class RoatanOnlineController : MonoBehaviour
         sRect.pivot = new Vector2(0.5f, 0f);
         sRect.anchoredPosition = new Vector2(0f, 302f);
         onlineMatchStatus = CreateText(statusCard.transform, "Text", "", 29, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(940f, 62f));
+        onlineMatchStatus.raycastTarget = false;
 
         // Enlarged Bright Gold Draw / Pass Button (Bottom-Right above prompt banner)
         onlineDrawBtn = CreatePillButton(onlineGameView.transform, "BtnOnlineDraw", "Draw / Pass", RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(436f, 92f), 36, () =>
@@ -5407,12 +5460,14 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Online "Bot Auto-Playing" Indicator + Instant "Resume Control" Banner
         onlineBotIndicatorObj = CreateCard(onlineGameView.transform, "OnlineBotIndicator", new Color(0.62f, 0.22f, 0.14f, 0.97f), Vector2.zero, new Vector2(316f, 64f));
+        onlineBotIndicatorObj.GetComponent<Image>().raycastTarget = false;
         RectTransform obiRect = onlineBotIndicatorObj.GetComponent<RectTransform>();
         obiRect.anchorMin = new Vector2(0f, 0f);
         obiRect.anchorMax = new Vector2(0f, 0f);
         obiRect.pivot = new Vector2(0f, 0f);
         obiRect.anchoredPosition = new Vector2(24f, 496f);
-        CreateText(onlineBotIndicatorObj.transform, "BotText", "Bot Auto-Playing", 24, FontStyles.Bold, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(292f, 48f));
+        TMP_Text botIndTxt = CreateText(onlineBotIndicatorObj.transform, "BotText", "Bot Auto-Playing", 24, FontStyles.Bold, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(292f, 48f));
+        botIndTxt.raycastTarget = false;
         onlineBotIndicatorObj.SetActive(false);
 
         onlineResumeControlBtn = CreatePillButton(onlineGameView.transform, "BtnOnlineResumeControl", "Resume Control (Tap Here or Any Tile)", RoatanVisualAssets.VibrantGreen, Vector2.zero, new Vector2(660f, 82f), 27, ReclaimOnlineManualControl);
@@ -8131,16 +8186,9 @@ public class RoatanOnlineController : MonoBehaviour
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
         RefreshOnlineTakeoverIndicators();
 
-        if (snap.BoardMoves != null)
-        {
-            foreach (MoveDto move in snap.BoardMoves)
-            {
-                SpawnOnlineBoardMove(move);
-            }
-        }
-
-        RebuildOnlineHandUI();
         ShowSubView(onlineGameView);
+        SyncOnlineBoardFromSnapshot(snap.BoardMoves, null, isRejoin: true);
+        RebuildOnlineHandUI();
         RefreshOnlineSpectatorHUD();
 
         if (snap.NumberOfDominoPerPlayer != null)

@@ -373,19 +373,21 @@ public class RoatanMobileApp : MonoBehaviour
         }
         bool inOfflineMatch = matchScreen != null && matchScreen.activeSelf;
         bool inLiveOnlineMatch = onlineController != null && onlineController.IsInLiveOnlineMatch;
+        bool inAnyOnlineMatch = onlineController != null && onlineController.IsInAnyOnlineMatchView;
+        bool showRecenter = inOfflineMatch || inAnyOnlineMatch;
         if (settingsTimersCard != null)
         {
             settingsTimersCard.SetActive(!inLiveOnlineMatch);
         }
         if (settingsRecenterBoardBtn != null)
         {
-            settingsRecenterBoardBtn.gameObject.SetActive(inOfflineMatch);
+            settingsRecenterBoardBtn.gameObject.SetActive(showRecenter);
         }
         if (settingsDoneBtn != null)
         {
             RectTransform dr = settingsDoneBtn.GetComponent<RectTransform>();
-            dr.anchoredPosition = inOfflineMatch ? new Vector2(180f, -748f) : new Vector2(0f, -748f);
-            dr.sizeDelta = inOfflineMatch ? new Vector2(520f, 88f) : new Vector2(880f, 88f);
+            dr.anchoredPosition = showRecenter ? new Vector2(180f, -748f) : new Vector2(0f, -748f);
+            dr.sizeDelta = showRecenter ? new Vector2(520f, 88f) : new Vector2(880f, 88f);
         }
         RefreshSettingsModalUI();
         settingsModal.transform.SetAsLastSibling();
@@ -2897,8 +2899,10 @@ public class RoatanMobileApp : MonoBehaviour
         matchBackBtnLabel.raycastTarget = false;
 
         GameObject pillCard = CreateCard(topBar.transform, "MatchHeaderCard", RoatanVisualAssets.DeepNavyCard, new Vector2(-62f, 0f), new Vector2(520f, 78f));
+        pillCard.GetComponent<Image>().raycastTarget = false;
         CreateOutline(pillCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
         matchHeaderPill = CreateText(pillCard.transform, "HeaderText", "", 24, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(496f, 66f));
+        matchHeaderPill.raycastTarget = false;
 
         Button settingsBtn = CreatePillButton(topBar.transform, "BtnMatchSettings", "", RoatanVisualAssets.DeepNavyCard, new Vector2(292f, 0f), new Vector2(166f, 78f), 24, OpenSettingsModal);
         CreateOutline(settingsBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));
@@ -2957,6 +2961,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         // Enlarged Floating Turn Prompt / Status Banner
         GameObject statusCard = CreateCard(matchScreen.transform, "StatusBanner", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(980f, 76f));
+        statusCard.GetComponent<Image>().raycastTarget = false;
         CreateOutline(statusCard.transform, new Color(0.28f, 0.44f, 0.56f, 0.55f));
         RectTransform statusRect = statusCard.GetComponent<RectTransform>();
         statusRect.anchorMin = new Vector2(0.5f, 0f);
@@ -2964,6 +2969,7 @@ public class RoatanMobileApp : MonoBehaviour
         statusRect.pivot = new Vector2(0.5f, 0f);
         statusRect.anchoredPosition = new Vector2(0f, 344f);
         matchStatusBanner = CreateText(statusCard.transform, "StatusText", "", 28, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(940f, 62f));
+        matchStatusBanner.raycastTarget = false;
 
         // Enlarged Floating Draw / Pass Action Button
         actionButton = CreatePillButton(matchScreen.transform, "BtnDrawOrPass", "Draw Tile", RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(440f, 96f), 36, OnActionButtonClicked);
@@ -3020,12 +3026,14 @@ public class RoatanMobileApp : MonoBehaviour
 
         // "Bot Auto-Playing" Avatar/HUD Indicator + Instant "Resume Control" Banner
         humanBotIndicatorObj = CreateCard(matchScreen.transform, "BotAutoPlayingBadge", new Color(0.58f, 0.22f, 0.14f, 0.96f), Vector2.zero, new Vector2(290f, 58f));
+        humanBotIndicatorObj.GetComponent<Image>().raycastTarget = false;
         RectTransform botIndRect = humanBotIndicatorObj.GetComponent<RectTransform>();
         botIndRect.anchorMin = new Vector2(0f, 0f);
         botIndRect.anchorMax = new Vector2(0f, 0f);
         botIndRect.pivot = new Vector2(0f, 0f);
         botIndRect.anchoredPosition = new Vector2(24f, 518f);
         humanBotIndicatorLabel = CreateText(humanBotIndicatorObj.transform, "BotIndText", "Bot Auto-Playing", 22, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(270f, 46f));
+        humanBotIndicatorLabel.raycastTarget = false;
         humanBotIndicatorObj.SetActive(false);
 
         resumeControlBtn = CreatePillButton(matchScreen.transform, "BtnResumeControl", "Resume Control (Tap Here or Any Tile)", RoatanVisualAssets.PalmGreen, Vector2.zero, new Vector2(610f, 76f), 25, ReclaimHumanControl);
@@ -3817,11 +3825,18 @@ public class RoatanMobileApp : MonoBehaviour
             new Vector2(0f, -166f),
             new Vector2(840f, 36f));
 
-        // Footer CTA Row (Optional Recenter Board during offline match + Done)
+        // Footer CTA Row (Recenter Board during offline or online match + Done)
         settingsRecenterBoardBtn = CreatePillButton(card.transform, "BtnSettingsRecenter", "Recenter Board", RoatanVisualAssets.DarkTealButton, new Vector2(-270f, -748f), new Vector2(340f, 88f), 28, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
-            boardView?.RecenterBoard();
+            if (matchScreen != null && matchScreen.activeSelf)
+            {
+                boardView?.RecenterBoard();
+            }
+            else if (onlineController != null && onlineController.IsInAnyOnlineMatchView)
+            {
+                onlineController.RecenterOnlineBoard();
+            }
             CloseSettingsModal();
         });
         CreateOutline(settingsRecenterBoardBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.72f));

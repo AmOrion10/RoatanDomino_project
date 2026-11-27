@@ -2,16 +2,23 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 
+using DominoCommon.com.domino.common.Scripts.Networking;
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
+
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
+public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
 {
     private const float TileW = 62f;
     private const float TileH = 124f;
     private const float TileGap = 5f;
     private const float MaxArmX = 315f;
+    public const float OnlineGridCellSize = 65f;
+    private const float DoubleTapMaxInterval = 0.34f;
+    private const float DoubleTapMaxDistancePx = 80f;
+    private const float TapCancelDragDistancePx = 24f;
 
     [Serializable]
     public struct BoardSafeMargins
@@ -102,8 +109,17 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
     }
 
     public event Action<BoardEnd> EndSlotClicked;
+    public event Action BoardRecentered;
     public Vector2 LastPlacedTilePos { get; private set; }
     public BoardSafeMargins SafeMargins => boardSafeMargins;
+    public RectTransform BoardContent => boardContent;
+    public RectTransform TilesLayer => tilesLayer;
+    public RectTransform SlotsLayer => slotsLayer;
+    public bool IsUserDragging => isDragging || isPinching;
+    public bool HasUserPannedOrZoomed => userHasPannedOrZoomed;
+    public float AutoFitScale => autoFitScale;
+    public float ZoomScale => targetZoom;
+    public Vector2 PanOffset => panOffset;
 
     [SerializeField] private BoardSafeMargins boardSafeMargins = new BoardSafeMargins(48f, 48f, 230f, 136f);
 
@@ -126,14 +142,37 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
     private Vector2 rightTipDir;
     private float rightTipHalfExtent;
 
+    private bool hasTileBounds;
+    private float tileMinX, tileMaxX, tileMinY, tileMaxY;
+
+    private bool hasTargetBounds;
+    private float targetMinX, targetMaxX, targetMinY, targetMaxY;
+
+    private bool hasSlotBounds;
+    private float slotMinX, slotMaxX, slotMinY, slotMaxY;
+
+    private bool hasCombinedBounds;
     private float minX, maxX, minY, maxY;
+
     private bool userHasPannedOrZoomed;
+    private bool isDragging;
+    private float autoFitScale = 1f;
     private float currentZoom = 1f;
     private float targetZoom = 1f;
+    private Vector2 safeCenterOffset = Vector2.zero;
+    private Vector2 contentCenter = Vector2.zero;
+    private Vector2 panOffset = Vector2.zero;
     private Vector2 targetPan = Vector2.zero;
+    private Vector2 lastViewportSize = Vector2.zero;
 
     private float lastPinchDistance;
     private bool isPinching;
+
+    // Empty-felt double-tap detection
+    private Vector2 pointerDownPos;
+    private bool pointerMovedTooFarForTap;
+    private float lastTapUnscaledTime = -10f;
+    private Vector2 lastTapPos;
 
     private Vector2 shakeOffset = Vector2.zero;
     private Coroutine shakeRoutine;
@@ -142,7 +181,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
     {
         viewportRect = parentViewport;
 
-        // Add transparent raycast surface on viewport so 1-finger pan / pinch works anywhere on the felt
+        // Add transparent raycast surface on viewport so 1-finger pan / pinch / double-tap works anywhere on the felt
         Image hitArea = viewportRect.GetComponent<Image>();
         if (hitArea == null)
         {
@@ -158,7 +197,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         boardContent.anchorMax = new Vector2(0.5f, 0.5f);
         boardContent.pivot = new Vector2(0.5f, 0.5f);
         boardContent.sizeDelta = new Vector2(100f, 100f);
-        boardContent.anchoredPosition = Vector2.zero;
+        boardContent.anchoredPosition = ComputeSafeCenterOffset(boardSafeMargins);
 
         // Effects layer sits underneath tiles so shockwaves and dust ripples radiate beneath slammed tiles
         GameObject effectsObj = new GameObject("EffectsLayer");
@@ -175,6 +214,13 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         slotsObj.transform.SetParent(boardContent, false);
         slotsLayer = slotsObj.AddComponent<RectTransform>();
         slotsLayer.anchoredPosition = Vector2.zero;
+
+        safeCenterOffset = ComputeSafeCenterOffset(boardSafeMargins);
+        targetPan = safeCenterOffset;
+        if (viewportRect != null)
+        {
+            lastViewportSize = viewportRect.rect.size;
+        }
     }
 
     public void ClearBoard()
@@ -182,20 +228,54 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         CancelShuffle();
         foreach (GameObject go in spawnedTiles) Destroy(go);
         spawnedTiles.Clear();
-        ClearSlots();
+        ClearSlotsInternal(recomputeCamera: false);
 
+        hasTileBounds = false;
+        hasTargetBounds = false;
+        hasSlotBounds = false;
+        hasCombinedBounds = false;
+        tileMinX = tileMaxX = tileMinY = tileMaxY = 0f;
+        targetMinX = targetMaxX = targetMinY = targetMaxY = 0f;
+        slotMinX = slotMaxX = slotMinY = slotMaxY = 0f;
         minX = maxX = minY = maxY = 0f;
+
+        autoFitScale = 1f;
         currentZoom = 1f;
         targetZoom = 1f;
-        targetPan = Vector2.zero;
+        contentCenter = Vector2.zero;
+        safeCenterOffset = ComputeSafeCenterOffset(boardSafeMargins);
+        panOffset = Vector2.zero;
+        targetPan = safeCenterOffset;
         shakeOffset = Vector2.zero;
         LastPlacedTilePos = Vector2.zero;
         userHasPannedOrZoomed = false;
+        isDragging = false;
+        isPinching = false;
 
         if (boardContent != null)
         {
-            boardContent.anchoredPosition = Vector2.zero;
+            boardContent.anchoredPosition = safeCenterOffset;
             boardContent.localScale = Vector3.one;
+        }
+    }
+
+    public void CenterForShuffle()
+    {
+        Vector2 safeCenter = ComputeSafeCenterOffset(boardSafeMargins);
+        safeCenterOffset = safeCenter;
+        contentCenter = Vector2.zero;
+        autoFitScale = 1f;
+        targetZoom = 1f;
+        currentZoom = 1f;
+        panOffset = Vector2.zero;
+        targetPan = safeCenter;
+        userHasPannedOrZoomed = false;
+        isDragging = false;
+        isPinching = false;
+        if (boardContent != null)
+        {
+            boardContent.localScale = Vector3.one;
+            boardContent.anchoredPosition = safeCenter;
         }
     }
 
@@ -483,11 +563,15 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
     {
         foreach (GameObject go in spawnedTiles) Destroy(go);
         spawnedTiles.Clear();
-        ClearSlots();
+        ClearSlotsInternal(recomputeCamera: false);
+        hasTileBounds = false;
+        hasTargetBounds = false;
+        hasSlotBounds = false;
+        hasCombinedBounds = false;
+        tileMinX = tileMaxX = tileMinY = tileMaxY = 0f;
+        minX = maxX = minY = maxY = 0f;
 
         if (engine == null || engine.CenterTile == null) return;
-
-        minX = maxX = minY = maxY = 0f;
 
         // Place Center Tile
         RoatanMatchEngine.PlacedTile center = engine.CenterTile;
@@ -550,9 +634,175 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
             PlaceTileAlongArm(tile, isUpperArm: true, ref rightTipPos, ref rightTipDir, ref rightTipHalfExtent, isLast, slammedLastTile && isLast);
         }
 
-        if (!userHasPannedOrZoomed)
+        if (!userHasPannedOrZoomed && !IsUserDragging)
         {
             AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
+        }
+    }
+
+    // ==================== SHARED ONLINE BOARD RENDERING & BOUNDS ====================
+
+    /// <summary>
+    /// Converts a server-authoritative MoveDto (60x60 grid cell + Orientation) into local board
+    /// coordinates, Z rotation, and half-extents matching offline TileW x TileH visual fidelity.
+    /// </summary>
+    public static void ComputeOnlineMoveTransform(
+        MoveDto move,
+        out Vector2 pos,
+        out float rotZ,
+        out float halfW,
+        out float halfH)
+    {
+        pos = new Vector2((move.Col - 30) * OnlineGridCellSize, (30 - move.Row) * OnlineGridCellSize);
+        rotZ = 0f;
+        bool isHorizontal = false;
+
+        switch (move.Orientation)
+        {
+            case Orientation.HorizontalRight:
+                pos.x += OnlineGridCellSize * 0.5f;
+                rotZ = -90f;
+                isHorizontal = true;
+                break;
+            case Orientation.HorizontalLeft:
+                pos.x -= OnlineGridCellSize * 0.5f;
+                rotZ = 90f;
+                isHorizontal = true;
+                break;
+            case Orientation.VerticalUp:
+                pos.y += OnlineGridCellSize * 0.5f;
+                rotZ = 0f;
+                isHorizontal = false;
+                break;
+            case Orientation.VerticalDown:
+                pos.y -= OnlineGridCellSize * 0.5f;
+                rotZ = 180f;
+                isHorizontal = false;
+                break;
+            case Orientation.PerpendicularHorizontalFromBottom:
+            case Orientation.PerpendicularHorizontalFromTop:
+                rotZ = 90f;
+                isHorizontal = true;
+                break;
+            case Orientation.PerpendicularVerticalFromLeft:
+            case Orientation.PerpendicularVerticalFromRight:
+                rotZ = 0f;
+                isHorizontal = false;
+                break;
+        }
+
+        halfW = isHorizontal ? TileH * 0.5f : TileW * 0.5f;
+        halfH = isHorizontal ? TileW * 0.5f : TileH * 0.5f;
+    }
+
+    public void AddOnlineTile(MoveDto move, int innerPip, int outerPip, bool animate = true, bool recenterOnPlace = true)
+    {
+        if (move == null || tilesLayer == null) return;
+
+        ComputeOnlineMoveTransform(move, out Vector2 pos, out float rotZ, out float halfW, out float halfH);
+        if (animate) LastPlacedTilePos = pos;
+
+        Sprite sprite = RoatanVisualAssets.GetDominoSprite(outerPip, innerPip);
+        SpawnBoardTile(sprite, pos, rotZ, animate, slammed: false);
+        ExpandBounds(pos, halfW, halfH);
+
+        if (recenterOnPlace)
+        {
+            OnNewTilesPlaced(snapImmediately: false);
+        }
+        else if (!userHasPannedOrZoomed && !IsUserDragging)
+        {
+            AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
+        }
+    }
+
+    public void OnNewTilesPlaced(bool snapImmediately = false)
+    {
+        SyncCombinedBounds();
+        if (IsUserDragging && !snapImmediately)
+        {
+            RefreshAutoFitMetricsOnly();
+            return;
+        }
+
+        userHasPannedOrZoomed = false;
+        panOffset = Vector2.zero;
+        AutoFitCamera();
+
+        if (snapImmediately && boardContent != null)
+        {
+            currentZoom = targetZoom;
+            boardContent.localScale = Vector3.one * currentZoom;
+            boardContent.anchoredPosition = targetPan + shakeOffset;
+        }
+    }
+
+    public void SetOpenEndTargetMoves(IEnumerable<MoveDto> candidateMoves, bool allowAutoFit = true)
+    {
+        hasTargetBounds = false;
+        targetMinX = targetMaxX = targetMinY = targetMaxY = 0f;
+
+        if (candidateMoves != null)
+        {
+            foreach (MoveDto move in candidateMoves)
+            {
+                if (move == null) continue;
+                ComputeOnlineMoveTransform(move, out Vector2 pos, out _, out float halfW, out float halfH);
+                ExpandTargetBounds(pos, halfW + 7f, halfH + 7f);
+            }
+        }
+
+        SyncCombinedBounds();
+
+        if (allowAutoFit && !userHasPannedOrZoomed && !IsUserDragging)
+        {
+            AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
+        }
+    }
+
+    public void ShowOnlineMoveSlots(IReadOnlyList<MoveDto> moves, Action<MoveDto> onSlotClicked)
+    {
+        ClearSlotsInternal(recomputeCamera: false);
+        if (moves == null || moves.Count == 0 || slotsLayer == null)
+        {
+            SyncCombinedBounds();
+            if (!userHasPannedOrZoomed && !IsUserDragging)
+            {
+                AutoFitCamera();
+            }
+            return;
+        }
+
+        for (int i = 0; i < moves.Count; i++)
+        {
+            MoveDto move = moves[i];
+            if (move == null) continue;
+            MoveDto captured = move;
+            ComputeOnlineMoveTransform(move, out Vector2 pos, out float rotZ, out float halfW, out float halfH);
+            SpawnSlotVisual($"OnlineSlot_{i}", pos, rotZ, () => onSlotClicked?.Invoke(captured));
+            ExpandSlotBounds(pos, halfW + 7f, halfH + 7f);
+        }
+
+        SyncCombinedBounds();
+        if (!userHasPannedOrZoomed && !IsUserDragging)
+        {
+            AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
         }
     }
 
@@ -672,7 +922,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
     public void ShowEndSlots(bool showLeft, bool showRight)
     {
-        ClearSlots();
+        ClearSlotsInternal(recomputeCamera: false);
 
         if (showLeft)
         {
@@ -680,6 +930,8 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
             float rot;
             ComputeNextPlacement(isDouble: false, isUpperArm: false, leftTipPos, leftTipDir, leftTipHalfExtent, GetEffectiveMaxArmX(), out pos, out rot, out _, out _);
             SpawnSlot(BoardEnd.Left, pos, rot);
+            bool horiz = Mathf.Abs(Mathf.DeltaAngle(rot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(rot, -90f)) < 5f;
+            ExpandSlotBounds(pos, (horiz ? TileH : TileW) * 0.5f + 7f, (horiz ? TileW : TileH) * 0.5f + 7f);
         }
 
         if (showRight)
@@ -688,13 +940,49 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
             float rot;
             ComputeNextPlacement(isDouble: false, isUpperArm: true, rightTipPos, rightTipDir, rightTipHalfExtent, GetEffectiveMaxArmX(), out pos, out rot, out _, out _);
             SpawnSlot(BoardEnd.Right, pos, rot);
+            bool horiz = Mathf.Abs(Mathf.DeltaAngle(rot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(rot, -90f)) < 5f;
+            ExpandSlotBounds(pos, (horiz ? TileH : TileW) * 0.5f + 7f, (horiz ? TileW : TileH) * 0.5f + 7f);
+        }
+
+        SyncCombinedBounds();
+        if (!userHasPannedOrZoomed && !IsUserDragging)
+        {
+            AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
         }
     }
 
     public void ClearSlots()
     {
-        foreach (GameObject go in spawnedSlots) Destroy(go);
+        ClearSlotsInternal(recomputeCamera: true);
+    }
+
+    private void ClearSlotsInternal(bool recomputeCamera)
+    {
+        foreach (GameObject go in spawnedSlots)
+        {
+            if (go != null) Destroy(go);
+        }
         spawnedSlots.Clear();
+
+        hasSlotBounds = false;
+        slotMinX = slotMaxX = slotMinY = slotMaxY = 0f;
+        SyncCombinedBounds();
+
+        if (recomputeCamera)
+        {
+            if (!userHasPannedOrZoomed && !IsUserDragging)
+            {
+                AutoFitCamera();
+            }
+            else
+            {
+                RefreshAutoFitMetricsOnly();
+            }
+        }
     }
 
     public void SetSafeMargins(float left, float right, float top, float bottom)
@@ -705,16 +993,35 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
             Mathf.Max(0f, top),
             Mathf.Max(0f, bottom));
 
-        if (!userHasPannedOrZoomed)
+        safeCenterOffset = ComputeSafeCenterOffset(boardSafeMargins);
+
+        if (!userHasPannedOrZoomed && !IsUserDragging)
         {
             AutoFitCamera();
+        }
+        else
+        {
+            RefreshAutoFitMetricsOnly();
         }
     }
 
     public void RecenterBoard()
     {
+        RecenterBoard(playTapSound: false);
+    }
+
+    public void RecenterBoard(bool playTapSound)
+    {
+        isDragging = false;
+        isPinching = false;
         userHasPannedOrZoomed = false;
+        panOffset = Vector2.zero;
         AutoFitCamera();
+        if (playTapSound)
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+        }
+        BoardRecentered?.Invoke();
     }
 
     private float GetEffectiveMaxArmX()
@@ -864,7 +1171,13 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
     private void SpawnSlot(BoardEnd end, Vector2 pos, float rotZ)
     {
-        GameObject slotObj = new GameObject($"Slot_{end}");
+        BoardEnd capturedEnd = end;
+        SpawnSlotVisual($"Slot_{end}", pos, rotZ, () => EndSlotClicked?.Invoke(capturedEnd));
+    }
+
+    private void SpawnSlotVisual(string slotName, Vector2 pos, float rotZ, Action onClick)
+    {
+        GameObject slotObj = new GameObject(slotName);
         slotObj.transform.SetParent(slotsLayer, false);
         RectTransform rect = slotObj.AddComponent<RectTransform>();
         rect.sizeDelta = new Vector2(TileW + 14f, TileH + 14f);
@@ -880,8 +1193,7 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
         Button btn = slotObj.AddComponent<Button>();
         btn.targetGraphic = img;
-        BoardEnd capturedEnd = end;
-        btn.onClick.AddListener(() => EndSlotClicked?.Invoke(capturedEnd));
+        btn.onClick.AddListener(() => onClick?.Invoke());
 
         spawnedSlots.Add(slotObj);
         StartCoroutine(PulseSlot(rect));
@@ -943,37 +1255,240 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
 
     private void ExpandBounds(Vector2 pos, float halfW, float halfH)
     {
-        minX = Mathf.Min(minX, pos.x - halfW);
-        maxX = Mathf.Max(maxX, pos.x + halfW);
-        minY = Mathf.Min(minY, pos.y - halfH);
-        maxY = Mathf.Max(maxY, pos.y + halfH);
+        float x0 = pos.x - halfW;
+        float x1 = pos.x + halfW;
+        float y0 = pos.y - halfH;
+        float y1 = pos.y + halfH;
+
+        if (!hasTileBounds)
+        {
+            hasTileBounds = true;
+            tileMinX = x0;
+            tileMaxX = x1;
+            tileMinY = y0;
+            tileMaxY = y1;
+        }
+        else
+        {
+            tileMinX = Mathf.Min(tileMinX, x0);
+            tileMaxX = Mathf.Max(tileMaxX, x1);
+            tileMinY = Mathf.Min(tileMinY, y0);
+            tileMaxY = Mathf.Max(tileMaxY, y1);
+        }
+
+        SyncCombinedBounds();
+    }
+
+    private void ExpandTargetBounds(Vector2 pos, float halfW, float halfH)
+    {
+        float x0 = pos.x - halfW;
+        float x1 = pos.x + halfW;
+        float y0 = pos.y - halfH;
+        float y1 = pos.y + halfH;
+
+        if (!hasTargetBounds)
+        {
+            hasTargetBounds = true;
+            targetMinX = x0;
+            targetMaxX = x1;
+            targetMinY = y0;
+            targetMaxY = y1;
+        }
+        else
+        {
+            targetMinX = Mathf.Min(targetMinX, x0);
+            targetMaxX = Mathf.Max(targetMaxX, x1);
+            targetMinY = Mathf.Min(targetMinY, y0);
+            targetMaxY = Mathf.Max(targetMaxY, y1);
+        }
+    }
+
+    private void ExpandSlotBounds(Vector2 pos, float halfW, float halfH)
+    {
+        float x0 = pos.x - halfW;
+        float x1 = pos.x + halfW;
+        float y0 = pos.y - halfH;
+        float y1 = pos.y + halfH;
+
+        if (!hasSlotBounds)
+        {
+            hasSlotBounds = true;
+            slotMinX = x0;
+            slotMaxX = x1;
+            slotMinY = y0;
+            slotMaxY = y1;
+        }
+        else
+        {
+            slotMinX = Mathf.Min(slotMinX, x0);
+            slotMaxX = Mathf.Max(slotMaxX, x1);
+            slotMinY = Mathf.Min(slotMinY, y0);
+            slotMaxY = Mathf.Max(slotMaxY, y1);
+        }
+    }
+
+    private void SyncCombinedBounds()
+    {
+        hasCombinedBounds = false;
+        minX = maxX = minY = maxY = 0f;
+
+        if (hasTileBounds)
+        {
+            UnionBounds(tileMinX, tileMaxX, tileMinY, tileMaxY);
+        }
+        if (hasTargetBounds)
+        {
+            UnionBounds(targetMinX, targetMaxX, targetMinY, targetMaxY);
+        }
+        if (hasSlotBounds)
+        {
+            UnionBounds(slotMinX, slotMaxX, slotMinY, slotMaxY);
+        }
+    }
+
+    private void UnionBounds(float x0, float x1, float y0, float y1)
+    {
+        if (!hasCombinedBounds)
+        {
+            hasCombinedBounds = true;
+            minX = x0;
+            maxX = x1;
+            minY = y0;
+            maxY = y1;
+        }
+        else
+        {
+            minX = Mathf.Min(minX, x0);
+            maxX = Mathf.Max(maxX, x1);
+            minY = Mathf.Min(minY, y0);
+            maxY = Mathf.Max(maxY, y1);
+        }
+    }
+
+    private static Vector2 ComputeSafeCenterOffset(BoardSafeMargins margins)
+    {
+        return new Vector2(
+            (margins.Left - margins.Right) * 0.5f,
+            (margins.Bottom - margins.Top) * 0.5f);
+    }
+
+    /// <summary>
+    /// Shared geometric bounding-box centering and auto-fit scale computation for both offline and online boards.
+    /// </summary>
+    public static void ComputeAutoFitTransform(
+        float viewportWidth,
+        float viewportHeight,
+        BoardSafeMargins safeMargins,
+        float boundsMinX,
+        float boundsMaxX,
+        float boundsMinY,
+        float boundsMaxY,
+        bool hasBounds,
+        out float fitScale,
+        out Vector2 computedSafeCenter,
+        out Vector2 computedContentCenter,
+        out Vector2 centeredPan)
+    {
+        computedSafeCenter = ComputeSafeCenterOffset(safeMargins);
+
+        if (!hasBounds)
+        {
+            fitScale = 1f;
+            computedContentCenter = Vector2.zero;
+            centeredPan = computedSafeCenter;
+            return;
+        }
+
+        float effectiveW = viewportWidth > 10f ? viewportWidth : 1056f;
+        float effectiveH = viewportHeight > 10f ? viewportHeight : 1324f;
+        float safeW = Mathf.Max(260f, effectiveW - safeMargins.Left - safeMargins.Right);
+        float safeH = Mathf.Max(260f, effectiveH - safeMargins.Top - safeMargins.Bottom);
+
+        float contentW = Mathf.Max(240f, (boundsMaxX - boundsMinX) + 120f);
+        float contentH = Mathf.Max(240f, (boundsMaxY - boundsMinY) + 120f);
+
+        float rawFit = Mathf.Min(safeW / contentW, safeH / contentH);
+        fitScale = Mathf.Clamp(rawFit, 0.36f, 1.12f);
+
+        computedContentCenter = new Vector2((boundsMinX + boundsMaxX) * 0.5f, (boundsMinY + boundsMaxY) * 0.5f);
+        centeredPan = computedSafeCenter - computedContentCenter * fitScale;
+    }
+
+    private void RefreshAutoFitMetricsOnly()
+    {
+        if (viewportRect == null) return;
+        SyncCombinedBounds();
+
+        ComputeAutoFitTransform(
+            viewportRect.rect.width,
+            viewportRect.rect.height,
+            boardSafeMargins,
+            minX, maxX, minY, maxY,
+            hasCombinedBounds,
+            out autoFitScale,
+            out safeCenterOffset,
+            out contentCenter,
+            out _);
     }
 
     private void AutoFitCamera()
     {
         if (viewportRect == null) return;
+        SyncCombinedBounds();
 
-        float safeW = Mathf.Max(260f, viewportRect.rect.width - boardSafeMargins.Left - boardSafeMargins.Right);
-        float safeH = Mathf.Max(260f, viewportRect.rect.height - boardSafeMargins.Top - boardSafeMargins.Bottom);
+        ComputeAutoFitTransform(
+            viewportRect.rect.width,
+            viewportRect.rect.height,
+            boardSafeMargins,
+            minX, maxX, minY, maxY,
+            hasCombinedBounds,
+            out autoFitScale,
+            out safeCenterOffset,
+            out contentCenter,
+            out Vector2 centeredPan);
 
-        float contentW = Mathf.Max(240f, (maxX - minX) + 120f);
-        float contentH = Mathf.Max(240f, (maxY - minY) + 120f);
+        targetZoom = autoFitScale;
+        panOffset = Vector2.zero;
+        targetPan = centeredPan;
+    }
 
-        float fitZoom = Mathf.Min(safeW / contentW, safeH / contentH);
-        targetZoom = Mathf.Clamp(fitZoom, 0.42f, 1.12f);
+    private void RecomputeTargetPanFromManualControls()
+    {
+        float halfSpanX = Mathf.Max(700f, (maxX - minX) * targetZoom * 0.75f + 420f);
+        float halfSpanY = Mathf.Max(900f, (maxY - minY) * targetZoom * 0.75f + 460f);
+        panOffset.x = Mathf.Clamp(panOffset.x, -halfSpanX, halfSpanX);
+        panOffset.y = Mathf.Clamp(panOffset.y, -halfSpanY, halfSpanY);
+        targetPan = safeCenterOffset - contentCenter * targetZoom + panOffset;
+    }
 
-        // Shift center into the unobstructed safe-area rectangle (away from upper-flank nameplates and bottom HUD)
-        Vector2 safeCenterOffset = new Vector2(
-            (boardSafeMargins.Left - boardSafeMargins.Right) * 0.5f,
-            (boardSafeMargins.Bottom - boardSafeMargins.Top) * 0.5f);
-
-        Vector2 contentCenter = new Vector2((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
-        targetPan = safeCenterOffset - contentCenter * targetZoom;
+    private void OnDisable()
+    {
+        isDragging = false;
+        isPinching = false;
     }
 
     private void Update()
     {
         if (boardContent == null) return;
+
+        // Re-center cleanly if the viewport resolved its actual layout rect after initial activation/resize
+        if (viewportRect != null)
+        {
+            Vector2 currentVpSize = viewportRect.rect.size;
+            if (currentVpSize.x > 10f && currentVpSize.y > 10f &&
+                (Mathf.Abs(currentVpSize.x - lastViewportSize.x) > 1f || Mathf.Abs(currentVpSize.y - lastViewportSize.y) > 1f))
+            {
+                lastViewportSize = currentVpSize;
+                if (!userHasPannedOrZoomed && !IsUserDragging)
+                {
+                    AutoFitCamera();
+                }
+                else
+                {
+                    RefreshAutoFitMetricsOnly();
+                }
+            }
+        }
 
         if (Input.touchCount == 2)
         {
@@ -989,9 +1504,10 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
             else if (lastPinchDistance > 1f)
             {
                 float ratio = dist / lastPinchDistance;
-                targetZoom = Mathf.Clamp(targetZoom * ratio, 0.40f, 1.85f);
+                targetZoom = Mathf.Clamp(targetZoom * ratio, 0.34f, 1.85f);
                 lastPinchDistance = dist;
                 userHasPannedOrZoomed = true;
+                RecomputeTargetPanFromManualControls();
             }
         }
         else
@@ -1000,30 +1516,87 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         }
 
         float scroll = Input.mouseScrollDelta.y;
-        if (Mathf.Abs(scroll) > 0.01f)
+        if (Mathf.Abs(scroll) > 0.01f && viewportRect != null &&
+            RectTransformUtility.RectangleContainsScreenPoint(viewportRect, Input.mousePosition, null))
         {
-            targetZoom = Mathf.Clamp(targetZoom * (1f + scroll * 0.1f), 0.40f, 1.85f);
+            targetZoom = Mathf.Clamp(targetZoom * (1f + scroll * 0.1f), 0.34f, 1.85f);
             userHasPannedOrZoomed = true;
+            RecomputeTargetPanFromManualControls();
         }
 
-        currentZoom = Mathf.Lerp(currentZoom, targetZoom, Time.deltaTime * 10f);
+        float lerpFactor = 1f - Mathf.Exp(-12f * Time.deltaTime);
+        currentZoom = Mathf.Lerp(currentZoom, targetZoom, lerpFactor);
         boardContent.localScale = Vector3.one * currentZoom;
-        Vector2 smoothPan = Vector2.Lerp(boardContent.anchoredPosition - shakeOffset, targetPan, Time.deltaTime * 10f);
+        Vector2 smoothPan = Vector2.Lerp(boardContent.anchoredPosition - shakeOffset, targetPan, lerpFactor);
         boardContent.anchoredPosition = smoothPan + shakeOffset;
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (Input.touchCount >= 2)
+        {
+            pointerMovedTooFarForTap = true;
+            return;
+        }
+
+        pointerDownPos = eventData.position;
+        pointerMovedTooFarForTap = false;
     }
 
     public void OnBeginDrag(PointerEventData eventData)
     {
         if (Input.touchCount >= 2) return;
+        isDragging = true;
+        pointerMovedTooFarForTap = true;
         userHasPannedOrZoomed = true;
     }
 
     public void OnDrag(PointerEventData eventData)
     {
-        if (Input.touchCount >= 2 || boardContent == null) return;
+        if (Input.touchCount >= 2 || boardContent == null || viewportRect == null) return;
+        isDragging = true;
+        if (Vector2.Distance(eventData.position, pointerDownPos) > TapCancelDragDistancePx)
+        {
+            pointerMovedTooFarForTap = true;
+        }
         float canvasScale = viewportRect.lossyScale.x > 0.001f ? viewportRect.lossyScale.x : 1f;
-        targetPan += eventData.delta / canvasScale;
-        targetPan.x = Mathf.Clamp(targetPan.x, -700f, 700f);
-        targetPan.y = Mathf.Clamp(targetPan.y, -900f, 900f);
+        panOffset += eventData.delta / canvasScale;
+        RecomputeTargetPanFromManualControls();
+    }
+
+    public void OnEndDrag(PointerEventData eventData)
+    {
+        isDragging = false;
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        isDragging = false;
+
+        if (pointerMovedTooFarForTap || isPinching || Input.touchCount > 1)
+        {
+            return;
+        }
+
+        if (Vector2.Distance(eventData.position, pointerDownPos) > TapCancelDragDistancePx)
+        {
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        bool isDoubleTap = eventData.clickCount >= 2 ||
+                           ((now - lastTapUnscaledTime) <= DoubleTapMaxInterval &&
+                            Vector2.Distance(eventData.position, lastTapPos) <= DoubleTapMaxDistancePx);
+
+        if (isDoubleTap)
+        {
+            lastTapUnscaledTime = -10f;
+            RecenterBoard(playTapSound: true);
+        }
+        else
+        {
+            lastTapUnscaledTime = now;
+            lastTapPos = eventData.position;
+        }
     }
 }
