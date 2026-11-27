@@ -95,9 +95,10 @@ public class GameManager(IChatManager chatManager) : IGameManager
 
     public Game? GetForClient(IClient client)
     {
+        if (client?.User is null) return null;
         lock (games)
         {
-            return games.FirstOrDefault(g => g.Players.Any(p => p.Id == client.User!.Id));
+            return games.FirstOrDefault(g => g.Players.Any(p => p.Id == client.User.Id && !p.IsPermanentlyBot && !p.IsDisconnected));
         }
     }
 

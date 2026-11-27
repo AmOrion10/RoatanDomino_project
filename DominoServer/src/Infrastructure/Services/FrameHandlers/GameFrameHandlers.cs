@@ -306,17 +306,34 @@ public class GameFrameHandlers(
 
         Game? game = hasToken
             ? gameManager.FindRejoinableGame(req.MatchId, effectivePlayerId, req.ReconnectToken, out _)
-            : (authenticatedSameUser ? gameManager.FindRejoinableGameForUser(effectivePlayerId, req.MatchId, null, out _) : null);
+            : null;
+        if (game is null && authenticatedSameUser)
+        {
+            game = gameManager.FindRejoinableGameForUser(effectivePlayerId, req.MatchId, null, out _)
+                ?? gameManager.GetForClient(client);
+        }
 
+        Chat? leftGameChat = null;
         if (game is not null)
         {
             List<GamePlayer> snapshot = game.Players.ToList();
-            bool abandoned = hasToken
-                ? game.AbandonDisconnectedSeat(effectivePlayerId, req.ReconnectToken)
-                : (authenticatedSameUser && game.AbandonDisconnectedSeatByUserId(effectivePlayerId));
+            bool abandoned = hasToken && game.AbandonDisconnectedSeat(effectivePlayerId, req.ReconnectToken);
+            if (!abandoned && authenticatedSameUser)
+            {
+                abandoned = game.AbandonDisconnectedSeatByUserId(effectivePlayerId);
+            }
 
             if (abandoned)
             {
+                if (game.ChatId > 0)
+                {
+                    leftGameChat = chatManager.GetById(game.ChatId);
+                    if (leftGameChat is not null)
+                    {
+                        try { chatManager.ClientLeaveChat(client, leftGameChat.Id); } catch { }
+                    }
+                }
+
                 MatchForfeitResult? immediateForfeit = game.EvaluateImmediateForfeitAfterAbandon();
                 if (immediateForfeit is not null)
                 {
@@ -341,7 +358,13 @@ public class GameFrameHandlers(
             }
         }
 
-        await SendOkToClient(client, FrameCommandType.AbandonMatch);
+        List<MessageFrame> replyFrames = [];
+        if (leftGameChat is not null)
+        {
+            replyFrames.Add(MessageFrameBuilder.LeaveChatFrame(DtoBuilder.GetChatDto(leftGameChat)));
+        }
+        replyFrames.Add(MessageFrameBuilder.ResponseFrame(ResponseDto.Ok(), FrameCommandType.AbandonMatch));
+        await client.SendAsync(new NetworkFrame(replyFrames));
     }
 
     private async Task ReadyInGameCallback(MessageFrame frame, IClient client)

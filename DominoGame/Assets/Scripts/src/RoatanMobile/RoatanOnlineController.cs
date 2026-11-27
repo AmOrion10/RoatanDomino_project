@@ -71,6 +71,17 @@ public class RoatanOnlineController : MonoBehaviour
     // Header & status
     private TMP_Text titleLabel;
     private TMP_Text backBtnLabel;
+    private Image backBtnIconImg;
+    private Image backBtnOutlineImg;
+    private GameObject onlineMatchMenuOverlay;
+    private GameObject onlineMatchMenuMainPanel;
+    private GameObject onlineMatchAbandonConfirmPanel;
+    private Image onlineMenuSfxSwitchImg;
+    private TMP_Text onlineMenuSfxStatusLabel;
+    private Image onlineMenuHapticsSwitchImg;
+    private TMP_Text onlineMenuHapticsStatusLabel;
+    private Image onlineMenuGlowSwitchImg;
+    private TMP_Text onlineMenuGlowStatusLabel;
     private TMP_Text connectionBadgeText;
     private Image connectionBadgeBg;
     private GameObject onlineTopConnBadgeObj;
@@ -507,6 +518,11 @@ public class RoatanOnlineController : MonoBehaviour
     private bool isConnecting;
     private bool isSignedIn;
 
+    public bool IsInLiveOnlineMatch =>
+        onlineRoot != null && onlineRoot.activeSelf &&
+        onlineGameView != null && onlineGameView.activeSelf &&
+        !isSpectatingMatch;
+
     public void Initialize(RectTransform safeRoot, TMP_FontAsset font, Action returnHomeCallback, Action onRejoinEnteredMatchCallback = null)
     {
         uiFont = font;
@@ -515,6 +531,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         SyncCreateTableDefaultsFromSettings();
         BuildOnlineScreen(safeRoot);
+        BuildOnlineMatchMenuOverlay(safeRoot);
         BuildRejoinModal(safeRoot);
         BuildIncomingInviteModal(safeRoot);
         BuildInvitePlayersModal(safeRoot);
@@ -562,6 +579,7 @@ public class RoatanOnlineController : MonoBehaviour
         {
             onlineMatchSettingsBtnLabel.text = RoatanLocalization.T("settings");
         }
+        RefreshOnlineMatchMenuUI();
     }
 
     /// <summary>
@@ -750,6 +768,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     public void HideOnline()
     {
+        CloseOnlineMatchMenu();
         CancelPendingManualAuth();
         CancelPendingOAuthFlow();
         CancelOnlineShuffle();
@@ -3592,6 +3611,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnOnlineEndGame(EndGameDto dto)
     {
+        CloseOnlineMatchMenu();
         onlineTurnTimerActive = false;
         onlineIsBotControlled = false;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
@@ -3609,6 +3629,11 @@ public class RoatanOnlineController : MonoBehaviour
         {
             RoatanMatchSessionStore.ClearSession();
             pendingSavedSession = null;
+        }
+
+        if (onlineGameView == null || !onlineGameView.activeSelf)
+        {
+            return;
         }
 
         if (breakTriggered)
@@ -3914,6 +3939,14 @@ public class RoatanOnlineController : MonoBehaviour
         pendingSavedSession = null;
         rejoinModalActive = false;
         if (rejoinModal != null) rejoinModal.SetActive(false);
+
+        if (hubView != null && hubView.activeSelf && EnsureConnectedForRequest())
+        {
+            RequestLobbiesList();
+            RequestPlayerRoster();
+            RequestLeaderboard();
+            RequestTeamLeaderboard();
+        }
     }
 
     private void OnRejoinMatchResponse(ResponseObjectDto<RejoinMatchSnapshotDto> dto)
@@ -4491,22 +4524,9 @@ public class RoatanOnlineController : MonoBehaviour
         topRect.sizeDelta = new Vector2(0f, 102f);
         topRect.anchoredPosition = new Vector2(0f, -2f);
 
-        Button backBtn = CreatePillButton(topBar.transform, "BtnOnlineHome", "", new Color(0.05f, 0.12f, 0.19f, 0.92f), new Vector2(-426f, 0f), new Vector2(166f, 70f), 27, () =>
-        {
-            RoatanSoundFX.Instance?.PlayTap();
-            if (onlineGameView != null && onlineGameView.activeSelf && !isSpectatingMatch)
-            {
-                // Preserve saved session so the player has the full 60-second PLAY rejoin window
-                subscribedClient?.AddToSendQueue(MessageFrameBuilder.LeaveGameFrame());
-            }
-            else if (isSpectatingMatch)
-            {
-                LeaveSpectatingMatch();
-            }
-            HideOnline();
-            onReturnHome?.Invoke();
-        });
-        CreateIcon(backBtn.transform, "BackChev", RoatanVisualAssets.IconBackChevronSprite, Color.white, new Vector2(-56f, 0f), new Vector2(30f, 30f));
+        Button backBtn = CreatePillButton(topBar.transform, "BtnOnlineHome", "", new Color(0.05f, 0.12f, 0.19f, 0.92f), new Vector2(-426f, 0f), new Vector2(166f, 70f), 27, OnOnlineTopLeftNavClicked);
+        backBtnOutlineImg = CreateOutline(backBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.50f));
+        backBtnIconImg = CreateIcon(backBtn.transform, "BackChev", RoatanVisualAssets.IconBackChevronSprite, Color.white, new Vector2(-56f, 0f), new Vector2(30f, 30f));
         backBtnLabel = CreateText(backBtn.transform, "HomeTxt", "Home", 28, FontStyles.Bold, Color.white, new Vector2(16f, 0f), new Vector2(112f, 52f));
         backBtnLabel.raycastTarget = false;
 
@@ -5551,6 +5571,361 @@ public class RoatanOnlineController : MonoBehaviour
         sr.viewport = srRect;
     }
 
+    // ==================== ONLINE MATCH NAVIGATION DRAWER ====================
+
+    private void BuildOnlineMatchMenuOverlay(Transform safeRoot)
+    {
+        onlineMatchMenuOverlay = CreateStretchPanel(safeRoot, "OnlineMatchMenuOverlay", new Color(0f, 0f, 0f, 0.80f));
+
+        Button scrimBtn = onlineMatchMenuOverlay.AddComponent<Button>();
+        scrimBtn.transition = Selectable.Transition.None;
+        scrimBtn.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseOnlineMatchMenu();
+        });
+
+        GameObject card = CreateCard(onlineMatchMenuOverlay.transform, "OnlineMatchMenuCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(880f, 996f));
+        CreateOutline(card.transform, RoatanVisualAssets.BrightGold);
+
+        // ---- Main Online Match Menu Panel (NO Pause / Resume, NO offline timer settings) ----
+        onlineMatchMenuMainPanel = new GameObject("OnlineMainPanel");
+        onlineMatchMenuMainPanel.transform.SetParent(card.transform, false);
+        RectTransform mainRect = onlineMatchMenuMainPanel.AddComponent<RectTransform>();
+        mainRect.anchorMin = Vector2.zero;
+        mainRect.anchorMax = Vector2.one;
+        mainRect.offsetMin = Vector2.zero;
+        mainRect.offsetMax = Vector2.zero;
+
+        CreateIcon(onlineMatchMenuMainPanel.transform, "OnlineMenuIcon", RoatanVisualAssets.IconMenuSprite, RoatanVisualAssets.BrightGold, new Vector2(-356f, 430f), new Vector2(44f, 44f));
+        TMP_Text titleTxt = CreateText(onlineMatchMenuMainPanel.transform, "OnlineMenuTitle", "ONLINE MATCH MENU", 38, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(-28f, 430f), new Vector2(560f, 60f));
+        titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        CreateCircleButton(onlineMatchMenuMainPanel.transform, "BtnCloseOnlineMenu", "X", new Color(0.16f, 0.21f, 0.28f, 1f), new Vector2(368f, 430f), 74f, 34, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseOnlineMatchMenu();
+        });
+
+        GameObject liveBadge = CreateCard(onlineMatchMenuMainPanel.transform, "LiveMatchBadge", new Color(0.07f, 0.26f, 0.28f, 0.96f), new Vector2(0f, 354f), new Vector2(560f, 46f));
+        CreateOutline(liveBadge.transform, new Color(0.32f, 0.82f, 0.68f, 0.62f));
+        CreateText(liveBadge.transform, "LiveBadgeTxt", "LIVE MULTIPLAYER • SERVER TIMERS ACTIVE", 19, FontStyles.Bold, new Color(0.76f, 0.96f, 0.92f), Vector2.zero, new Vector2(536f, 36f));
+
+        // 1. Stay in Match (Primary Button)
+        Button stayInMatchBtn = CreatePillButton(onlineMatchMenuMainPanel.transform, "BtnOnlineStayInMatch", "Stay in Match", RoatanVisualAssets.VibrantGreen, new Vector2(0f, 258f), new Vector2(780f, 96f), 34, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseOnlineMatchMenu();
+        });
+        CreateOutline(stayInMatchBtn.transform, RoatanVisualAssets.BrightGold);
+
+        // 2. Local Client-Only Audio & Visual Toggles (SFX, Haptics, Playable Glow ONLY)
+        GameObject localCard = CreateCard(onlineMatchMenuMainPanel.transform, "OnlineLocalAudioVisualCard", new Color(0.06f, 0.17f, 0.25f, 0.97f), new Vector2(0f, -54f), new Vector2(780f, 436f));
+        CreateOutline(localCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
+        CreateIcon(localCard.transform, "LocalGear", RoatanVisualAssets.IconGearSprite, RoatanVisualAssets.BrightGold, new Vector2(-346f, 180f), new Vector2(30f, 30f));
+        TMP_Text localHdr = CreateText(localCard.transform, "LocalSettingsHdr", "AUDIO & VISUALS (LOCAL)", 24, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(20f, 180f), new Vector2(660f, 38f));
+        localHdr.alignment = TextAlignmentOptions.MidlineLeft;
+
+        CreateOnlineMatchToggleRow(
+            localCard.transform,
+            "RowOnlineSfx",
+            "SFX",
+            "Table clicks, shuffles & slams",
+            92f,
+            () =>
+            {
+                RoatanGameSettings.SetSfxEnabled(!RoatanGameSettings.SfxEnabled);
+                if (RoatanGameSettings.SfxEnabled) RoatanSoundFX.Instance?.PlayTap();
+            },
+            out onlineMenuSfxSwitchImg,
+            out onlineMenuSfxStatusLabel);
+
+        CreateOnlineMatchToggleRow(
+            localCard.transform,
+            "RowOnlineHaptics",
+            "Haptics",
+            "Turn & slam vibration feedback",
+            -14f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetHapticsEnabled(!RoatanGameSettings.HapticsEnabled);
+            },
+            out onlineMenuHapticsSwitchImg,
+            out onlineMenuHapticsStatusLabel);
+
+        CreateOnlineMatchToggleRow(
+            localCard.transform,
+            "RowOnlineGlow",
+            "Playable Glow",
+            "Gold highlight on legal tiles",
+            -120f,
+            () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetPlayableGlowEnabled(!RoatanGameSettings.PlayableGlowEnabled);
+            },
+            out onlineMenuGlowSwitchImg,
+            out onlineMenuGlowStatusLabel);
+
+        // 3. Abandon Match (Danger Button -> Explicit Confirmation)
+        Button abandonBtn = CreatePillButton(onlineMatchMenuMainPanel.transform, "BtnOnlineAbandonMatch", "", new Color(0.68f, 0.17f, 0.18f, 1f), new Vector2(0f, -384f), new Vector2(780f, 92f), 32, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            ShowOnlineAbandonConfirmation();
+        });
+        CreateOutline(abandonBtn.transform, new Color(1f, 0.68f, 0.64f, 0.80f));
+        CreateIcon(abandonBtn.transform, "AbandonExitIco", RoatanVisualAssets.IconDoorExitSprite, Color.white, new Vector2(-180f, 0f), new Vector2(36f, 36f));
+        TMP_Text abandonLbl = CreateText(abandonBtn.transform, "AbandonTxt", "Abandon Match", 32, FontStyles.Bold, Color.white, new Vector2(20f, 0f), new Vector2(340f, 56f));
+        abandonLbl.raycastTarget = false;
+
+        // ---- Abandon Online Match Confirmation Panel ----
+        onlineMatchAbandonConfirmPanel = new GameObject("OnlineAbandonConfirmPanel");
+        onlineMatchAbandonConfirmPanel.transform.SetParent(card.transform, false);
+        RectTransform confRect = onlineMatchAbandonConfirmPanel.AddComponent<RectTransform>();
+        confRect.anchorMin = Vector2.zero;
+        confRect.anchorMax = Vector2.one;
+        confRect.offsetMin = Vector2.zero;
+        confRect.offsetMax = Vector2.zero;
+
+        GameObject warnDisc = CreateCard(onlineMatchAbandonConfirmPanel.transform, "WarnDisc", new Color(0.56f, 0.15f, 0.16f, 1f), new Vector2(0f, 286f), new Vector2(116f, 116f));
+        CreateOutline(warnDisc.transform, RoatanVisualAssets.NotificationCoral);
+        CreateIcon(warnDisc.transform, "WarnIcon", RoatanVisualAssets.IconExclamationSprite, Color.white, Vector2.zero, new Vector2(62f, 62f));
+
+        CreateText(onlineMatchAbandonConfirmPanel.transform, "ConfirmTitle", "ABANDON ONLINE MATCH?", 40, FontStyles.Bold, RoatanVisualAssets.NotificationCoral, new Vector2(0f, 166f), new Vector2(780f, 62f));
+
+        GameObject msgCard = CreateCard(onlineMatchAbandonConfirmPanel.transform, "ConfirmMsgCard", RoatanVisualAssets.DeepNavyField, new Vector2(0f, 6f), new Vector2(760f, 206f));
+        CreateOutline(msgCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
+        CreateText(msgCard.transform, "ConfirmBody", "Abandon Online Match? Leaving now counts as a forfeit/abandonment.", 29, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(700f, 162f));
+
+        Button confirmStayBtn = CreatePillButton(onlineMatchAbandonConfirmPanel.transform, "BtnOnlineConfirmStay", "Stay", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -196f), new Vector2(740f, 96f), 34, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            HideOnlineAbandonConfirmation();
+        });
+        CreateOutline(confirmStayBtn.transform, RoatanVisualAssets.BrightGold);
+
+        Button confirmAbandonBtn = CreatePillButton(onlineMatchAbandonConfirmPanel.transform, "BtnOnlineConfirmAbandon", "Abandon Match", new Color(0.74f, 0.16f, 0.18f, 1f), new Vector2(0f, -318f), new Vector2(740f, 92f), 32, ConfirmAbandonOnlineMatch);
+        CreateOutline(confirmAbandonBtn.transform, new Color(1f, 0.72f, 0.68f, 0.85f));
+
+        onlineMatchAbandonConfirmPanel.SetActive(false);
+        onlineMatchMenuOverlay.SetActive(false);
+        RefreshOnlineMatchMenuUI();
+    }
+
+    private void CreateOnlineMatchToggleRow(
+        Transform parent,
+        string name,
+        string title,
+        string subtitle,
+        float posY,
+        UnityEngine.Events.UnityAction onToggle,
+        out Image switchImg,
+        out TMP_Text statusLabel)
+    {
+        Button rowBtn = CreatePillButton(parent, name, "", RoatanVisualAssets.DeepNavyField, new Vector2(0f, posY), new Vector2(724f, 90f), 25, onToggle);
+        CreateOutline(rowBtn.transform, new Color(0.28f, 0.46f, 0.58f, 0.48f));
+
+        TMP_Text titleTxt = CreateText(rowBtn.transform, "Title", title, 25, FontStyles.Bold, Color.white, new Vector2(-118f, 16f), new Vector2(440f, 34f));
+        titleTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        titleTxt.raycastTarget = false;
+
+        TMP_Text subTxt = CreateText(rowBtn.transform, "Sub", subtitle, 18, FontStyles.Normal, new Color(0.74f, 0.88f, 0.92f), new Vector2(-118f, -18f), new Vector2(440f, 28f));
+        subTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        subTxt.raycastTarget = false;
+
+        statusLabel = CreateText(rowBtn.transform, "Status", "ON", 22, FontStyles.Bold, new Color(0.32f, 0.92f, 0.58f), new Vector2(182f, 0f), new Vector2(120f, 40f));
+        statusLabel.alignment = TextAlignmentOptions.MidlineRight;
+        statusLabel.raycastTarget = false;
+
+        switchImg = CreateIcon(rowBtn.transform, "Switch", RoatanVisualAssets.IconToggleOnSprite, Color.white, new Vector2(298f, 0f), new Vector2(92f, 46f));
+    }
+
+    private void OnOnlineTopLeftNavClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (onlineGameView != null && onlineGameView.activeSelf)
+        {
+            if (isSpectatingMatch)
+            {
+                LeaveSpectatingMatch();
+            }
+            else
+            {
+                OpenOnlineMatchMenu();
+            }
+            return;
+        }
+
+        HideOnline();
+        onReturnHome?.Invoke();
+    }
+
+    private void RefreshOnlineTopLeftNavButton()
+    {
+        if (backBtnLabel == null) return;
+        bool inGame = onlineGameView != null && onlineGameView.activeSelf;
+        if (inGame && !isSpectatingMatch)
+        {
+            backBtnLabel.text = "Menu";
+            if (backBtnIconImg != null)
+            {
+                backBtnIconImg.sprite = RoatanVisualAssets.IconMenuSprite;
+                backBtnIconImg.color = RoatanVisualAssets.BrightGold;
+            }
+            if (backBtnOutlineImg != null)
+            {
+                backBtnOutlineImg.color = new Color(0.95f, 0.74f, 0.24f, 0.78f);
+            }
+        }
+        else if (inGame && isSpectatingMatch)
+        {
+            backBtnLabel.text = "Lobby";
+            if (backBtnIconImg != null)
+            {
+                backBtnIconImg.sprite = RoatanVisualAssets.IconBackChevronSprite;
+                backBtnIconImg.color = Color.white;
+            }
+            if (backBtnOutlineImg != null)
+            {
+                backBtnOutlineImg.color = new Color(0.32f, 0.48f, 0.62f, 0.50f);
+            }
+        }
+        else
+        {
+            backBtnLabel.text = "Home";
+            if (backBtnIconImg != null)
+            {
+                backBtnIconImg.sprite = RoatanVisualAssets.IconBackChevronSprite;
+                backBtnIconImg.color = Color.white;
+            }
+            if (backBtnOutlineImg != null)
+            {
+                backBtnOutlineImg.color = new Color(0.32f, 0.48f, 0.62f, 0.50f);
+            }
+        }
+    }
+
+    private void OpenOnlineMatchMenu()
+    {
+        if (onlineMatchMenuOverlay == null) return;
+        onlineTableTalkUI?.HideAllOverlays();
+        HideOnlineAbandonConfirmation();
+        RefreshOnlineMatchMenuUI();
+        onlineMatchMenuOverlay.transform.SetAsLastSibling();
+        onlineMatchMenuOverlay.SetActive(true);
+    }
+
+    private void CloseOnlineMatchMenu()
+    {
+        if (onlineMatchMenuOverlay != null)
+        {
+            onlineMatchMenuOverlay.SetActive(false);
+        }
+        HideOnlineAbandonConfirmation();
+    }
+
+    private void ShowOnlineAbandonConfirmation()
+    {
+        if (onlineMatchMenuMainPanel != null) onlineMatchMenuMainPanel.SetActive(false);
+        if (onlineMatchAbandonConfirmPanel != null) onlineMatchAbandonConfirmPanel.SetActive(true);
+    }
+
+    private void HideOnlineAbandonConfirmation()
+    {
+        if (onlineMatchAbandonConfirmPanel != null) onlineMatchAbandonConfirmPanel.SetActive(false);
+        if (onlineMatchMenuMainPanel != null) onlineMatchMenuMainPanel.SetActive(true);
+    }
+
+    private void ConfirmAbandonOnlineMatch()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        CloseOnlineMatchMenu();
+        if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
+        onlineTableTalkUI?.HideAllOverlays();
+        CancelOnlineShuffle();
+
+        onlineTurnTimerActive = false;
+        onlineIsAutoPassTurn = false;
+        onlineTurnTimeRemaining = 0f;
+        onlineTurnActionDispatched = false;
+        onlineIsBotControlled = false;
+        onlineActiveUserId = -1;
+        onlinePossibleMoves = null;
+        onlineSelectedDomino = null;
+        onlineHand.Clear();
+        ClearOnlineBoardVisuals();
+        if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
+        if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+        RefreshOnlineTakeoverIndicators();
+        ChatManager.Instance?.SetActiveRoundChatLocked(false);
+
+        RoatanMatchSessionStore.ActiveMatchSessionData savedSession = pendingSavedSession ?? RoatanMatchSessionStore.LoadValidSession();
+        int matchIdToAbandon = activeOnlineMatchId > 0
+            ? activeOnlineMatchId
+            : (savedSession != null ? savedSession.MatchId : (currentLobby != null ? currentLobby.Id : 0));
+        int lobbyIdToAbandon = currentLobby != null
+            ? currentLobby.Id
+            : (savedSession != null ? savedSession.LobbyId : matchIdToAbandon);
+        long playerIdToAbandon = subscribedClient?.User != null
+            ? subscribedClient.User.Id
+            : (savedSession != null ? savedSession.PlayerId : 0);
+        string reconnectTokenToAbandon = savedSession != null && (matchIdToAbandon <= 0 || savedSession.MatchId == matchIdToAbandon)
+            ? savedSession.ReconnectToken
+            : null;
+
+        if (subscribedClient != null)
+        {
+            subscribedClient.AddToSendQueue(MessageFrameBuilder.AbandonMatchFrame(new RejoinSessionRequestDto
+            {
+                MatchId = matchIdToAbandon,
+                LobbyId = lobbyIdToAbandon,
+                PlayerId = playerIdToAbandon,
+                ReconnectToken = reconnectTokenToAbandon
+            }));
+        }
+
+        RoatanMatchSessionStore.ClearSession();
+        pendingSavedSession = null;
+        rejoinModalActive = false;
+        if (rejoinModal != null) rejoinModal.SetActive(false);
+        activeOnlineMatchId = 0;
+        activeOnlineGameChatId = -1;
+        currentLobby = null;
+        localReady = false;
+
+        // Route directly back to the Online Multiplayer Lobby (never kicking a signed-in user to Home)
+        ShowSubView(hubView);
+        RefreshHubProfileHeader();
+        if (EnsureConnectedForRequest())
+        {
+            RequestLobbiesList();
+            RequestPlayerRoster();
+            RequestLeaderboard();
+            RequestTeamLeaderboard();
+        }
+        SetFeedback("Match abandoned — returned to Online Multiplayer Lobby.", RoatanVisualAssets.IslandGold);
+    }
+
+    private void RefreshOnlineMatchMenuUI()
+    {
+        ApplyOnlineMenuToggleVisual(onlineMenuSfxSwitchImg, onlineMenuSfxStatusLabel, RoatanGameSettings.SfxEnabled);
+        ApplyOnlineMenuToggleVisual(onlineMenuHapticsSwitchImg, onlineMenuHapticsStatusLabel, RoatanGameSettings.HapticsEnabled);
+        ApplyOnlineMenuToggleVisual(onlineMenuGlowSwitchImg, onlineMenuGlowStatusLabel, RoatanGameSettings.PlayableGlowEnabled);
+    }
+
+    private static void ApplyOnlineMenuToggleVisual(Image switchImg, TMP_Text statusLabel, bool isOn)
+    {
+        if (switchImg != null)
+        {
+            switchImg.sprite = isOn ? RoatanVisualAssets.IconToggleOnSprite : RoatanVisualAssets.IconToggleOffSprite;
+        }
+        if (statusLabel != null)
+        {
+            statusLabel.text = isOn ? "ON" : "OFF";
+            statusLabel.color = isOn ? new Color(0.32f, 0.92f, 0.58f) : new Color(0.74f, 0.82f, 0.88f);
+        }
+    }
+
     private void BuildRejoinModal(Transform safeRoot)
     {
         rejoinModal = CreateStretchPanel(safeRoot, "MatchRejoinModal", new Color(0f, 0f, 0f, 0.78f));
@@ -6059,12 +6434,14 @@ public class RoatanOnlineController : MonoBehaviour
         if (onlineTableTalkBtn != null) onlineTableTalkBtn.gameObject.SetActive(enteringGame && !isSpectatingMatch);
         if (!enteringGame)
         {
+            CloseOnlineMatchMenu();
             onlineTableTalkUI?.HideAllOverlays();
         }
         else
         {
             RefreshOnlineSettingsHud();
         }
+        RefreshOnlineTopLeftNavButton();
         if (onlineToastCardObj != null)
         {
             onlineToastCardObj.SetActive(!enteringGame);
@@ -7832,6 +8209,7 @@ public class RoatanOnlineController : MonoBehaviour
         {
             onlineLeaveSpectateBtn.gameObject.SetActive(isSpectatingMatch);
         }
+        RefreshOnlineTopLeftNavButton();
     }
 
     // ==================== PLAYER ACTION CARD & DIRECT CHALLENGES ====================
@@ -9150,7 +9528,7 @@ public class RoatanOnlineController : MonoBehaviour
     private void RefreshLocalizedTexts()
     {
         if (titleLabel != null) titleLabel.text = RoatanLocalization.T("online_title");
-        if (backBtnLabel != null) backBtnLabel.text = "Home";
+        RefreshOnlineTopLeftNavButton();
         if (connectBtnLabel != null) connectBtnLabel.text = RoatanLocalization.T("connect_retry");
         if (signInTabLabel != null) signInTabLabel.text = RoatanLocalization.T("sign_in");
         if (signInSubmitLabel != null) signInSubmitLabel.text = RoatanLocalization.T("sign_in");

@@ -1,4 +1,4 @@
-﻿using Application.Common;
+using Application.Common;
 using Application.Exceptions.Game;
 using Application.Interfaces;
 using Application.Interfaces.Managers;
@@ -22,7 +22,8 @@ public class GetAllClientsForGameQueryHandler(IClientManager clientManager, IGam
 
         foreach (IClient client in allClients)
         {
-            if (game.Players.Any(gp => gp.Id == client.User!.Id))
+            if (client.User is not null &&
+                game.Players.Any(gp => gp.Id == client.User.Id && !gp.IsPermanentlyBot && !gp.IsDisconnected))
             {
                 clientsInGame.Add(client);
             }

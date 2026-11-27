@@ -1335,6 +1335,7 @@ public class Game
         }
 
         player.ConvertToPermanentBot();
+        RefreshDisconnectForfeitTimers();
         BumpStateVersion();
         return true;
     }
@@ -1348,6 +1349,7 @@ public class Game
         }
 
         player.ConvertToPermanentBot();
+        RefreshDisconnectForfeitTimers();
         BumpStateVersion();
         return true;
     }

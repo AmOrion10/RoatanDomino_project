@@ -4,6 +4,7 @@ using Application.Interfaces;
 using Application.Interfaces.Managers;
 using Application.Messages.Commands.Game;
 using Application.Messages.Commands.User;
+using Application.Messages.Queries.Game;
 
 using CommonTests.Fixtures;
 
@@ -619,5 +620,110 @@ public class RoatanDisconnectRejoinTests
         Assert.Equal(6, endForfeit.PointsAwarded);
         Assert.Equal(6, gameB.TeamScores[0]);
         Assert.True(gameB.IsMatchOver);
+    }
+
+    [Fact]
+    public async Task LiveInMatch_AbandonMatchFrame_1v1ForfeitsImmediately_And2v2ConvertsSeatAndClearsLobbyPresence()
+    {
+        using ServiceProvider provider = BuildServerProvider(nameof(LiveInMatch_AbandonMatchFrame_1v1ForfeitsImmediately_And2v2ConvertsSeatAndClearsLobbyPresence));
+        ILobbyManager lobbyManager = provider.GetRequiredService<ILobbyManager>();
+        IGameManager gameManager = provider.GetRequiredService<IGameManager>();
+        IClientManager clientManager = provider.GetRequiredService<IClientManager>();
+        ITokenManager tokenManager = provider.GetRequiredService<ITokenManager>();
+        IMessageFrameHandler frameHandler = provider.GetRequiredService<IMessageFrameHandler>();
+
+        using IServiceScope scope = provider.CreateScope();
+        ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        IMessageDispatcher dispatcher = scope.ServiceProvider.GetRequiredService<IMessageDispatcher>();
+
+        GameFrameHandlers gameHandlers = scope.ServiceProvider.GetRequiredService<GameFrameHandlers>();
+        gameHandlers.RegisterHandlers(frameHandler);
+
+        // --- Case 1: Live 1v1 explicit AbandonMatch immediately forfeits and awards win ---
+        ClientMock stay1v1 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 50, "Stay1v1", elo: 1200);
+        ClientMock quit1v1 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 51, "Quit1v1", elo: 1200);
+
+        Lobby table1v1 = lobbyManager.CreateLobby(stay1v1, 2, true, "Live 1v1 Abandon", tableStyle: TableStyle.DRAW, matchFormat: MatchFormat.TWO_BEST);
+        lobbyManager.AddPlayerToLobby(quit1v1, table1v1.Id);
+        gameManager.CreateGameFromLobby(table1v1, seed: 77);
+        lobbyManager.DeleteLobby(table1v1.Id);
+
+        Game game1v1 = gameManager.GetById(table1v1.Id)!;
+        game1v1.DistributeDominoes();
+        game1v1.PlaceFirstDomino();
+
+        stay1v1.FramesSended.Clear();
+        quit1v1.FramesSended.Clear();
+        await frameHandler.HandleAsync(MessageFrameBuilder.AbandonMatchFrame(new RejoinSessionRequestDto
+        {
+            MatchId = game1v1.Id,
+            LobbyId = game1v1.LobbyId,
+            PlayerId = quit1v1.User!.Id
+        }), quit1v1);
+
+        Assert.True(game1v1.IsMatchOver);
+        Assert.Equal(MatchForfeitReason.InsufficientHumans, game1v1.ForfeitOutcome!.Reason);
+        Assert.Null(gameManager.GetById(game1v1.Id));
+        Assert.Null(gameManager.GetForClient(quit1v1));
+        Assert.Contains(quit1v1.FramesSended.SelectMany(nf => nf.Frames), f => f.SubCommandType == FrameCommandType.AbandonMatch);
+        Assert.Contains(stay1v1.FramesSended.SelectMany(nf => nf.Frames), f => f.CommandType == FrameCommandType.EndGame);
+
+        UserEntity stay1v1Db = await db.Users.AsNoTracking().FirstAsync(u => u.Id == stay1v1.User!.Id);
+        UserEntity quit1v1Db = await db.Users.AsNoTracking().FirstAsync(u => u.Id == quit1v1.User.Id);
+        Assert.Equal(1215, stay1v1Db.Elo);
+        Assert.Equal(1, stay1v1Db.Wins);
+        Assert.Equal(1185, quit1v1Db.Elo);
+        Assert.Equal(1, quit1v1Db.AbandonedMatches);
+
+        // --- Case 2: Live 2v2 explicit AbandonMatch converts seat to bot, stops broadcasting to abandoner, and allows lobby return ---
+        ClientMock a1 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 60, "PairA1", elo: 1200);
+        ClientMock b1 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 61, "PairB1", elo: 1200);
+        ClientMock a2 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 62, "PairA2", elo: 1200);
+        ClientMock b2 = await SeedAndConnectClientAsync(db, clientManager, tokenManager, 63, "PairB2", elo: 1200);
+
+        Lobby table2v2 = lobbyManager.CreateLobby(a1, 4, true, "Live 2v2 Abandon", tableStyle: TableStyle.BLOCK, matchFormat: MatchFormat.SIX_LOV);
+        lobbyManager.AddPlayerToLobby(b1, table2v2.Id);
+        lobbyManager.AddPlayerToLobby(a2, table2v2.Id);
+        lobbyManager.AddPlayerToLobby(b2, table2v2.Id);
+        gameManager.CreateGameFromLobby(table2v2, seed: 88);
+        lobbyManager.DeleteLobby(table2v2.Id);
+
+        Game game2v2 = gameManager.GetById(table2v2.Id)!;
+        game2v2.DistributeDominoes();
+        game2v2.PlaceFirstDomino();
+
+        b1.FramesSended.Clear();
+        await frameHandler.HandleAsync(MessageFrameBuilder.AbandonMatchFrame(new RejoinSessionRequestDto
+        {
+            MatchId = game2v2.Id,
+            LobbyId = game2v2.LobbyId,
+            PlayerId = b1.User!.Id
+        }), b1);
+
+        Assert.False(game2v2.IsMatchOver);
+        Assert.True(game2v2.Players.First(p => p.Id == b1.User.Id).IsPermanentlyBot);
+        Assert.False(game2v2.CanPlayerRejoinByUserId(b1.User.Id, out _));
+        Assert.Null(gameManager.GetForClient(b1));
+
+        List<IClient> activeClients = await dispatcher.Dispatch(new GetAllClientsForGameQuery(game2v2.Id));
+        Assert.DoesNotContain(activeClients, c => c.User!.Id == b1.User.Id);
+        Assert.Equal(3, activeClients.Count);
+
+        UserEntity b1Db = await db.Users.AsNoTracking().FirstAsync(u => u.Id == b1.User.Id);
+        Assert.Equal(1185, b1Db.Elo);
+        Assert.Equal(1, b1Db.AbandonedMatches);
+
+        // Partner b2 also abandons -> Full-Pair Abandonment triggers immediate 6-0 forfeit victory for Pair A!
+        await frameHandler.HandleAsync(MessageFrameBuilder.AbandonMatchFrame(new RejoinSessionRequestDto
+        {
+            MatchId = game2v2.Id,
+            LobbyId = game2v2.LobbyId,
+            PlayerId = b2.User!.Id
+        }), b2);
+
+        Assert.True(game2v2.IsMatchOver);
+        Assert.Equal(MatchForfeitReason.FullPairAbandoned, game2v2.ForfeitOutcome!.Reason);
+        Assert.Equal(6, game2v2.ForfeitOutcome.PointsAwarded);
+        Assert.Null(gameManager.GetById(game2v2.Id));
     }
 }
