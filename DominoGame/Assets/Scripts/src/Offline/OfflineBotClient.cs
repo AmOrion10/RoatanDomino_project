@@ -26,6 +26,10 @@ public class OfflineBotClient : IClient
     private static readonly string[] BotNames = { "Anthony", "Patrik", "Astor" };
 
     public MessageFrameEventHandler EventHandlers { get; } = new MessageFrameEventHandler();
+    public bool IsConnected { get; private set; }
+#pragma warning disable CS0067
+    public event Action Disconnected;
+#pragma warning restore CS0067
     public UserDto User { get; }
     public List<FriendDto> Friends { get; } = new List<FriendDto>();
     public List<FriendRequestDto> FriendRequests { get; } = new List<FriendRequestDto>();
@@ -95,10 +99,12 @@ public class OfflineBotClient : IClient
     public void Start()
     {
         cts = new CancellationTokenSource();
+        IsConnected = true;
     }
 
     public void Stop()
     {
+        IsConnected = false;
         if (cts != null)
         {
             cts.Cancel();

@@ -1,5 +1,6 @@
 using Application;
 using Application.Common;
+using Application.Exceptions;
 using Application.Interfaces;
 using Application.Interfaces.Repositories;
 using Application.Messages.Commands.User;
@@ -7,13 +8,21 @@ using Application.Messages.Queries.Chat;
 
 using Domain;
 
+using DominoCommon.com.domino.common.Scripts.Networking;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.User;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.NetworkFrame;
 
+using Infrastructure.ExtensionMethods;
 using Infrastructure.Services.Managers;
+
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Newtonsoft.Json;
 
 namespace Infrastructure.Services.FrameHandlers;
 
@@ -23,8 +32,11 @@ public class LoggingFrameHandlers(
     ResetPasswordManager resetPasswordManager,
     SocialAuthService socialAuthService,
     PresenceService presenceService,
-    IUserRepository userRepository) : BaseFrameHandlers
+    IUserRepository userRepository,
+    ILogger<LoggingFrameHandlers>? logger = null) : BaseFrameHandlers
 {
+    private readonly ILogger<LoggingFrameHandlers> log = logger ?? NullLogger<LoggingFrameHandlers>.Instance;
+
     public override void RegisterHandlers(IMessageFrameHandler handler)
     {
         handler.RegisterHandler(FrameCommandType.Registration, RegistrationCallback, needToBeLoggedIn: false);
@@ -40,39 +52,278 @@ public class LoggingFrameHandlers(
 
     private async Task RegistrationCallback(MessageFrame frame, IClient client)
     {
-        RegistrationDto dto = frame.GetObjectFromMessage<RegistrationDto>();
-        await dispatcher.Dispatch(new CreateUserCommand
+        RegistrationDto? dto;
+        try
         {
-            Login = dto.Login,
-            Password = dto.Password,
-            Email = dto.Email,
-            Birthdate = dto.Birthdate
-        });
-        await SendOkToClient(client, frame.CommandType);
-        await presenceService.BroadcastRosterAsync(excludeClientId: client.Id);
+            dto = frame.GetObjectFromMessage<RegistrationDto>();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
+        {
+            log.LogWarning(ex, "Manual registration rejected due to malformed payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.InvalidEmailFormat,
+                "Invalid registration request. Please check your details and try again.");
+            return;
+        }
+
+        if (dto is null)
+        {
+            log.LogWarning("Manual registration rejected due to empty payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.InvalidEmailFormat,
+                "Invalid registration request. Please check your details and try again.");
+            return;
+        }
+
+        string safeLogin = dto.Login?.Trim() ?? string.Empty;
+        log.LogInformation("Manual registration requested: clientId={ClientId}, login={Login}", client.Id, safeLogin);
+
+        try
+        {
+            await dispatcher.Dispatch(new CreateUserCommand
+            {
+                Login = dto.Login ?? string.Empty,
+                Password = dto.Password ?? string.Empty,
+                Email = dto.Email ?? string.Empty,
+                Birthdate = dto.Birthdate ?? string.Empty
+            });
+
+            await SendOkToClient(client, frame.CommandType);
+            log.LogInformation("Manual registration succeeded: clientId={ClientId}, login={Login}", client.Id, safeLogin);
+        }
+        catch (BaseApplicationException ex)
+        {
+            log.LogWarning(
+                "Manual registration rejected: clientId={ClientId}, login={Login}, errorType={ErrorType}, reason={Reason}",
+                client.Id,
+                safeLogin,
+                ex.ToErrorType(),
+                ex.Message);
+            await SendAuthFailureAsync(client, frame.CommandType, ex.ToErrorType(), ex.Message);
+            return;
+        }
+        catch (DbUpdateException ex)
+        {
+            (ErrorTypes errType, string errMsg) = ClassifyRegistrationDatabaseError(ex);
+            log.LogError(
+                ex,
+                "Manual registration database write failed: clientId={ClientId}, login={Login}, errorType={ErrorType}",
+                client.Id,
+                safeLogin,
+                errType);
+            await SendAuthFailureAsync(client, frame.CommandType, errType, errMsg);
+            return;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(
+                ex,
+                "Manual registration failed unexpectedly: clientId={ClientId}, login={Login}",
+                client.Id,
+                safeLogin);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.Unknown,
+                "Unable to create account right now due to a server error. Please try again.");
+            return;
+        }
+
+        await SafeBroadcastRosterAsync(client.Id);
     }
 
     private async Task ConnexionCallback(MessageFrame frame, IClient client)
     {
-        LoggingDto dto = frame.GetObjectFromMessage<LoggingDto>();
-        Tuple<User, Guid> userAndGuid = await dispatcher.Dispatch(new LoginUserCommand
+        LoggingDto? dto;
+        try
         {
-            Login = dto.Login,
-            Password = dto.Password,
-            Client = client
-        });
-        ResponseObjectDto<ConnectionResponseDto> response = DtoBuilder.GetConnectionResponseDto(userAndGuid);
-        await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
-        await presenceService.BroadcastRosterAsync(excludeClientId: client.Id);
+            dto = frame.GetObjectFromMessage<LoggingDto>();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
+        {
+            log.LogWarning(ex, "Manual sign-in rejected due to malformed payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.WrongLoggingOrPassword,
+                "Invalid sign-in request. Please enter your username or email and password.");
+            return;
+        }
+
+        if (dto is null)
+        {
+            log.LogWarning("Manual sign-in rejected due to empty payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.WrongLoggingOrPassword,
+                "Please enter your username or email and password.");
+            return;
+        }
+
+        string safeIdentifier = dto.Login?.Trim() ?? string.Empty;
+        log.LogInformation("Manual sign-in requested: clientId={ClientId}, identifier={Identifier}", client.Id, safeIdentifier);
+
+        try
+        {
+            Tuple<User, Guid> userAndGuid = await dispatcher.Dispatch(new LoginUserCommand
+            {
+                Login = dto.Login ?? string.Empty,
+                Password = dto.Password ?? string.Empty,
+                Client = client
+            });
+            ResponseObjectDto<ConnectionResponseDto> response = DtoBuilder.GetConnectionResponseDto(userAndGuid);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
+            log.LogInformation(
+                "Manual sign-in succeeded: clientId={ClientId}, userId={UserId}, login={Login}",
+                client.Id,
+                userAndGuid.Item1.Id,
+                userAndGuid.Item1.Login);
+        }
+        catch (BaseApplicationException ex)
+        {
+            log.LogWarning(
+                "Manual sign-in rejected: clientId={ClientId}, identifier={Identifier}, errorType={ErrorType}, reason={Reason}",
+                client.Id,
+                safeIdentifier,
+                ex.ToErrorType(),
+                ex.Message);
+            await SendAuthFailureAsync(client, frame.CommandType, ex.ToErrorType(), ex.Message);
+            return;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(
+                ex,
+                "Manual sign-in failed unexpectedly: clientId={ClientId}, identifier={Identifier}",
+                client.Id,
+                safeIdentifier);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.Unknown,
+                "Unable to sign in right now due to a server error. Please try again.");
+            return;
+        }
+
+        await SafeBroadcastRosterAsync(client.Id);
     }
 
     private async Task SocialAuthCallback(MessageFrame frame, IClient client)
     {
-        SocialAuthDto dto = frame.GetObjectFromMessage<SocialAuthDto>();
-        Tuple<User, Guid> userAndGuid = await socialAuthService.SignInClientAsync(dto, client);
-        ResponseObjectDto<ConnectionResponseDto> response = DtoBuilder.GetConnectionResponseDto(userAndGuid);
-        await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
-        await presenceService.BroadcastRosterAsync(excludeClientId: client.Id);
+        SocialAuthDto? dto;
+        try
+        {
+            dto = frame.GetObjectFromMessage<SocialAuthDto>();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
+        {
+            log.LogWarning(ex, "Social sign-in rejected due to malformed payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.WrongLoggingOrPassword,
+                "Invalid social sign-in request. Please try again.");
+            return;
+        }
+
+        if (dto is null)
+        {
+            log.LogWarning("Social sign-in rejected due to empty payload: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.WrongLoggingOrPassword,
+                "Invalid social sign-in request. Please try again.");
+            return;
+        }
+
+        try
+        {
+            Tuple<User, Guid> userAndGuid = await socialAuthService.SignInClientAsync(dto, client);
+            ResponseObjectDto<ConnectionResponseDto> response = DtoBuilder.GetConnectionResponseDto(userAndGuid);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
+        }
+        catch (BaseApplicationException ex)
+        {
+            log.LogWarning(
+                "Social sign-in rejected: clientId={ClientId}, provider={Provider}, errorType={ErrorType}, reason={Reason}",
+                client.Id,
+                dto.Provider,
+                ex.ToErrorType(),
+                ex.Message);
+            await SendAuthFailureAsync(client, frame.CommandType, ex.ToErrorType(), ex.Message);
+            return;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(
+                ex,
+                "Social sign-in failed unexpectedly: clientId={ClientId}, provider={Provider}",
+                client.Id,
+                dto.Provider);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.Unknown,
+                "Social sign-in failed due to a server error. Please try again.");
+            return;
+        }
+
+        await SafeBroadcastRosterAsync(client.Id);
+    }
+
+    private async Task SendAuthFailureAsync(IClient client, FrameCommandType commandType, ErrorTypes errorType, string message)
+    {
+        try
+        {
+            ResponseDto errorDto = ResponseDto.Error(errorType, message);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(errorDto, commandType)));
+        }
+        catch (Exception sendEx)
+        {
+            log.LogWarning(
+                sendEx,
+                "Failed to send auth error response [{CommandType}] to client {ClientId}",
+                commandType,
+                client.Id);
+        }
+    }
+
+    private async Task SafeBroadcastRosterAsync(int excludeClientId)
+    {
+        try
+        {
+            await presenceService.BroadcastRosterAsync(excludeClientId: excludeClientId);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Roster broadcast failed after auth action for client {ClientId}", excludeClientId);
+        }
+    }
+
+    private static (ErrorTypes ErrorType, string Message) ClassifyRegistrationDatabaseError(DbUpdateException ex)
+    {
+        string details = (ex.InnerException?.Message ?? ex.Message) ?? string.Empty;
+        if (details.Contains("Duplicate entry", StringComparison.OrdinalIgnoreCase) ||
+            details.Contains("UNIQUE constraint", StringComparison.OrdinalIgnoreCase))
+        {
+            if (details.Contains("email", StringComparison.OrdinalIgnoreCase))
+            {
+                return (ErrorTypes.UserAlreadyExist, "An account with this email address already exists. Please sign in instead.");
+            }
+            if (details.Contains("login", StringComparison.OrdinalIgnoreCase))
+            {
+                return (ErrorTypes.UserAlreadyExist, "That username is already taken. Please choose another username.");
+            }
+            return (ErrorTypes.UserAlreadyExist, "An account with that email or username already exists.");
+        }
+
+        return (ErrorTypes.Unknown, "Unable to save your account right now. Please try again.");
     }
 
     private async Task GetPlayerRosterCallback(MessageFrame frame, IClient client)

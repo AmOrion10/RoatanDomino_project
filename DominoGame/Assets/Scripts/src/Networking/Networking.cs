@@ -6,7 +6,17 @@ public class Networking : MonoBehaviour
 {
     public event Action ConnectionEvent;
     public static Networking Instance { get; private set; }
-    public bool IsConnected { get; private set; }
+    private volatile bool isConnected;
+    public bool IsConnected
+    {
+        get
+        {
+            if (!isConnected || client == null) return false;
+            if (IsOfflineMode) return ActiveOfflineClient != null && ActiveOfflineClient.IsConnected;
+            return client.IsConnected;
+        }
+        private set => isConnected = value;
+    }
     public bool IsOfflineMode { get; private set; }
     public OfflineBotClient ActiveOfflineClient { get; private set; }
 
@@ -91,6 +101,7 @@ public class Networking : MonoBehaviour
 
         IsOfflineMode = false;
         client = onlineClient;
+        IsConnected = onlineClient != null && onlineClient.IsConnected;
 
         if (ChatManager.Instance != null)
         {
@@ -106,9 +117,13 @@ public class Networking : MonoBehaviour
     {
         StopOfflineMode();
 
-        if (onlineClient != null && IsConnected)
+        if (onlineClient != null)
         {
-            try { onlineClient.Stop(); } catch { }
+            onlineClient.Disconnected -= OnOnlineClientDisconnected;
+            if (onlineClient.IsConnected || isConnected)
+            {
+                try { onlineClient.Stop(); } catch { }
+            }
         }
 
         if (!RoatanOnlineController.TryResolveServerEndpoint(
@@ -148,12 +163,13 @@ public class Networking : MonoBehaviour
             onlineClient = new Client(wsUri);
         }
 
+        onlineClient.Disconnected += OnOnlineClientDisconnected;
         client = onlineClient;
 
         try
         {
             client.Start();
-            IsConnected = true;
+            IsConnected = client.IsConnected;
         }
         catch (Exception ex)
         {
@@ -166,6 +182,17 @@ public class Networking : MonoBehaviour
             ChatManager.Instance.RefreshClient();
         }
 
+        NotifyConnectionChanged();
+    }
+
+    private void OnOnlineClientDisconnected()
+    {
+        if (IsOfflineMode)
+        {
+            return;
+        }
+
+        IsConnected = false;
         NotifyConnectionChanged();
     }
 

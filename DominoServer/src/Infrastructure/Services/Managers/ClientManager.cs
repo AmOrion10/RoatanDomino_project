@@ -87,12 +87,24 @@ public class ClientManager(IServiceScopeFactory serviceScopeFactory, ITokenManag
 
                 if (networkFrame.TokenClient != tokenManager.GetTokenForClient(client))
                 {
+                    logger.LogWarning(
+                        "Rejected frame(s) from client {ClientId} due to session token mismatch (frameCount={FrameCount}).",
+                        client.Id,
+                        networkFrame.Frames.Count);
                     ResponseDto dto = new()
                     {
                         OkResult = false,
-                        ErrorType = ErrorTypes.InvalidTokenClient
+                        ErrorType = ErrorTypes.InvalidTokenClient,
+                        ErrorMessage = "Your session expired. Please reconnect and try again."
                     };
-                    await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(dto, FrameCommandType.Response)));
+                    List<MessageFrame> errorFrames = networkFrame.Frames
+                        .Select(f => MessageFrameBuilder.ResponseFrame(dto, f.CommandType))
+                        .ToList();
+                    if (errorFrames.Count == 0)
+                    {
+                        errorFrames.Add(MessageFrameBuilder.ResponseFrame(dto, FrameCommandType.Response));
+                    }
+                    await client.SendAsync(new NetworkFrame(errorFrames));
                     continue;
                 }
 

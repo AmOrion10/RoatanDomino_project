@@ -14,8 +14,7 @@ public class UserEntity
 
     public string Email { get; set; }
 
-    [DatabaseGenerated(DatabaseGeneratedOption.Computed)]
-    public DateTime DateSignup { get; set; }
+    public DateTime DateSignup { get; set; } = DateTime.UtcNow;
 
     public DateTime? DateLastLogin { get; set; }
 

@@ -24,6 +24,28 @@ using UnityEngine;
 public class Client : IClient
 {
     public MessageFrameEventHandler EventHandlers { get; } = new();
+    public event Action Disconnected;
+
+    public bool IsConnected
+    {
+        get
+        {
+            if (!running) return false;
+            if (useWebSocket)
+            {
+                return webSocket != null && webSocket.State == WebSocketState.Open;
+            }
+
+            try
+            {
+                return tcpClient != null && tcpClient.Connected;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
 
     public UserDto User { get; private set; }
     public List<FriendDto> Friends { get; private set; } = new();
@@ -48,6 +70,8 @@ public class Client : IClient
     private readonly Queue<NetworkFrame> queue = new();
     private readonly SemaphoreSlim sendSignal = new(0);
     private volatile bool running;
+    private int intentionalStop;
+    private int disconnectedNotified;
     private Task sendingLoopTask;
     private Task receivingLoopTask;
 
@@ -72,19 +96,44 @@ public class Client : IClient
 
     public void Start()
     {
+        Interlocked.Exchange(ref intentionalStop, 0);
+        Interlocked.Exchange(ref disconnectedNotified, 0);
         running = true;
 
-        if (useWebSocket)
+        try
         {
-            StartWebSocket();
+            if (useWebSocket)
+            {
+                StartWebSocket();
+            }
+            else
+            {
+                StartTcp();
+            }
         }
-        else
+        catch
         {
-            StartTcp();
+            running = false;
+            throw;
         }
 
         sendingLoopTask = Task.Run(StartSendingLoopAsync);
         receivingLoopTask = Task.Run(StartReceivingLoopAsync);
+    }
+
+    private void NotifyDisconnectedIfUnexpected()
+    {
+        running = false;
+        if (Volatile.Read(ref intentionalStop) != 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref disconnectedNotified, 1) == 0)
+        {
+            try { sendSignal.Release(); } catch { }
+            try { Disconnected?.Invoke(); } catch { }
+        }
     }
 
     private void StartWebSocket()
@@ -171,6 +220,10 @@ public class Client : IClient
                 Debug.LogError($"Error inside receiving loop : {ex}");
             }
         }
+        finally
+        {
+            NotifyDisconnectedIfUnexpected();
+        }
     }
 
     private void DispatchReceivedFrame(NetworkFrame networkFrame)
@@ -178,7 +231,15 @@ public class Client : IClient
         foreach (MessageFrame frame in networkFrame.Frames)
         {
             Debug.Log($"Received of type : {frame.CommandType} and subtype : {frame.SubCommandType}");
-            CacheResults(frame);
+            try
+            {
+                CacheResults(frame);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"CacheResults failed for {frame.CommandType}/{frame.SubCommandType}: {ex.Message}");
+            }
+
             if (MainThread.Instance != null)
             {
                 MainThread.Instance.AddActionToQueue(() => EventHandlers.MessageFrameReceive(frame));
@@ -305,6 +366,7 @@ public class Client : IClient
             {
                 Debug.LogError($"Error inside sending loop : {ex}");
             }
+            NotifyDisconnectedIfUnexpected();
         }
     }
 
@@ -328,6 +390,7 @@ public class Client : IClient
 
     public void Stop()
     {
+        Interlocked.Exchange(ref intentionalStop, 1);
         running = false;
         try { sendSignal.Release(); } catch { }
 
@@ -426,7 +489,11 @@ public class Client : IClient
         byte[] buffer = NetworkFrameProcess.Encode(frame);
         if (useWebSocket)
         {
-            if (webSocket == null || webSocket.State != WebSocketState.Open) return;
+            if (webSocket == null || webSocket.State != WebSocketState.Open)
+            {
+                NotifyDisconnectedIfUnexpected();
+                return;
+            }
             await webSocket.SendAsync(
                 new ArraySegment<byte>(buffer),
                 WebSocketMessageType.Binary,
@@ -448,10 +515,13 @@ public class Client : IClient
     private void SetUser(MessageFrame frame)
     {
         ResponseObjectDto<ConnectionResponseDto> dto = frame.GetObjectFromMessage<ResponseObjectDto<ConnectionResponseDto>>();
-        if (!dto.OkResult) return;
+        if (dto == null || !dto.OkResult || dto.Object == null) return;
 
         User = dto.Object.User;
-        userToken = new Guid(dto.Object.Token);
+        if (!string.IsNullOrWhiteSpace(dto.Object.Token) && Guid.TryParse(dto.Object.Token, out Guid parsedToken))
+        {
+            userToken = parsedToken;
+        }
     }
 
     private static bool ValidateServerCertificate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)

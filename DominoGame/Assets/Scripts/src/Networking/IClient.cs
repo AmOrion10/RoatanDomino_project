@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Friends;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.User;
@@ -7,6 +8,8 @@ using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 public interface IClient
 {
     MessageFrameEventHandler EventHandlers { get; }
+    bool IsConnected { get; }
+    event Action Disconnected;
 
     // Can be null if not connected
     UserDto User { get; } 

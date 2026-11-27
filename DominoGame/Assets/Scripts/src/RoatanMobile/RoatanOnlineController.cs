@@ -128,6 +128,13 @@ public class RoatanOnlineController : MonoBehaviour
     private TMP_Text signOutBtnLabel;
     private TMP_Text quickRankedLabel;
 
+    // Manual Auth (Register / Sign In) timeout & retry state
+    private const float ManualAuthTimeoutSeconds = 15f;
+    private Coroutine manualAuthTimeoutCoroutine;
+    private int manualAuthAttemptSequence;
+    private bool manualAuthInFlight;
+    private bool manualAuthIsRegistration;
+
     // OAuth Account Chooser & Browser Wait Modal
     private const float OAuthFocusReturnTimeoutSeconds = 15f;
     private const float OAuthRedeemTimeoutSeconds = 15f;
@@ -610,6 +617,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnDestroy()
     {
+        CancelPendingManualAuth();
         CancelPendingOAuthFlow();
         RoatanLocalization.LanguageChanged -= RefreshLocalizedTexts;
         RoatanGameSettings.SettingsChanged -= OnOnlineGameSettingsChanged;
@@ -710,10 +718,11 @@ public class RoatanOnlineController : MonoBehaviour
         else
         {
             ShowSubView(authView);
+            CancelPendingManualAuth();
             ClearAuthError();
             SetAuthButtonsInteractable(true);
             SetServerSettingsExpanded(false);
-            if (Networking.Instance != null && !Networking.Instance.IsConnected && !isConnecting)
+            if (Networking.Instance != null && !IsLiveOnlineSocketConnected() && !isConnecting)
             {
                 AttemptServerConnect();
             }
@@ -740,6 +749,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     public void HideOnline()
     {
+        CancelPendingManualAuth();
         CancelPendingOAuthFlow();
         CancelOnlineShuffle();
         ChatManager.Instance?.SetActiveRoundChatLocked(false);
@@ -969,8 +979,15 @@ public class RoatanOnlineController : MonoBehaviour
         SubscribeToCurrentClient();
         RefreshConnectionBadge();
 
-        if (Networking.Instance != null && Networking.Instance.IsConnected)
+        if (IsLiveOnlineSocketConnected())
         {
+            if (authErrorBannerObj != null && authErrorBannerObj.activeSelf &&
+                authErrorBannerText != null &&
+                authErrorBannerText.text.StartsWith("Not connected to server", StringComparison.OrdinalIgnoreCase))
+            {
+                ClearAuthError();
+            }
+
             SetFeedback(RoatanLocalization.T("server_connected"), RoatanVisualAssets.PalmGreen);
             if (waitingForConnectToCheckRejoin && pendingSavedSession != null)
             {
@@ -981,6 +998,14 @@ public class RoatanOnlineController : MonoBehaviour
         else
         {
             waitingForConnectToCheckRejoin = false;
+            if (manualAuthInFlight)
+            {
+                bool wasRegistration = manualAuthIsRegistration;
+                FailPendingManualAuth(wasRegistration
+                    ? "Disconnected from server while creating account. Please try again."
+                    : "Disconnected from server while signing in. Please try again.");
+                return;
+            }
             if (oauthCodeSubmitted)
             {
                 FailPendingOAuthFlow("Connection lost while finishing sign-in. Please try again.");
@@ -992,6 +1017,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void SubmitLogin()
     {
+        if (manualAuthInFlight) return;
         RoatanSoundFX.Instance?.PlayTap();
         ClearAuthError();
 
@@ -1009,22 +1035,29 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
-        if (!EnsureConnectedForRequest())
+        if (!IsLiveOnlineSocketConnected())
         {
-            ShowAuthError("Unable to reach server. Tap [Edit] above to check your Server URL.");
+            RefreshConnectionBadge();
+            if (!isConnecting)
+            {
+                AttemptServerConnect();
+            }
+            ShowAuthError("Not connected to server — reconnecting...");
+            SetFeedback("Not connected to server — reconnecting...", RoatanVisualAssets.IslandGold);
             return;
         }
 
+        BeginManualAuthRequest(isRegistration: false);
         subscribedClient.AddToSendQueue(MessageFrameBuilder.ConnectionFrame(new LoggingDto
         {
             Login = login,
             Password = pass
         }));
-        SetFeedback("Signing in...", RoatanVisualAssets.IslandGold);
     }
 
     private void SubmitRegister()
     {
+        if (manualAuthInFlight) return;
         RoatanSoundFX.Instance?.PlayTap();
         ClearAuthError();
 
@@ -1039,12 +1072,19 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
-        if (!EnsureConnectedForRequest())
+        if (!IsLiveOnlineSocketConnected())
         {
-            ShowAuthError("Unable to reach server. Tap [Edit] above to check your Server URL.");
+            RefreshConnectionBadge();
+            if (!isConnecting)
+            {
+                AttemptServerConnect();
+            }
+            ShowAuthError("Not connected to server — reconnecting...");
+            SetFeedback("Not connected to server — reconnecting...", RoatanVisualAssets.IslandGold);
             return;
         }
 
+        BeginManualAuthRequest(isRegistration: true);
         subscribedClient.AddToSendQueue(MessageFrameBuilder.RegistrationFrame(new RegistrationDto
         {
             Email = email,
@@ -1052,7 +1092,58 @@ public class RoatanOnlineController : MonoBehaviour
             Password = pass,
             Birthdate = birth
         }));
-        SetFeedback("Creating account...", RoatanVisualAssets.IslandGold);
+    }
+
+    private void BeginManualAuthRequest(bool isRegistration)
+    {
+        CancelPendingOAuthFlow(clearFeedback: false);
+        CancelPendingManualAuth(clearFeedback: false);
+
+        int attemptId = ++manualAuthAttemptSequence;
+        manualAuthInFlight = true;
+        manualAuthIsRegistration = isRegistration;
+        SetAuthButtonsInteractable(false);
+        SetFeedback(isRegistration ? "Creating account..." : "Signing in...", RoatanVisualAssets.IslandGold);
+        manualAuthTimeoutCoroutine = StartCoroutine(ManualAuthTimeoutCoroutine(attemptId, isRegistration));
+    }
+
+    private void CancelPendingManualAuth(bool clearFeedback = false)
+    {
+        manualAuthAttemptSequence++;
+        if (manualAuthTimeoutCoroutine != null)
+        {
+            StopCoroutine(manualAuthTimeoutCoroutine);
+            manualAuthTimeoutCoroutine = null;
+        }
+        manualAuthInFlight = false;
+        manualAuthIsRegistration = false;
+        SetAuthButtonsInteractable(true);
+        if (clearFeedback)
+        {
+            ClearFeedback();
+        }
+    }
+
+    private void FailPendingManualAuth(string errorMessage)
+    {
+        CancelPendingManualAuth(clearFeedback: true);
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            ShowAuthError(errorMessage);
+            SetFeedback(errorMessage, RoatanVisualAssets.SunsetCoral);
+        }
+    }
+
+    private IEnumerator ManualAuthTimeoutCoroutine(int attemptId, bool isRegistration)
+    {
+        yield return new WaitForSecondsRealtime(ManualAuthTimeoutSeconds);
+        if (attemptId == manualAuthAttemptSequence && manualAuthInFlight && !isSignedIn)
+        {
+            string timeoutMsg = isRegistration
+                ? "Account creation timed out. Check server logs and try again."
+                : "Sign-in timed out. Check server logs and try again.";
+            FailPendingManualAuth(timeoutMsg);
+        }
     }
 
     private void SubmitSocialAuth(string provider)
@@ -1060,7 +1151,8 @@ public class RoatanOnlineController : MonoBehaviour
         RoatanSoundFX.Instance?.PlayTap();
         ClearAuthError();
 
-        // Always cancel any prior pending OAuth wait/poll/redeem flow immediately so retrying never stays stuck.
+        // Always cancel any prior pending manual auth or OAuth wait/poll/redeem flow immediately so retrying never stays stuck.
+        CancelPendingManualAuth(clearFeedback: false);
         CancelPendingOAuthFlow(clearFeedback: true);
 
         if (!EnsureConnectedForRequest())
@@ -1652,6 +1744,7 @@ public class RoatanOnlineController : MonoBehaviour
     private void SubmitLogout()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        CancelPendingManualAuth(clearFeedback: false);
         CancelPendingOAuthFlow(clearFeedback: true);
         if (subscribedClient != null)
         {
@@ -1901,10 +1994,29 @@ public class RoatanOnlineController : MonoBehaviour
         RequestPlayerRoster();
     }
 
+    private bool IsLiveOnlineSocketConnected()
+    {
+        if (Networking.Instance == null || Networking.Instance.IsOfflineMode)
+        {
+            return false;
+        }
+
+        IClient activeClient = Networking.Instance.GetClient();
+        if (activeClient != null && subscribedClient != activeClient)
+        {
+            SubscribeToCurrentClient();
+        }
+
+        return Networking.Instance.IsConnected
+            && subscribedClient != null
+            && subscribedClient.IsConnected;
+    }
+
     private bool EnsureConnectedForRequest()
     {
-        if (Networking.Instance == null || !Networking.Instance.IsConnected || subscribedClient == null)
+        if (!IsLiveOnlineSocketConnected())
         {
+            RefreshConnectionBadge();
             SetFeedback(RoatanLocalization.T("server_offline"), RoatanVisualAssets.SunsetCoral);
             return false;
         }
@@ -1915,7 +2027,8 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnLoginResponse(ResponseDto dto)
     {
-        if (dto.OkResult)
+        CancelPendingManualAuth(clearFeedback: true);
+        if (dto != null && dto.OkResult)
         {
             CompleteSignInSuccess(loginUserInput != null ? loginUserInput.text : string.Empty);
         }
@@ -1930,7 +2043,7 @@ public class RoatanOnlineController : MonoBehaviour
     private void OnSocialAuthResponse(ResponseDto dto)
     {
         CancelPendingOAuthFlow(clearFeedback: true);
-        if (dto.OkResult)
+        if (dto != null && dto.OkResult)
         {
             CompleteSignInSuccess("Player");
         }
@@ -1944,6 +2057,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void CompleteSignInSuccess(string fallbackName)
     {
+        CancelPendingManualAuth();
         CancelPendingOAuthFlow();
         isSignedIn = true;
         ClearAuthError();
@@ -2234,12 +2348,16 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnRegisterResponse(ResponseDto dto)
     {
-        if (dto.OkResult)
+        CancelPendingManualAuth(clearFeedback: true);
+        if (dto != null && dto.OkResult)
         {
             ClearAuthError();
-            SetFeedback("Account created! You can now Sign In.", RoatanVisualAssets.PalmGreen);
             SelectAuthTab(isSignIn: true);
-            loginUserInput.text = regUserInput.text;
+            if (loginUserInput != null && regUserInput != null)
+            {
+                loginUserInput.text = regUserInput.text;
+            }
+            SetFeedback("Account created! You can now Sign In.", RoatanVisualAssets.PalmGreen);
         }
         else
         {
@@ -5896,6 +6014,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void SelectAuthTab(bool isSignIn)
     {
+        CancelPendingManualAuth(clearFeedback: true);
         ClearAuthError();
         signInPanel.SetActive(isSignIn);
         registerPanel.SetActive(!isSignIn);
@@ -9009,6 +9128,7 @@ public class RoatanOnlineController : MonoBehaviour
     {
         if (feedbackToast == null) return;
         feedbackToast.text = string.Empty;
+        if (onlineToastCardObj != null) onlineToastCardObj.SetActive(false);
     }
 
     // ==================== SERVER ENDPOINT & URL NORMALIZATION ====================

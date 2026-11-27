@@ -62,6 +62,7 @@ public class UserRepository(ApplicationDbContext dbContext, INationalityReposito
             Email = trimmedEmail,
             Login = trimmedLogin,
             Password = PasswordHasher.Hash(password),
+            DateSignup = DateTime.UtcNow,
             Birthdate = birthdate,
             Elo = DominoCommon.com.domino.common.Scripts.Enums.RoatanRankTierHelper.DefaultElo,
             AuthProvider = string.IsNullOrWhiteSpace(user.AuthProvider) ? "Email" : user.AuthProvider
@@ -369,6 +370,7 @@ public class UserRepository(ApplicationDbContext dbContext, INationalityReposito
             Email = trimmedEmail,
             Login = candidateLogin,
             Password = PasswordHasher.Hash(generatedSecret),
+            DateSignup = DateTime.UtcNow,
             Birthdate = new DateOnly(2000, 1, 1),
             Score = 1000,
             Elo = DominoCommon.com.domino.common.Scripts.Enums.RoatanRankTierHelper.DefaultElo,

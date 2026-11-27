@@ -119,6 +119,7 @@ public class BaseStepsDefinition
         ClientMock client = CreateClientMockLoggedIn(clientId);
         User user = await GetService<IUserRepository>().Create(new User(client.User!.Email, client.User!.Login), "GoodPassword8", DateOnly.MinValue);
         client.User!.Id = user.Id;
+        client.User!.DateSignup = user.DateSignup;
         Clients.Add(client);
         GetService<IClientManager>().HandleNewClient(client);
         GetService<IChatManager>().ClientJoinChat(client, GetService<IChatManager>().GlobalChatId);

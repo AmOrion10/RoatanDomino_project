@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
@@ -10,6 +11,10 @@ using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
 public class ClientMock : IClient
 {
     public MessageFrameEventHandler EventHandlers { get; } = new();
+    public bool IsConnected { get; private set; }
+#pragma warning disable CS0067
+    public event Action Disconnected;
+#pragma warning restore CS0067
 
     public UserDto User { get; } = new()
     {
@@ -26,12 +31,12 @@ public class ClientMock : IClient
 
     public void Start()
     {
-        
+        IsConnected = true;
     }
 
     public void Stop()
     {
-        
+        IsConnected = false;
     }
 
     public void AddToSendQueue(MessageFrame frame)

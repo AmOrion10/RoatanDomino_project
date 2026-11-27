@@ -558,160 +558,191 @@ public class Program
 
     private static async Task SeedReferenceDataIfNeededAsync(IServiceProvider services, ILogger logger)
     {
-        try
+        const int maxAttempts = 5;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            using IServiceScope scope = services.CreateScope();
-            ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            await db.Database.EnsureCreatedAsync();
-
-            if (db.Database.IsRelational())
+            try
             {
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN avatar_url TEXT NULL"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN auth_provider VARCHAR(32) NULL"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN elo INT NOT NULL DEFAULT 1000"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN wins INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN losses INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN win_assists INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN total_moves INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN optimal_moves INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN average_turn_seconds DOUBLE NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN online_matches_last_7_days INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN last_online_match_utc DATETIME NULL"); } catch { }
+                using IServiceScope scope = services.CreateScope();
+                ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                bool isRelational = db.Database.IsRelational();
+                await db.Database.EnsureCreatedAsync();
 
-                try
+                if (isRelational)
                 {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS Teams (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            name VARCHAR(64) NOT NULL,
-                            tag VARCHAR(8) NOT NULL,
-                            team_elo INT NOT NULL DEFAULT 1000,
-                            team_wins INT NOT NULL DEFAULT 0,
-                            team_losses INT NOT NULL DEFAULT 0,
-                            max_members INT NOT NULL DEFAULT 12,
-                            join_policy INT NOT NULL DEFAULT 0,
-                            min_elo INT NOT NULL DEFAULT 100,
-                            activity_requirement INT NOT NULL DEFAULT 0,
-                            created_at_utc DATETIME NOT NULL
-                        )");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS TeamMembers (
-                            team_id BIGINT NOT NULL,
-                            user_id BIGINT NOT NULL,
-                            role INT NOT NULL DEFAULT 0,
-                            joined_at_utc DATETIME NOT NULL,
-                            PRIMARY KEY (team_id, user_id),
-                            UNIQUE KEY UX_TeamMembers_UserId (user_id)
-                        )");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS TeamJoinRequests (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            team_id BIGINT NOT NULL,
-                            user_id BIGINT NOT NULL,
-                            created_at_utc DATETIME NOT NULL,
-                            UNIQUE KEY UX_TeamJoinRequests_TeamUser (team_id, user_id)
-                        )");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS TeamInvites (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            team_id BIGINT NOT NULL,
-                            invited_user_id BIGINT NOT NULL,
-                            invited_by_user_id BIGINT NOT NULL,
-                            created_at_utc DATETIME NOT NULL,
-                            UNIQUE KEY UX_TeamInvites_TeamInvited (team_id, invited_user_id)
-                        )");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS TeamChallenges (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            challenger_team_id BIGINT NOT NULL,
-                            target_team_id BIGINT NOT NULL,
-                            game_mode INT NOT NULL DEFAULT 0,
-                            variant INT NOT NULL DEFAULT 0,
-                            table_id INT NOT NULL DEFAULT 0,
-                            table_code VARCHAR(32) NOT NULL DEFAULT '',
-                            status INT NOT NULL DEFAULT 0,
-                            created_utc DATETIME NOT NULL
-                        )");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync("UPDATE Teams SET max_members = 6 WHERE max_members > 6");
-                }
-                catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS SocialChatMessages (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            channel_type INT NOT NULL DEFAULT 0,
-                            team_id BIGINT NULL,
-                            sender_user_id BIGINT NOT NULL,
-                            recipient_user_id BIGINT NULL,
-                            body VARCHAR(1000) NOT NULL,
-                            sent_utc DATETIME NOT NULL
-                        )");
-                }
-                catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN abandoned_matches INT NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges MODIFY COLUMN target_team_id BIGINT NULL"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN is_open_board TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN min_opponent_team_elo INT NOT NULL DEFAULT 100"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN require_full_human_squad TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN expires_utc DATETIME NULL"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN play_deadline_utc DATETIME NULL"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN team_a_checked_in TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
-                try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN team_b_checked_in TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
-                try
-                {
-                    await db.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS TeamChallengeEndorsements (
-                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                            challenge_id BIGINT NOT NULL,
-                            team_id BIGINT NOT NULL,
-                            user_id BIGINT NOT NULL,
-                            username VARCHAR(64) NOT NULL,
-                            created_utc DATETIME NOT NULL,
-                            UNIQUE KEY UX_TeamChallengeEndorsements_ChUser (challenge_id, user_id)
-                        )");
-                }
-                catch { }
-            }
-
-            if (!await db.Dominos.AnyAsync())
-            {
-                List<DominoEntity> tiles = [];
-                for (short i = 0; i < 7; i++)
-                {
-                    for (short j = i; j < 7; j++)
+                    try
                     {
-                        tiles.Add(new DominoEntity { Side1 = i, Side2 = j });
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS Avatars (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                image LONGBLOB NOT NULL
+                            )");
                     }
+                    catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users MODIFY COLUMN date_signup DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)"); }
+                    catch
+                    {
+                        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users MODIFY COLUMN date_signup DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"); } catch { }
+                    }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN avatar_url TEXT NULL"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN auth_provider VARCHAR(32) NULL"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN elo INT NOT NULL DEFAULT 1000"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN wins INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN losses INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN win_assists INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN total_moves INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN optimal_moves INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN average_turn_seconds DOUBLE NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN online_matches_last_7_days INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN last_online_match_utc DATETIME NULL"); } catch { }
+
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS Teams (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                name VARCHAR(64) NOT NULL,
+                                tag VARCHAR(8) NOT NULL,
+                                team_elo INT NOT NULL DEFAULT 1000,
+                                team_wins INT NOT NULL DEFAULT 0,
+                                team_losses INT NOT NULL DEFAULT 0,
+                                max_members INT NOT NULL DEFAULT 12,
+                                join_policy INT NOT NULL DEFAULT 0,
+                                min_elo INT NOT NULL DEFAULT 100,
+                                activity_requirement INT NOT NULL DEFAULT 0,
+                                created_at_utc DATETIME NOT NULL
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS TeamMembers (
+                                team_id BIGINT NOT NULL,
+                                user_id BIGINT NOT NULL,
+                                role INT NOT NULL DEFAULT 0,
+                                joined_at_utc DATETIME NOT NULL,
+                                PRIMARY KEY (team_id, user_id),
+                                UNIQUE KEY UX_TeamMembers_UserId (user_id)
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS TeamJoinRequests (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                team_id BIGINT NOT NULL,
+                                user_id BIGINT NOT NULL,
+                                created_at_utc DATETIME NOT NULL,
+                                UNIQUE KEY UX_TeamJoinRequests_TeamUser (team_id, user_id)
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS TeamInvites (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                team_id BIGINT NOT NULL,
+                                invited_user_id BIGINT NOT NULL,
+                                invited_by_user_id BIGINT NOT NULL,
+                                created_at_utc DATETIME NOT NULL,
+                                UNIQUE KEY UX_TeamInvites_TeamInvited (team_id, invited_user_id)
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS TeamChallenges (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                challenger_team_id BIGINT NOT NULL,
+                                target_team_id BIGINT NOT NULL,
+                                game_mode INT NOT NULL DEFAULT 0,
+                                variant INT NOT NULL DEFAULT 0,
+                                table_id INT NOT NULL DEFAULT 0,
+                                table_code VARCHAR(32) NOT NULL DEFAULT '',
+                                status INT NOT NULL DEFAULT 0,
+                                created_utc DATETIME NOT NULL
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync("UPDATE Teams SET max_members = 6 WHERE max_members > 6");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS SocialChatMessages (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                channel_type INT NOT NULL DEFAULT 0,
+                                team_id BIGINT NULL,
+                                sender_user_id BIGINT NOT NULL,
+                                recipient_user_id BIGINT NULL,
+                                body VARCHAR(1000) NOT NULL,
+                                sent_utc DATETIME NOT NULL
+                            )");
+                    }
+                    catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN abandoned_matches INT NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges MODIFY COLUMN target_team_id BIGINT NULL"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN is_open_board TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN min_opponent_team_elo INT NOT NULL DEFAULT 100"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN require_full_human_squad TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN expires_utc DATETIME NULL"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN play_deadline_utc DATETIME NULL"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN team_a_checked_in TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TeamChallenges ADD COLUMN team_b_checked_in TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS TeamChallengeEndorsements (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                challenge_id BIGINT NOT NULL,
+                                team_id BIGINT NOT NULL,
+                                user_id BIGINT NOT NULL,
+                                username VARCHAR(64) NOT NULL,
+                                created_utc DATETIME NOT NULL,
+                                UNIQUE KEY UX_TeamChallengeEndorsements_ChUser (challenge_id, user_id)
+                            )");
+                    }
+                    catch { }
                 }
-                await db.Dominos.AddRangeAsync(tiles);
-                await db.SaveChangesAsync();
-                logger.LogInformation("Seeded {count} standard domino tiles into database.", tiles.Count);
+
+                if (!await db.Dominos.AnyAsync())
+                {
+                    List<DominoEntity> tiles = [];
+                    for (short i = 0; i < 7; i++)
+                    {
+                        for (short j = i; j < 7; j++)
+                        {
+                            tiles.Add(new DominoEntity { Side1 = i, Side2 = j });
+                        }
+                    }
+                    await db.Dominos.AddRangeAsync(tiles);
+                    await db.SaveChangesAsync();
+                    logger.LogInformation("Seeded {count} standard domino tiles into database.", tiles.Count);
+                }
+
+                logger.LogInformation("Database schema ready (relational={IsRelational}).", isRelational);
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Skipping automatic database seeding: {message}", ex.Message);
+            catch (Exception ex) when (attempt < maxAttempts)
+            {
+                logger.LogWarning(
+                    "Database initialization attempt {Attempt}/{MaxAttempts} failed ({Message}); retrying in 2s...",
+                    attempt,
+                    maxAttempts,
+                    ex.Message);
+                await Task.Delay(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Database initialization failed after {MaxAttempts} attempts.", maxAttempts);
+            }
         }
     }
 
