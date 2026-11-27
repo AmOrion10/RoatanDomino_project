@@ -244,7 +244,8 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         float audioDurationSeconds,
         int playerCount,
         List<GameObject> spawnedTracker,
-        Action<string> onStatusUpdate = null)
+        Action<string> onStatusUpdate = null,
+        float minDurationSeconds = 4.0f)
     {
         if (targetLayer == null) yield break;
 
@@ -258,10 +259,11 @@ public class RoatanBoardView : MonoBehaviour, IBeginDragHandler, IDragHandler
         }
 
         const int totalTiles = 28;
-        float clampedTotal = Mathf.Clamp(audioDurationSeconds > 0.1f ? audioDurationSeconds : 5.0f, 4.0f, 6.5f);
-        float scatterDur = 0.35f;
-        float dealDur = 0.85f;
-        float mixDur = Mathf.Max(2.4f, clampedTotal - scatterDur - dealDur);
+        float clampedMin = Mathf.Clamp(minDurationSeconds, 1.0f, 4.0f);
+        float clampedTotal = Mathf.Clamp(audioDurationSeconds > 0.1f ? audioDurationSeconds : 5.0f, clampedMin, 6.5f);
+        float scatterDur = clampedTotal < 2.5f ? 0.22f : 0.35f;
+        float dealDur = clampedTotal < 2.5f ? 0.58f : 0.85f;
+        float mixDur = Mathf.Max(clampedTotal < 2.5f ? 0.85f : 2.4f, clampedTotal - scatterDur - dealDur);
 
         RectTransform[] rects = new RectTransform[totalTiles];
         Image[] faceImgs = new Image[totalTiles];

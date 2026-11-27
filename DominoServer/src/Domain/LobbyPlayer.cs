@@ -14,6 +14,7 @@ public class LobbyPlayer(User user) : User(user)
         {
             "Novice" => 850,
             "Master" => 1550,
+            "Expert" => 1550,
             _ => 1200
         };
         User botUser = new($"bot.{Math.Abs(botId)}@roatandomino.local", botName)
@@ -38,6 +39,11 @@ public class LobbyPlayer(User user) : User(user)
             string.Equals(difficulty, "Beginner", StringComparison.OrdinalIgnoreCase))
         {
             return "Novice";
+        }
+        if (string.Equals(difficulty, "Expert", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(difficulty, "Competitive", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Expert";
         }
         if (string.Equals(difficulty, "Master", StringComparison.OrdinalIgnoreCase))
         {

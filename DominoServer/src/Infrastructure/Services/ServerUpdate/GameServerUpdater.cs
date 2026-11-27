@@ -46,16 +46,37 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         double dt = Math.Max(0.0, deltaTime.TotalSeconds);
         using IServiceScope scope = serviceProvider.CreateScope();
         IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
-        List<Game> activeGames = gameManager.GetGamesWithPlayerTurnTimerStarted();
+        List<Game> activeGames = gameManager.GetAllActiveGames();
 
         List<Game> readyToExecute = [];
         foreach (Game game in activeGames)
         {
             if (game.IsLegacyDrawAdvance || game.IsMatchOver || game.Players.Count == 0) continue;
+            if (game.Phase != DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.PLAYING &&
+                game.Phase != DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.AWAITING_POSE)
+            {
+                continue;
+            }
             if (game.IsCurrentPlayerTurnPausedForReconnect()) continue;
+
+            // If a round has been dealt and is awaiting the opening pose, ensure CurrentPlayer aligns with the [6|6] / highest-tile poser
+            bool hasDealtTiles = game.Players.Any(p => p.Hand.Count > 0);
+            if (!hasDealtTiles) continue;
+
+            if (game.Phase == DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.AWAITING_POSE &&
+                game.MoveHistory.MoveHistory.Count == 0)
+            {
+                game.SyncOpeningPoserToCurrentPlayer();
+            }
 
             if (game.PlayerPlaying.IsBotControlled)
             {
+                // Auto-arm PlayerTurnTimer for a bot turn (including opening pose [6|6]) so bots NEVER stall waiting for a prior human move
+                if (!game.PlayerTurnTimer.HasStarted)
+                {
+                    gameManager.StartTimerPlayerTurn(game.Id);
+                }
+
                 if (game.BotTurnDelayRemainingSeconds <= 0.0 && game.PlayerTurnTimer.Duration > 0)
                 {
                     game.BotTurnDelayRemainingSeconds = game.ActiveBotTurnDelaySeconds > 0.0
@@ -71,7 +92,7 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
                     readyToExecute.Add(game);
                 }
             }
-            else if (game.IsCurrentPlayerAutoPassTurn() && game.AutoSkipSeconds == 0 && game.PlayerTurnTimer.Duration <= 0)
+            else if (game.PlayerTurnTimer.HasStarted && game.IsCurrentPlayerAutoPassTurn() && game.AutoSkipSeconds == 0 && game.PlayerTurnTimer.Duration <= 0)
             {
                 game.PlayerTurnTimer.HasStarted = false;
                 game.PlayerTurnTimer.Duration = 0;
@@ -405,7 +426,9 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         bool handEnded = game.CheckEndGame();
         game = await dispatcher.Dispatch(new GameChangeTurnTimerCommand(game.Id, timerExpired: false));
-        Timer timerPerTurn = await dispatcher.Dispatch(new GetPlayerTurnTimerQuery(game.Id));
+        Timer timerPerTurn = handEnded
+            ? game.PlayerTurnTimer
+            : await dispatcher.Dispatch(new GetPlayerTurnTimerQuery(game.Id));
         Dictionary<long, int> numberOfDomino = await dispatcher.Dispatch(new GameGetNumberOfDominoQuery(game.Id));
 
         PlayerPlayDto? actionDto = null;

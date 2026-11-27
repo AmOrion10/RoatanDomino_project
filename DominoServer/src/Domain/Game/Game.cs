@@ -97,6 +97,7 @@ public class Game
     public long StateVersion => Interlocked.Read(ref stateVersion);
     public long BumpStateVersion() => Interlocked.Increment(ref stateVersion);
     public (int Left, int Right)? GetOpenEnds() => placer.GetOpenEnds();
+    public BotTableMemory BotMemory { get; } = new();
 
     private readonly HashSet<long> spectatorUserIds = [];
 
@@ -339,6 +340,7 @@ public class Game
         lastDominoOutWasKey = false;
         LastHandResolution = null;
         Phase = MatchPhase.AWAITING_POSE;
+        BotMemory.ResetForRound();
 
         // 3-player BLOCK removes [0|0] -> 27 tiles total (9 dealt to each player, 0 boneyard)
         if (Players.Count == 3 && TableStyle == TableStyle.BLOCK)
@@ -364,7 +366,33 @@ public class Game
         {
             Stack.LockRemainingPile();
         }
+
+        // Immediately align CurrentPlayer / PlayerTurn to the resolved opening poser ([6|6] / highest double / highest tile)
+        // so whether a human or bot opens, PlayerPlaying and turn timers target the exact poser right after dealing.
+        SyncOpeningPoserToCurrentPlayer();
         BumpStateVersion();
+    }
+
+    /// <summary>
+    /// Resolves the opening poser for the current hand and aligns <see cref="PlayerPlaying"/> and
+    /// <see cref="CurrentHandPoserId"/> to that player while the hand is awaiting the opening pose.
+    /// </summary>
+    public GamePlayer? SyncOpeningPoserToCurrentPlayer()
+    {
+        if (Players.Count == 0 || !Players.Any(p => p.Hand.Count > 0))
+        {
+            return null;
+        }
+
+        (GamePlayer poser, _) = ResolveOpeningPoser();
+        int poserIdx = Players.FindIndex(p => p.Id == poser.Id);
+        if (poserIdx >= 0)
+        {
+            currentPlayerIndex = poserIdx;
+            CurrentHandPoserId = poser.Id;
+            CurrentTurnStartedUtc = DateTime.UtcNow;
+        }
+        return poser;
     }
 
     public (GamePlayer Poser, Domino OpeningDomino) ResolveOpeningPoser()
@@ -478,6 +506,7 @@ public class Game
         CurrentTurnStartedUtc = DateTime.UtcNow;
         lastSetupPlayerId = poser.Id;
         lastOpenEndsAfterMove = placer.GetOpenEnds();
+        BotMemory.RecordOpeningPose(poser.Id, openingDomino);
         BumpStateVersion();
     }
 
@@ -571,6 +600,7 @@ public class Game
 
                 lastSetupPlayerId = PlayerPlaying.Id;
                 lastOpenEndsAfterMove = placer.GetOpenEnds();
+                BotMemory.RecordPlay(PlayerPlaying.Id, placedMove, hadAlternativeMoves: legalMovesBefore.Count > 1);
 
                 if (!isAutomated)
                 {
@@ -634,6 +664,7 @@ public class Game
 
     public bool CanDraw(long idUser)
     {
+        if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0) return false;
         if (TableStyle != TableStyle.DRAW) return false;
         if (idUser != PlayerPlaying.Id) return false;
         if (Stack.IsEmpty()) return false;
@@ -642,6 +673,7 @@ public class Game
 
     public bool CanPass(long idUser)
     {
+        if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0) return false;
         if (idUser != PlayerPlaying.Id) return false;
         if (placer.GetPlayerPossibleMoves(PlayerPlaying).Count > 0) return false;
 
@@ -662,10 +694,12 @@ public class Game
 
         if (idUser == PlayerPlaying.Id)
         {
+            (int Left, int Right)? openEndsBeforeDraw = placer.GetOpenEnds();
             Domino? domino = Stack.Draw();
             if (domino is not null)
             {
                 PlayerPlaying.AddDominoToHand(domino);
+                BotMemory.RecordDraw(idUser, openEndsBeforeDraw);
                 if (!isAutomated)
                 {
                     PlayerPlaying.RecordManualAction();
@@ -689,6 +723,7 @@ public class Game
             PlayerPlaying.ReclaimManualControl();
         }
 
+        BotMemory.RecordPass(idUser, placer.GetOpenEnds());
         PlayerPlaying.MatchForcedPasses++;
         ConsecutivePasses++;
         NextTurn();
@@ -715,7 +750,9 @@ public class Game
     {
         if (Players.Count > 0 && PlayerPlaying.IsBotControlled)
         {
-            int playableCount = GetPlayerPossibleMoves(PlayerPlaying).Count;
+            int playableCount = Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0
+                ? 1
+                : GetPlayerPossibleMoves(PlayerPlaying).Count;
             ActiveBotTurnDelaySeconds = GetBotTurnDelaySeconds(playableCount);
             BotTurnDelayRemainingSeconds = ActiveBotTurnDelaySeconds;
             return Math.Max(1, (int)Math.Round(ActiveBotTurnDelaySeconds, MidpointRounding.AwayFromZero));
@@ -755,6 +792,16 @@ public class Game
 
         GamePlayer actingPlayer = PlayerPlaying;
 
+        // If awaiting opening pose (board empty), automatically place the resolved opening domino ([6|6] or highest)
+        if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0)
+        {
+            PlaceFirstDomino();
+            GameMove openingMove = LastGameMove;
+            NextTurn();
+            bool tookOverOnPose = actingPlayer.RecordTimeoutAutoPlay(BotTakeoverStrikeLimit);
+            return (true, false, drawn, openingMove, tookOverOnPose);
+        }
+
         // No valid move and cannot draw -> 5s auto-pass, NEVER increments AFK strikes
         if (CanPass(playerId))
         {
@@ -772,7 +819,7 @@ public class Game
         List<GameMove> possibleMoves = GetPlayerPossibleMoves(actingPlayer);
         if (possibleMoves.Count > 0)
         {
-            GameMove chosen = ChooseBestAutoPlayMove(possibleMoves);
+            GameMove chosen = ChooseOnlineBotMove(actingPlayer, possibleMoves);
             PlaceDomino(chosen, isAutomated: true);
             NextTurn();
             bool tookOver = actingPlayer.RecordTimeoutAutoPlay(BotTakeoverStrikeLimit);
@@ -785,8 +832,9 @@ public class Game
     }
 
     /// <summary>
-    /// Executes a turn automatically for a seat currently under 3-strike bot takeover (IsBotControlled == true).
-    /// Keeps IsBotControlled == true until the human explicitly reclaims control.
+    /// Executes a turn automatically for a seat currently under 3-strike bot takeover (IsBotControlled == true)
+    /// or a permanent online bot seat, including automatically posing [6|6] / opening tile when in AWAITING_POSE.
+    /// Keeps IsBotControlled == true until a human explicitly reclaims control.
     /// </summary>
     public (bool PlayedTile, bool Passed, List<Domino> DrawnDominoes, GameMove? PlacedMove) ExecuteBotTakeoverTurn(long playerId)
     {
@@ -797,6 +845,16 @@ public class Game
         }
 
         GamePlayer actingPlayer = PlayerPlaying;
+
+        // Opening pose when a bot holds [6|6] (or highest double/tile to open)
+        if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0)
+        {
+            PlaceFirstDomino();
+            GameMove openingMove = LastGameMove;
+            NextTurn();
+            return (true, false, drawn, openingMove);
+        }
+
         while (CanDraw(playerId))
         {
             Domino? tile = Draw(playerId, isAutomated: true);
@@ -807,7 +865,7 @@ public class Game
         List<GameMove> possibleMoves = GetPlayerPossibleMoves(actingPlayer);
         if (possibleMoves.Count > 0)
         {
-            GameMove chosen = ChooseBotMoveByDifficulty(actingPlayer, possibleMoves);
+            GameMove chosen = ChooseOnlineBotMove(actingPlayer, possibleMoves);
             PlaceDomino(chosen, isAutomated: true);
             NextTurn();
             return (true, false, drawn, chosen);
@@ -1294,43 +1352,13 @@ public class Game
         return true;
     }
 
-    private static GameMove ChooseBestAutoPlayMove(List<GameMove> moves)
+    /// <summary>
+    /// Selects a move using the competitive, partner-aware ("padna") Expert bot AI.
+    /// All Online &amp; Ranked bots are locked to Expert/Competitive decision logic automatically.
+    /// </summary>
+    public GameMove ChooseOnlineBotMove(GamePlayer bot, List<GameMove> moves)
     {
-        return moves
-            .OrderByDescending(m => m.Domino.Side1 == m.Domino.Side2 ? 1 : 0)
-            .ThenByDescending(m => m.Domino.SumOfSides())
-            .First();
-    }
-
-    private static GameMove ChooseBotMoveByDifficulty(GamePlayer bot, List<GameMove> moves)
-    {
-        if (string.Equals(bot.BotDifficulty, "Novice", StringComparison.OrdinalIgnoreCase))
-        {
-            return moves
-                .OrderBy(m => m.Domino.SumOfSides())
-                .First();
-        }
-
-        if (string.Equals(bot.BotDifficulty, "Master", StringComparison.OrdinalIgnoreCase))
-        {
-            Dictionary<int, int> suitCounts = [];
-            foreach (Domino tile in bot.Hand)
-            {
-                suitCounts[tile.Side1] = suitCounts.GetValueOrDefault(tile.Side1) + 1;
-                if (tile.Side2 != tile.Side1)
-                {
-                    suitCounts[tile.Side2] = suitCounts.GetValueOrDefault(tile.Side2) + 1;
-                }
-            }
-
-            return moves
-                .OrderByDescending(m => m.Domino.Side1 == m.Domino.Side2 ? 1 : 0)
-                .ThenByDescending(m => suitCounts.GetValueOrDefault(m.Domino.Side1) + suitCounts.GetValueOrDefault(m.Domino.Side2))
-                .ThenByDescending(m => m.Domino.SumOfSides())
-                .First();
-        }
-
-        return ChooseBestAutoPlayMove(moves);
+        return OnlineBotAI.ChooseCompetitiveMove(this, bot, moves);
     }
 
     private (GamePlayer? player, Domino? domino) FindPlayerWithHighestDouble()

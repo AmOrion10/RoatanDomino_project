@@ -780,10 +780,13 @@ internal sealed class GameLoopHostedService(
         logger.LogInformation("DominoServer game loop started.");
         DateTime lastChallengeSweepUtc = DateTime.UtcNow;
 
+        chronometer.StartFrame();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                await Task.Delay(16, stoppingToken);
+                chronometer.EndFrame();
                 TimeSpan deltaTime = chronometer.GetTimedElapsed();
                 chronometer.StartFrame();
 
@@ -807,9 +810,6 @@ internal sealed class GameLoopHostedService(
                         logger.LogWarning("Error during expired team challenge sweep: {message}", sweepEx.Message);
                     }
                 }
-
-                chronometer.EndFrame();
-                await Task.Delay(16, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -819,6 +819,7 @@ internal sealed class GameLoopHostedService(
             {
                 logger.LogError(ex, "Error in DominoServer game loop tick.");
                 await Task.Delay(100, stoppingToken);
+                chronometer.StartFrame();
             }
         }
     }
