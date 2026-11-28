@@ -70,6 +70,10 @@ public static class RoatanVisualAssets
     public static Sprite IconBringFrontSprite { get; private set; }
     public static Sprite IconSendBackSprite { get; private set; }
     public static Sprite RotationWheelDialSprite { get; private set; }
+    public static Sprite IconMultiSelectSprite { get; private set; }
+    public static Sprite IconMagnetSprite { get; private set; }
+    public static Sprite IconGhostHudSprite { get; private set; }
+    public static Sprite IconSaveLoadSprite { get; private set; }
     public static Sprite SandboxGridTileSprite { get; private set; }
 
     public static RoatanThemeDefinition ActiveTheme { get; private set; } = RoatanThemeCatalog.ClassicRoatan;
@@ -101,7 +105,7 @@ public static class RoatanVisualAssets
 
     public static void EnsureInitialized()
     {
-        if (initialized && RoundedCardSprite != null && IconPlaySprite != null && OrientationCardFrameSprite != null && IconUndoSprite != null && IconScaleSprite != null && RotationWheelDialSprite != null) return;
+        if (initialized && RoundedCardSprite != null && IconPlaySprite != null && OrientationCardFrameSprite != null && IconUndoSprite != null && IconScaleSprite != null && RotationWheelDialSprite != null && IconMultiSelectSprite != null && IconSaveLoadSprite != null) return;
         initialized = true;
 
         RoundedCardSprite = CreateRoundedRectSprite(96, 96, 22, Color.white, new Color(0.90f, 0.90f, 0.90f, 1f), 22);
@@ -167,6 +171,10 @@ public static class RoatanVisualAssets
         IconBringFrontSprite = CreateBringFrontIconSprite(96);
         IconSendBackSprite = CreateSendBackIconSprite(96);
         RotationWheelDialSprite = CreateRotationWheelDialSprite(256);
+        IconMultiSelectSprite = CreateMultiSelectIconSprite(96);
+        IconMagnetSprite = CreateMagnetIconSprite(96);
+        IconGhostHudSprite = CreateGhostHudIconSprite(96);
+        IconSaveLoadSprite = CreateSaveLoadIconSprite(96);
         SandboxGridTileSprite = CreateSandboxGridTileSprite(64);
         ActiveTheme = RoatanThemeCatalog.GetUnlockedOrDefault(RoatanGameSettings.SelectedThemeId);
     }
@@ -2035,6 +2043,106 @@ public static class RoatanVisualAssets
         tex.SetPixels(pixels);
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    private static Sprite CreateMultiSelectIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            float s = 0.036f;
+            // Four crisp corner handles
+            float c1 = SdRoundedBox(p - new Vector2(0.20f, 0.80f), new Vector2(0.065f, 0.065f), 0.02f);
+            float c2 = SdRoundedBox(p - new Vector2(0.80f, 0.80f), new Vector2(0.065f, 0.065f), 0.02f);
+            float c3 = SdRoundedBox(p - new Vector2(0.20f, 0.20f), new Vector2(0.065f, 0.065f), 0.02f);
+            float c4 = SdRoundedBox(p - new Vector2(0.80f, 0.20f), new Vector2(0.065f, 0.065f), 0.02f);
+
+            // Dashed edges between corners (top, bottom, left, right)
+            float dTop = Mathf.Min(
+                SdSegment(p, new Vector2(0.35f, 0.80f), new Vector2(0.45f, 0.80f)) - s,
+                SdSegment(p, new Vector2(0.55f, 0.80f), new Vector2(0.65f, 0.80f)) - s);
+            float dBot = Mathf.Min(
+                SdSegment(p, new Vector2(0.35f, 0.20f), new Vector2(0.45f, 0.20f)) - s,
+                SdSegment(p, new Vector2(0.55f, 0.20f), new Vector2(0.65f, 0.20f)) - s);
+            float dLeft = Mathf.Min(
+                SdSegment(p, new Vector2(0.20f, 0.35f), new Vector2(0.20f, 0.45f)) - s,
+                SdSegment(p, new Vector2(0.20f, 0.55f), new Vector2(0.20f, 0.65f)) - s);
+            float dRight = Mathf.Min(
+                SdSegment(p, new Vector2(0.80f, 0.35f), new Vector2(0.80f, 0.45f)) - s,
+                SdSegment(p, new Vector2(0.80f, 0.55f), new Vector2(0.80f, 0.65f)) - s);
+
+            // Subtle inner check/selection dots representing multi-items
+            float inner1 = SdRoundedBox(p - new Vector2(0.41f, 0.56f), new Vector2(0.07f, 0.11f), 0.025f);
+            float inner2 = SdRoundedBox(p - new Vector2(0.60f, 0.44f), new Vector2(0.07f, 0.11f), 0.025f);
+
+            float corners = Mathf.Min(c1, Mathf.Min(c2, Mathf.Min(c3, c4)));
+            float dashes = Mathf.Min(dTop, Mathf.Min(dBot, Mathf.Min(dLeft, dRight)));
+            float inners = Mathf.Min(inner1, inner2);
+            return Mathf.Max(AaMask(Mathf.Min(corners, dashes), aa), AaMask(inners, aa) * 0.72f);
+        });
+    }
+
+    private static Sprite CreateMagnetIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            // Horseshoe U-magnet opening upward (y >= 0.48 legs, y < 0.48 semicircular bend)
+            Vector2 bendCenter = new Vector2(0.50f, 0.46f);
+            float legStroke = 0.082f;
+
+            float dArc = p.y <= 0.46f
+                ? Mathf.Abs(Vector2.Distance(p, bendCenter) - 0.25f) - legStroke
+                : 1f;
+            float dLeftLeg = SdSegment(p, new Vector2(0.25f, 0.46f), new Vector2(0.25f, 0.76f)) - legStroke;
+            float dRightLeg = SdSegment(p, new Vector2(0.75f, 0.46f), new Vector2(0.75f, 0.76f)) - legStroke;
+
+            float body = AaMask(Mathf.Min(dArc, Mathf.Min(dLeftLeg, dRightLeg)), aa);
+
+            // Crisp horizontal pole band cutouts near top of each leg
+            float bandL = AaMask(SdSegment(p, new Vector2(0.15f, 0.66f), new Vector2(0.35f, 0.66f)) - 0.026f, aa);
+            float bandR = AaMask(SdSegment(p, new Vector2(0.65f, 0.66f), new Vector2(0.85f, 0.66f)) - 0.026f, aa);
+
+            return Mathf.Clamp01(body * (1f - Mathf.Max(bandL, bandR) * 0.85f));
+        });
+    }
+
+    private static Sprite CreateGhostHudIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            // Phone wireframe bezel
+            float outerFrame = Mathf.Abs(SdRoundedBox(p - new Vector2(0.50f, 0.50f), new Vector2(0.30f, 0.40f), 0.07f)) - 0.032f;
+            // Top score bar wireframe
+            float topBar = SdRoundedBox(p - new Vector2(0.50f, 0.79f), new Vector2(0.22f, 0.036f), 0.015f);
+            // Opponent flank badges
+            float oppL = SdRoundedBox(p - new Vector2(0.31f, 0.63f), new Vector2(0.055f, 0.032f), 0.012f);
+            float oppR = SdRoundedBox(p - new Vector2(0.69f, 0.63f), new Vector2(0.055f, 0.032f), 0.012f);
+            // Bottom hand rack wireframe
+            float bottomRack = SdRoundedBox(p - new Vector2(0.50f, 0.21f), new Vector2(0.22f, 0.065f), 0.02f);
+
+            float d = Mathf.Min(outerFrame, Mathf.Min(topBar, Mathf.Min(oppL, Mathf.Min(oppR, bottomRack))));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateSaveLoadIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            // Classic crisp diskette outline with chamfered top-right corner
+            float outer = SdRoundedBox(p - new Vector2(0.50f, 0.50f), new Vector2(0.34f, 0.34f), 0.05f);
+            float chamferCut = (p.x + p.y) - 1.54f; // trims top-right corner cleanly
+            float body = AaMask(Mathf.Max(outer, chamferCut), aa);
+
+            // Top metal shutter cutout
+            float topShutter = AaMask(SdRoundedBox(p - new Vector2(0.46f, 0.72f), new Vector2(0.16f, 0.09f), 0.02f), aa);
+            // Bottom label pocket cutout
+            float botLabel = AaMask(SdRoundedBox(p - new Vector2(0.50f, 0.31f), new Vector2(0.21f, 0.12f), 0.025f), aa);
+            // Tiny shutter notch
+            float notch = AaMask(SdRoundedBox(p - new Vector2(0.54f, 0.72f), new Vector2(0.035f, 0.055f), 0.01f), aa);
+
+            float cutouts = Mathf.Max(topShutter * (1f - notch), botLabel);
+            return Mathf.Clamp01(body * (1f - cutouts * 0.82f));
+        });
     }
 }
 

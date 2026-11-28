@@ -102,6 +102,9 @@ public class SandboxTableConfig
 {
     public const string PrefShowIconLabelsKey = "RoatanSandbox_ShowIconLabels";
     public const string PrefRotationSnapDegreesKey = "RoatanSandbox_RotationSnapDegrees";
+    public const string PrefMagnetSnapKey = "RoatanSandbox_MagnetSnapEnabled";
+    public const string PrefShowMatchHudGhostKey = "RoatanSandbox_ShowMatchHudGhost";
+    public const string PrefShowMetricsHudKey = "RoatanSandbox_ShowMetricsHud";
     public const float MinGlobalTileScale = 0.5f;
     public const float MaxGlobalTileScale = 2.0f;
     public const float DefaultRotationSnapDegrees = 5f;
@@ -119,6 +122,9 @@ public class SandboxTableConfig
     public bool ShowIconLabels = false;
     public bool InfiniteSpawner = false;
     public float RotationSnapDegrees = DefaultRotationSnapDegrees;
+    public bool MagnetSnapEnabled = false;
+    public bool ShowMatchHudGhost = false;
+    public bool ShowMetricsHud = true;
 
     public SandboxTableConfig()
     {
@@ -129,6 +135,9 @@ public class SandboxTableConfig
         ShowIconLabels = false;
         InfiniteSpawner = false;
         RotationSnapDegrees = DefaultRotationSnapDegrees;
+        MagnetSnapEnabled = false;
+        ShowMatchHudGhost = false;
+        ShowMetricsHud = true;
     }
 
     public static SandboxTableConfig CreateDefaultWithPrefs()
@@ -141,7 +150,10 @@ public class SandboxTableConfig
             ShowGrid = false,
             ShowIconLabels = LoadShowIconLabelsPref(),
             InfiniteSpawner = false,
-            RotationSnapDegrees = LoadRotationSnapDegreesPref()
+            RotationSnapDegrees = LoadRotationSnapDegreesPref(),
+            MagnetSnapEnabled = LoadMagnetSnapPref(),
+            ShowMatchHudGhost = LoadShowMatchHudGhostPref(),
+            ShowMetricsHud = LoadShowMetricsHudPref()
         };
     }
 
@@ -169,6 +181,39 @@ public class SandboxTableConfig
         PlayerPrefs.Save();
     }
 
+    public static bool LoadMagnetSnapPref()
+    {
+        return PlayerPrefs.GetInt(PrefMagnetSnapKey, 0) == 1;
+    }
+
+    public static void SaveMagnetSnapPref(bool enabled)
+    {
+        PlayerPrefs.SetInt(PrefMagnetSnapKey, enabled ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
+    public static bool LoadShowMatchHudGhostPref()
+    {
+        return PlayerPrefs.GetInt(PrefShowMatchHudGhostKey, 0) == 1;
+    }
+
+    public static void SaveShowMatchHudGhostPref(bool show)
+    {
+        PlayerPrefs.SetInt(PrefShowMatchHudGhostKey, show ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
+    public static bool LoadShowMetricsHudPref()
+    {
+        return PlayerPrefs.GetInt(PrefShowMetricsHudKey, 1) == 1;
+    }
+
+    public static void SaveShowMetricsHudPref(bool show)
+    {
+        PlayerPrefs.SetInt(PrefShowMetricsHudKey, show ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
     public SandboxTableConfig Clone()
     {
         return new SandboxTableConfig
@@ -179,7 +224,10 @@ public class SandboxTableConfig
             ShowGrid = ShowGrid,
             ShowIconLabels = ShowIconLabels,
             InfiniteSpawner = InfiniteSpawner,
-            RotationSnapDegrees = Mathf.Clamp(RotationSnapDegrees, MinRotationSnapDegrees, MaxRotationSnapDegrees)
+            RotationSnapDegrees = Mathf.Clamp(RotationSnapDegrees, MinRotationSnapDegrees, MaxRotationSnapDegrees),
+            MagnetSnapEnabled = MagnetSnapEnabled,
+            ShowMatchHudGhost = ShowMatchHudGhost,
+            ShowMetricsHud = ShowMetricsHud
         };
     }
 
@@ -193,7 +241,35 @@ public class SandboxTableConfig
                ShowGrid == other.ShowGrid &&
                ShowIconLabels == other.ShowIconLabels &&
                InfiniteSpawner == other.InfiniteSpawner &&
-               Mathf.Approximately(RotationSnapDegrees, other.RotationSnapDegrees);
+               Mathf.Approximately(RotationSnapDegrees, other.RotationSnapDegrees) &&
+               MagnetSnapEnabled == other.MagnetSnapEnabled &&
+               ShowMatchHudGhost == other.ShowMatchHudGhost &&
+               ShowMetricsHud == other.ShowMetricsHud;
+    }
+}
+
+/// <summary>
+/// Lightweight transform snapshot used by BulkTransformCommand for group move, rotate, and scale.
+/// </summary>
+[Serializable]
+public struct SandboxTileTransformState
+{
+    public string TileId;
+    public Vector2 Position;
+    public float AngleDegrees;
+    public float Scale;
+
+    public SandboxTileTransformState(string tileId, Vector2 position, float angleDegrees, float scale)
+    {
+        TileId = tileId;
+        Position = position;
+        AngleDegrees = SandboxTileData.NormalizeAngle(angleDegrees);
+        Scale = scale > 0.05f ? scale : 1f;
+    }
+
+    public static SandboxTileTransformState FromTile(SandboxTileData tile)
+    {
+        return new SandboxTileTransformState(tile.Id, tile.Position, tile.AngleDegrees, tile.Scale);
     }
 }
 
@@ -211,6 +287,9 @@ public interface ISandboxStateTarget
     void ApplyFlipTile(string tileId, bool isFaceDown);
     void ApplyLockTile(string tileId, bool isLocked);
     void ApplyReorderTile(string tileId, int zOrder);
+    void ApplyBulkTransform(List<SandboxTileTransformState> states);
+    void ApplyBulkPlaceTiles(List<SandboxTileData> tiles);
+    void ApplyBulkRemoveTiles(List<string> tileIds);
     void ApplyClearTable();
     void ApplyRestoreTiles(List<SandboxTileData> tiles);
     void ApplyTableConfig(SandboxTableConfig config);

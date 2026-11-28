@@ -464,3 +464,171 @@ public sealed class DuplicateTileCommand : ISandboxCommand
         target.ApplyRemoveTile(clonedTile.Id);
     }
 }
+
+/// <summary>
+/// Reversible group transform command recording before/after (Position, AngleDegrees, Scale)
+/// for a set of selected tiles so group move, rotate, or scale undoes in a single step.
+/// </summary>
+public sealed class BulkTransformCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly List<SandboxTileTransformState> beforeStates;
+    private readonly List<SandboxTileTransformState> afterStates;
+
+    public string Description { get; }
+
+    public BulkTransformCommand(
+        ISandboxStateTarget target,
+        IList<SandboxTileTransformState> beforeStates,
+        IList<SandboxTileTransformState> afterStates,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.beforeStates = new List<SandboxTileTransformState>(beforeStates != null ? beforeStates.Count : 0);
+        this.afterStates = new List<SandboxTileTransformState>(afterStates != null ? afterStates.Count : 0);
+        if (beforeStates != null)
+        {
+            for (int i = 0; i < beforeStates.Count; i++) this.beforeStates.Add(beforeStates[i]);
+        }
+        if (afterStates != null)
+        {
+            for (int i = 0; i < afterStates.Count; i++) this.afterStates.Add(afterStates[i]);
+        }
+        Description = string.IsNullOrEmpty(description) ? $"Group Transform ({this.afterStates.Count} tiles)" : description;
+    }
+
+    public void Execute()
+    {
+        target.ApplyBulkTransform(new List<SandboxTileTransformState>(afterStates));
+    }
+
+    public void Undo()
+    {
+        target.ApplyBulkTransform(new List<SandboxTileTransformState>(beforeStates));
+    }
+}
+
+/// <summary>
+/// Reversible bulk spawn / preset / layout-load command.
+/// Supports both additive multi-tile spawning and full-table replacement (e.g. Spawn All 28,
+/// Auto-Layout S-Curve, and Loading a Saved Layout) with optional table config rollback.
+/// </summary>
+public sealed class BulkSpawnCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly bool replaceExistingTable;
+    private readonly List<SandboxTileData> previousTiles;
+    private readonly List<SandboxTileData> spawnedTiles;
+    private readonly SandboxTableConfig previousConfig;
+    private readonly SandboxTableConfig newConfig;
+
+    public string Description { get; }
+
+    public BulkSpawnCommand(
+        ISandboxStateTarget target,
+        IList<SandboxTileData> spawnedTiles,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        replaceExistingTable = false;
+        previousTiles = null;
+        this.spawnedTiles = CloneTiles(spawnedTiles);
+        Description = string.IsNullOrEmpty(description) ? $"Bulk Spawn ({this.spawnedTiles.Count} tiles)" : description;
+    }
+
+    public BulkSpawnCommand(
+        ISandboxStateTarget target,
+        IList<SandboxTileData> previousTiles,
+        IList<SandboxTileData> spawnedTiles,
+        SandboxTableConfig previousConfig = null,
+        SandboxTableConfig newConfig = null,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        replaceExistingTable = true;
+        this.previousTiles = CloneTiles(previousTiles);
+        this.spawnedTiles = CloneTiles(spawnedTiles);
+        this.previousConfig = previousConfig != null ? previousConfig.Clone() : null;
+        this.newConfig = newConfig != null ? newConfig.Clone() : null;
+        Description = string.IsNullOrEmpty(description) ? $"Load Layout ({this.spawnedTiles.Count} tiles)" : description;
+    }
+
+    public void Execute()
+    {
+        if (replaceExistingTable)
+        {
+            if (newConfig != null) target.ApplyTableConfig(newConfig.Clone());
+            target.ApplyRestoreTiles(CloneTiles(spawnedTiles));
+        }
+        else
+        {
+            target.ApplyBulkPlaceTiles(CloneTiles(spawnedTiles));
+        }
+    }
+
+    public void Undo()
+    {
+        if (replaceExistingTable)
+        {
+            if (previousConfig != null) target.ApplyTableConfig(previousConfig.Clone());
+            target.ApplyRestoreTiles(CloneTiles(previousTiles));
+        }
+        else
+        {
+            List<string> ids = new List<string>(spawnedTiles.Count);
+            for (int i = 0; i < spawnedTiles.Count; i++) ids.Add(spawnedTiles[i].Id);
+            target.ApplyBulkRemoveTiles(ids);
+        }
+    }
+
+    private static List<SandboxTileData> CloneTiles(IList<SandboxTileData> source)
+    {
+        List<SandboxTileData> list = new List<SandboxTileData>(source != null ? source.Count : 0);
+        if (source != null)
+        {
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] != null) list.Add(source[i].Clone());
+            }
+        }
+        return list;
+    }
+}
+
+/// <summary>
+/// Reversible multi-tile deletion command for Multi-Select group deletion.
+/// </summary>
+public sealed class BulkDeleteCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly List<SandboxTileData> deletedTiles;
+
+    public string Description => $"Delete {deletedTiles.Count} Tiles";
+
+    public BulkDeleteCommand(ISandboxStateTarget target, IList<SandboxTileData> tilesToDelete)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        deletedTiles = new List<SandboxTileData>(tilesToDelete != null ? tilesToDelete.Count : 0);
+        if (tilesToDelete != null)
+        {
+            for (int i = 0; i < tilesToDelete.Count; i++)
+            {
+                if (tilesToDelete[i] != null) deletedTiles.Add(tilesToDelete[i].Clone());
+            }
+        }
+    }
+
+    public void Execute()
+    {
+        List<string> ids = new List<string>(deletedTiles.Count);
+        for (int i = 0; i < deletedTiles.Count; i++) ids.Add(deletedTiles[i].Id);
+        target.ApplyBulkRemoveTiles(ids);
+    }
+
+    public void Undo()
+    {
+        List<SandboxTileData> restored = new List<SandboxTileData>(deletedTiles.Count);
+        for (int i = 0; i < deletedTiles.Count; i++) restored.Add(deletedTiles[i].Clone());
+        target.ApplyBulkPlaceTiles(restored);
+    }
+}
