@@ -17,6 +17,7 @@ public class NextGameActionCommand : ICommand<GameAction>
     public int GameId { get; set; }
     public required PlayActionType ActionType { get; set; }
     public MoveDto? Move { get; set; }
+    public bool IsSlam { get; set; }
 }
 
 public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHandler<NextGameActionCommand, GameAction>
@@ -35,7 +36,14 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
 
             if (game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0)
             {
-                GameMove move = new(new Domino(request.Move.Domino.Side1, request.Move.Domino.Side2), request.Move.Row, request.Move.Col, request.Move.Orientation, request.Move.PlayerId);
+                bool isSlam = request.IsSlam || request.Move.IsSlam;
+                GameMove move = new(
+                    new Domino(request.Move.Domino.Side1, request.Move.Domino.Side2),
+                    request.Move.Row,
+                    request.Move.Col,
+                    request.Move.Orientation,
+                    request.Move.PlayerId,
+                    isSlam: isSlam);
                 bool validMovement = game.PlaceDomino(move);
                 if (!validMovement) throw new WrongPositionForDominoException("Wrong position for this domino");
                 gameAction.PlacedDomino = move;

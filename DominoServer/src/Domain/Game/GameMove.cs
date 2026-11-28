@@ -10,7 +10,8 @@ public class GameMove(
     long playerId,
     int? innerPip = null,
     int? outerPip = null,
-    int? branchSide = null)
+    int? branchSide = null,
+    bool isSlam = false)
 {
     public Domino Domino { get; } = domino;
     public int Row { get; } = row;
@@ -20,6 +21,7 @@ public class GameMove(
     public int? InnerPip { get; set; } = innerPip;
     public int? OuterPip { get; set; } = outerPip;
     public int? BranchSide { get; set; } = branchSide;
+    public bool IsSlam { get; set; } = isSlam;
 
     public override string ToString() // Temp: print in the console
     {

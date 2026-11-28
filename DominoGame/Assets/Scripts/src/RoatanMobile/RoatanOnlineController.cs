@@ -474,6 +474,11 @@ public class RoatanOnlineController : MonoBehaviour
     private HorizontalLayoutGroup onlineHandLayoutGroup;
     private Button onlineDrawBtn;
     private TMP_Text onlineDrawBtnLabel;
+    private Button onlineSlamBtn;
+    private Image onlineSlamBtnBg;
+    private Image onlineSlamBtnOutline;
+    private TMP_Text onlineSlamBtnLabel;
+    private bool onlineSlamArmed;
     private GameObject onlineTimerBadgeObj;
     private Image onlineTimerBadgeBg;
     private Image onlineTimerBadgeOutline;
@@ -3132,6 +3137,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineIsBotControlled = false;
         onlineBotPacingRemaining = 0f;
         onlineTurnActionDispatched = false;
+        onlineSlamArmed = false;
         lastAppliedOnlineStateVersion = 0;
         lastShuffledOnlineMatchId = 0;
         lastShuffledOnlineHandNumber = 0;
@@ -3139,6 +3145,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineSyncInFlight = false;
         latestMatchEloBreakdown = null;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
+        if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
         if (onlineEndEloBreakdownCard != null) onlineEndEloBreakdownCard.SetActive(false);
         RefreshOnlineTakeoverIndicators();
@@ -3426,8 +3433,10 @@ public class RoatanOnlineController : MonoBehaviour
         onlineTurnTimerActive = false;
         onlineIsAutoPassTurn = false;
         onlineTurnActionDispatched = false;
+        onlineSlamArmed = false;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+        if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
         if (onlineBotIndicatorObj != null) onlineBotIndicatorObj.SetActive(false);
         if (onlineResumeControlBtn != null) onlineResumeControlBtn.gameObject.SetActive(false);
 
@@ -3641,7 +3650,17 @@ public class RoatanOnlineController : MonoBehaviour
                             if (!playedOpeningTileSfx && renderedOnlineMoveKeys.Count > beforeSnap)
                             {
                                 playedOpeningTileSfx = true;
-                                RoatanSoundFX.Instance?.PlayTilePlace();
+                                bool lastMoveSlammed = pkt.Snapshot.BoardMoves != null &&
+                                                       pkt.Snapshot.BoardMoves.Count > 0 &&
+                                                       pkt.Snapshot.BoardMoves[pkt.Snapshot.BoardMoves.Count - 1].IsSlam;
+                                if (lastMoveSlammed)
+                                {
+                                    TriggerOnlineSlamFeedback(highImpact: false);
+                                }
+                                else
+                                {
+                                    RoatanSoundFX.Instance?.PlayTilePlace();
+                                }
                             }
                         }
                         break;
@@ -3672,6 +3691,8 @@ public class RoatanOnlineController : MonoBehaviour
         if (dto == null || dto.OkResult) return;
 
         onlineTurnActionDispatched = false;
+        onlineSlamArmed = false;
+        RefreshOnlineSlamButtonUI();
         ClearOnlineSlots();
         string err = FormatFriendlyError(dto, "That domino cannot be placed there.");
         SetFeedback(err, RoatanVisualAssets.SunsetCoral);
@@ -3738,7 +3759,8 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (dto.PlayActionType == PlayActionType.PlaceDomino && dto.Moves != null)
         {
-            if (subscribedClient?.User != null && dto.IdUserPlayed == subscribedClient.User.Id)
+            bool isLocalActor = subscribedClient?.User != null && dto.IdUserPlayed == subscribedClient.User.Id;
+            if (isLocalActor)
             {
                 DominoDto found = onlineHand.FirstOrDefault(d =>
                     (d.Side1 == dto.Moves.Domino.Side1 && d.Side2 == dto.Moves.Domino.Side2) ||
@@ -3746,12 +3768,27 @@ public class RoatanOnlineController : MonoBehaviour
                 if (found != null) onlineHand.Remove(found);
             }
 
+            bool isSlam = dto.IsSlam || dto.Moves.IsSlam;
+            bool highImpact = isSlam && isLocalActor && onlineHand.Count == 0;
+
             onlinePossibleMoves = null;
             onlineSelectedDomino = null;
+            onlineSlamArmed = false;
+            RefreshOnlineSlamButtonUI();
             ClearOnlineSlots();
             onlineBoardView?.SetOpenEndTargetMoves(null, allowAutoFit: false);
-            SpawnOnlineBoardMove(dto.Moves, animate: true, recenterOnPlace: true);
-            RoatanSoundFX.Instance?.PlayTilePlace();
+            bool spawned = SpawnOnlineBoardMove(dto.Moves, animate: true, recenterOnPlace: true, isSlam: isSlam);
+            if (spawned)
+            {
+                if (isSlam)
+                {
+                    TriggerOnlineSlamFeedback(highImpact);
+                }
+                else
+                {
+                    RoatanSoundFX.Instance?.PlayTilePlace();
+                }
+            }
             RebuildOnlineHandUI();
         }
         else if (dto.PlayActionType == PlayActionType.Draw)
@@ -3779,6 +3816,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         onlineActiveUserId = dto.IdUserPlaying;
         onlineTurnActionDispatched = false;
+        onlineSlamArmed = false;
         bool isMyTurn = subscribedClient?.User != null && dto.IdUserPlaying == subscribedClient.User.Id;
 
         if (isMyTurn)
@@ -3844,6 +3882,8 @@ public class RoatanOnlineController : MonoBehaviour
                 ? $"SPECTATING  •  {playerName}{botSuffix}'s turn..."
                 : $"{playerName}{botSuffix}'s turn...";
         }
+
+        RefreshOnlineSlamButtonUI();
     }
 
     private void OnOnlinePossibleMoves(PossibleMovesDto dto)
@@ -3877,6 +3917,7 @@ public class RoatanOnlineController : MonoBehaviour
             }
         }
 
+        RefreshOnlineSlamButtonUI();
         RebuildOnlineHandUI();
     }
 
@@ -3996,6 +4037,7 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         onlineMatchStatus.text = "Control resumed! You're back in full manual control.";
+        RefreshOnlineSlamButtonUI();
         RebuildOnlineHandUI();
     }
 
@@ -4040,7 +4082,9 @@ public class RoatanOnlineController : MonoBehaviour
         CloseOnlineMatchMenu();
         onlineTurnTimerActive = false;
         onlineIsBotControlled = false;
+        onlineSlamArmed = false;
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
+        if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
         RefreshOnlineTakeoverIndicators();
         ChatManager.Instance?.SetActiveRoundChatLocked(false);
 
@@ -4490,8 +4534,10 @@ public class RoatanOnlineController : MonoBehaviour
             onlineTurnTimerActive = false;
             onlineIsAutoPassTurn = false;
             onlineTurnActionDispatched = false;
+            onlineSlamArmed = false;
             if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
             if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+            if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
             if (onlineBotIndicatorObj != null) onlineBotIndicatorObj.SetActive(false);
             if (onlineResumeControlBtn != null) onlineResumeControlBtn.gameObject.SetActive(false);
             ChatManager.Instance?.SetActiveRoundChatLocked(true);
@@ -4511,6 +4557,10 @@ public class RoatanOnlineController : MonoBehaviour
         onlineConsecutiveAutoPlays = 0;
         onlineIsBotControlled = false;
         onlineTurnActionDispatched = false;
+        if (snap.CurrentTurnPlayerId != snap.PlayerId)
+        {
+            onlineSlamArmed = false;
+        }
         RefreshOnlineTakeoverIndicators();
 
         SyncOnlineBoardFromSnapshot(snap.BoardMoves, snap.PossibleMoves?.Moves, isRejoin: isRejoin);
@@ -4574,6 +4624,7 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         ChatManager.Instance?.SetActiveRoundChatLocked(true);
+        RefreshOnlineSlamButtonUI();
         RebuildOnlineHandUI();
         if (isRejoin)
         {
@@ -4628,12 +4679,18 @@ public class RoatanOnlineController : MonoBehaviour
             {
                 ClearOnlineSlots();
                 bool anyAppended = false;
+                bool appendedSlam = false;
                 for (int i = renderedOnlineMoveKeys.Count; i < incomingCount; i++)
                 {
                     bool animateThis = i == incomingCount - 1;
-                    if (SpawnOnlineBoardMove(boardMoves[i], animate: animateThis, recenterOnPlace: false))
+                    bool moveIsSlam = boardMoves[i] != null && boardMoves[i].IsSlam;
+                    if (SpawnOnlineBoardMove(boardMoves[i], animate: animateThis, recenterOnPlace: false, isSlam: animateThis && moveIsSlam))
                     {
                         anyAppended = true;
+                        if (animateThis && moveIsSlam)
+                        {
+                            appendedSlam = true;
+                        }
                     }
                 }
 
@@ -4641,6 +4698,10 @@ public class RoatanOnlineController : MonoBehaviour
                 if (anyAppended)
                 {
                     onlineBoardView?.OnNewTilesPlaced(snapImmediately: false);
+                    if (appendedSlam && !isFlushingBufferedOnlinePackets)
+                    {
+                        TriggerOnlineSlamFeedback(highImpact: false);
+                    }
                 }
                 else
                 {
@@ -4657,7 +4718,8 @@ public class RoatanOnlineController : MonoBehaviour
             for (int i = 0; i < boardMoves.Count; i++)
             {
                 bool animateOpening = !isRejoin && boardMoves.Count == 1 && i == 0;
-                SpawnOnlineBoardMove(boardMoves[i], animate: animateOpening, recenterOnPlace: false);
+                bool moveIsSlam = animateOpening && boardMoves[i] != null && boardMoves[i].IsSlam;
+                SpawnOnlineBoardMove(boardMoves[i], animate: animateOpening, recenterOnPlace: false, isSlam: moveIsSlam);
             }
         }
 
@@ -4665,7 +4727,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineBoardView?.OnNewTilesPlaced(snapImmediately: isRejoin || incomingCount <= 1);
     }
 
-    private bool SpawnOnlineBoardMove(MoveDto move, bool animate = true, bool recenterOnPlace = true)
+    private bool SpawnOnlineBoardMove(MoveDto move, bool animate = true, bool recenterOnPlace = true, bool isSlam = false)
     {
         if (move == null || move.Domino == null) return false;
 
@@ -4702,7 +4764,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (onlineBoardView != null)
         {
-            onlineBoardView.AddOnlineTile(move, innerPip, outerPip, animate, recenterOnPlace);
+            onlineBoardView.AddOnlineTile(move, innerPip, outerPip, animate, recenterOnPlace, slammed: isSlam);
         }
 
         return true;
@@ -4967,19 +5029,110 @@ public class RoatanOnlineController : MonoBehaviour
                 int distinctEnds = matching.Select(m => ((long)m.Row << 16) | (uint)(m.Col & 0xFFFF)).Distinct().Count();
                 if (onlineBoardView.IsOrientationPickerOpen)
                 {
-                    onlineMatchStatus.text = "Tap HORIZONTAL or VERTICAL to place.";
+                    onlineMatchStatus.text = onlineSlamArmed
+                        ? "SLAM ARMED! Tap HORIZONTAL or VERTICAL to SLAM!"
+                        : "Tap HORIZONTAL or VERTICAL to place.";
                 }
                 else if (distinctEnds > 1)
                 {
-                    onlineMatchStatus.text = "Tap an open chain end to choose orientation.";
+                    onlineMatchStatus.text = onlineSlamArmed
+                        ? "SLAM ARMED! Tap an open chain end to SLAM!"
+                        : "Tap an open chain end to choose orientation.";
                 }
             }
+        }
+    }
+
+    private void OnOnlineSlamButtonClicked()
+    {
+        if (onlineShufflePlaying || isSpectatingMatch || onlineTurnActionDispatched || onlineIsBotControlled) return;
+        bool isMyTurn = subscribedClient?.User != null && onlineActiveUserId == subscribedClient.User.Id;
+        bool hasMoves = onlinePossibleMoves != null && onlinePossibleMoves.Moves != null && onlinePossibleMoves.Moves.Count > 0;
+        if (!isMyTurn || !hasMoves) return;
+
+        onlineSlamArmed = !onlineSlamArmed;
+        RoatanSoundFX.Instance?.PlayTap();
+        if (onlineSlamArmed)
+        {
+            RoatanGameSettings.TriggerHapticFeedback(heavy: false);
+        }
+
+        RefreshOnlineSlamButtonUI();
+
+        if (onlineMatchStatus != null)
+        {
+            if (onlineSlamArmed)
+            {
+                onlineMatchStatus.text = onlineSelectedDomino != null
+                    ? "SLAM ARMED! Tap an open end or orientation to SLAM!"
+                    : "SLAM ARMED! Tap a glowing domino to SLAM!";
+            }
+            else if (onlineSelectedDomino != null && onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen)
+            {
+                onlineMatchStatus.text = "Tap HORIZONTAL or VERTICAL to place.";
+            }
+            else
+            {
+                onlineMatchStatus.text = "Your turn! Tap a glowing domino to place.";
+            }
+        }
+    }
+
+    private void RefreshOnlineSlamButtonUI()
+    {
+        if (onlineSlamBtn == null) return;
+
+        bool isMyTurn = subscribedClient?.User != null && onlineActiveUserId == subscribedClient.User.Id;
+        bool hasMoves = onlinePossibleMoves != null && onlinePossibleMoves.Moves != null && onlinePossibleMoves.Moves.Count > 0;
+        bool showSlam = isMyTurn &&
+                        !isSpectatingMatch &&
+                        !onlineShufflePlaying &&
+                        !onlineIsBotControlled &&
+                        !onlineTurnActionDispatched &&
+                        hasMoves;
+
+        if (!showSlam)
+        {
+            onlineSlamArmed = false;
+        }
+
+        onlineSlamBtn.gameObject.SetActive(showSlam);
+        if (!showSlam) return;
+
+        if (onlineSlamBtnLabel != null)
+        {
+            onlineSlamBtnLabel.text = onlineSlamArmed ? "SLAM ARMED" : "SLAM";
+            onlineSlamBtnLabel.color = onlineSlamArmed ? RoatanVisualAssets.BrightGold : Color.white;
+        }
+        if (onlineSlamBtnBg != null)
+        {
+            onlineSlamBtnBg.color = onlineSlamArmed
+                ? new Color(0.92f, 0.16f, 0.14f, 1f)
+                : RoatanVisualAssets.SunsetCoral;
+        }
+        if (onlineSlamBtnOutline != null)
+        {
+            onlineSlamBtnOutline.color = onlineSlamArmed
+                ? RoatanVisualAssets.BrightGold
+                : new Color(1f, 0.80f, 0.70f, 0.70f);
+        }
+    }
+
+    private void TriggerOnlineSlamFeedback(bool highImpact)
+    {
+        RoatanSoundFX.Instance?.PlaySlam(heavy: highImpact);
+        RoatanGameSettings.TriggerHapticFeedback(heavy: true);
+        if (onlineBoardView != null)
+        {
+            onlineBoardView.PlaySlamImpact(onlineBoardView.LastPlacedTilePos, highImpact);
         }
     }
 
     private void SubmitOnlineMove(MoveDto move)
     {
         if (move == null || subscribedClient?.User == null || onlineTurnActionDispatched) return;
+        bool isSlam = onlineSlamArmed;
+        onlineSlamArmed = false;
         onlineTurnTimerActive = false;
         onlineTurnActionDispatched = true;
         onlineConsecutiveAutoPlays = 0;
@@ -4987,12 +5140,28 @@ public class RoatanOnlineController : MonoBehaviour
         onlineSelectedDomino = null;
         ClearOnlineSlots();
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
+        RefreshOnlineSlamButtonUI();
         RefreshOnlineTakeoverIndicators();
+
+        MoveDto movePayload = new MoveDto
+        {
+            Domino = move.Domino != null ? new DominoDto { Side1 = move.Domino.Side1, Side2 = move.Domino.Side2 } : null,
+            Row = move.Row,
+            Col = move.Col,
+            Orientation = move.Orientation,
+            PlayerId = subscribedClient.User.Id,
+            InnerPip = move.InnerPip,
+            OuterPip = move.OuterPip,
+            BranchSide = move.BranchSide,
+            IsSlam = isSlam
+        };
+
         subscribedClient.AddToSendQueue(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
         {
             IdUserPlayed = subscribedClient.User.Id,
-            Moves = move,
-            PlayActionType = PlayActionType.PlaceDomino
+            Moves = movePayload,
+            PlayActionType = PlayActionType.PlaceDomino,
+            IsSlam = isSlam
         }));
     }
 
@@ -5951,6 +6120,8 @@ public class RoatanOnlineController : MonoBehaviour
             if (subscribedClient?.User == null || onlineActiveUserId != subscribedClient.User.Id || onlineTurnActionDispatched) return;
             onlineTurnTimerActive = false;
             onlineTurnActionDispatched = true;
+            onlineSlamArmed = false;
+            RefreshOnlineSlamButtonUI();
             if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
 
             if (!onlineIsAutoPassTurn)
@@ -5975,6 +6146,20 @@ public class RoatanOnlineController : MonoBehaviour
         onlineDrawBtnLabel = onlineDrawBtn.GetComponentInChildren<TMP_Text>();
         onlineDrawBtnLabel.color = new Color(0.06f, 0.09f, 0.13f, 1f);
         onlineDrawBtn.gameObject.SetActive(false);
+
+        // Online SLAM Toggle Button (Bottom-Right action strip aligned with timer badge; never overlaps hand rack or orientation preview cards)
+        onlineSlamBtn = CreatePillButton(onlineGameView.transform, "BtnOnlineSlam", "SLAM", RoatanVisualAssets.SunsetCoral, Vector2.zero, new Vector2(248f, 74f), 27, OnOnlineSlamButtonClicked);
+        onlineSlamBtnBg = onlineSlamBtn.GetComponent<Image>();
+        onlineSlamBtnOutline = CreateOutline(onlineSlamBtn.transform, new Color(1f, 0.80f, 0.70f, 0.70f));
+        RectTransform osRect = onlineSlamBtn.GetComponent<RectTransform>();
+        osRect.anchorMin = new Vector2(1f, 0f);
+        osRect.anchorMax = new Vector2(1f, 0f);
+        osRect.pivot = new Vector2(1f, 0f);
+        osRect.anchoredPosition = new Vector2(-24f, 404f);
+        onlineSlamBtnLabel = onlineSlamBtn.GetComponentInChildren<TMP_Text>();
+        onlineSlamBtnLabel.enableWordWrapping = false;
+        onlineSlamBtnLabel.color = Color.white;
+        onlineSlamBtn.gameObject.SetActive(false);
 
         // Compact Clock-Only Online Turn Timer Pill (Bottom-Left above prompt banner, zero overlap)
         onlineTimerBadgeObj = CreateCard(onlineGameView.transform, "OnlineTurnTimerBadge", new Color(0.08f, 0.34f, 0.38f, 0.96f), Vector2.zero, new Vector2(138f, 74f));
@@ -6437,6 +6622,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineIsAutoPassTurn = false;
         onlineTurnTimeRemaining = 0f;
         onlineTurnActionDispatched = false;
+        onlineSlamArmed = false;
         onlineIsBotControlled = false;
         onlineActiveUserId = -1;
         onlinePossibleMoves = null;
@@ -6445,6 +6631,7 @@ public class RoatanOnlineController : MonoBehaviour
         ClearOnlineBoardVisuals();
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+        if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
         RefreshOnlineTakeoverIndicators();
         ChatManager.Instance?.SetActiveRoundChatLocked(false);
 

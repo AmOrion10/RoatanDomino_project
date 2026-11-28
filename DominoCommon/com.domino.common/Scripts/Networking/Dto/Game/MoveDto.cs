@@ -27,5 +27,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "bs", NullValueHandling = NullValueHandling.Ignore)]
         public int? BranchSide { get; set; }
+
+        [JsonProperty(PropertyName = "sl", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IsSlam { get; set; }
     }
 }

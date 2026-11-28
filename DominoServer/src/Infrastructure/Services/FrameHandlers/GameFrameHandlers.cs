@@ -417,7 +417,8 @@ public class GameFrameHandlers(
             {
                 GameId = game.Id,
                 ActionType = dto.PlayActionType,
-                Move = dto.PlayActionType == PlayActionType.PlaceDomino ? dto.Moves : null
+                Move = dto.PlayActionType == PlayActionType.PlaceDomino ? dto.Moves : null,
+                IsSlam = dto.IsSlam || (dto.Moves?.IsSlam == true)
             });
         }
         catch (WrongPositionForDominoException ex) when (!game.IsLegacyDrawAdvance)
@@ -445,6 +446,7 @@ public class GameFrameHandlers(
         if (dto.PlayActionType == PlayActionType.PlaceDomino && gameAction.PlacedDomino is not null)
         {
             dto.Moves = DtoBuilder.BuildMoveDto(gameAction.PlacedDomino);
+            dto.IsSlam = gameAction.PlacedDomino.IsSlam;
         }
         dto.StateVersion = game.StateVersion;
 

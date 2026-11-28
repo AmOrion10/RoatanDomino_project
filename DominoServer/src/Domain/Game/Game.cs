@@ -618,7 +618,7 @@ public class Game
             List<GameMove> legalMovesBefore = placer.GetPlayerPossibleMoves(PlayerPlaying);
             bool isOptimalMove = EvaluateMoveOptimality(move, legalMovesBefore);
 
-            GameMove placedMove = new(move.Domino, move.Row, move.Col, move.Orientation, move.PlayerId);
+            GameMove placedMove = new(move.Domino, move.Row, move.Col, move.Orientation, move.PlayerId, isSlam: move.IsSlam);
             bool placed = placer.PlaceDomino(PlayerPlaying, placedMove);
             if (placed)
             {

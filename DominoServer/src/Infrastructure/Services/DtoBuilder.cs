@@ -79,6 +79,7 @@ public static class DtoBuilder
             InnerPip = m.InnerPip,
             OuterPip = m.OuterPip,
             BranchSide = m.BranchSide,
+            IsSlam = m.IsSlam,
             Domino = new DominoDto
             {
                 Side1 = m.Domino.Side1,
@@ -372,7 +373,8 @@ public static class DtoBuilder
             IdUserPlayed = dto.IdUserPlayed,
             PlayActionType = dto.PlayActionType,
             Moves = dto.Moves,
-            StateVersion = dto.StateVersion
+            StateVersion = dto.StateVersion,
+            IsSlam = dto.IsSlam
         };
     }
 
@@ -472,7 +474,8 @@ public static class DtoBuilder
             IdUserPlayed = game.LastGameMove.PlayerId,
             PlayActionType = PlayActionType.PlaceDomino,
             Moves = BuildMoveDto(game.LastGameMove),
-            StateVersion = game.StateVersion
+            StateVersion = game.StateVersion,
+            IsSlam = game.LastGameMove.IsSlam
         };
     }
 

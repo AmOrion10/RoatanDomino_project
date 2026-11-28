@@ -349,4 +349,128 @@ public class RoatanOnlineSyncAndChainOrientationTests
         Assert.Single(syncResp.Object.BoardMoves);
         Assert.Equal(0, syncResp.Object.SpectatorCount);
     }
+
+    [Fact]
+    public async Task PlayDomino_PropagatesIsSlamFlagToAllPlayersSpectatorsAndSnapshots_AndDefaultsFalse()
+    {
+        using ServiceProvider sp = BuildLiveServerProvider();
+        using IServiceScope scope = sp.CreateScope();
+
+        IClientManager clientManager = sp.GetRequiredService<IClientManager>();
+        ILobbyManager lobbyManager = sp.GetRequiredService<ILobbyManager>();
+        IGameManager gameManager = sp.GetRequiredService<IGameManager>();
+        GameServerUpdater gameServerUpdater = sp.GetRequiredService<GameServerUpdater>();
+        GameFrameHandlers gameHandlers = scope.ServiceProvider.GetRequiredService<GameFrameHandlers>();
+
+        MessageFrameHandler frameHandler = new(NullLogger<MessageFrameHandler>.Instance);
+        gameHandlers.RegisterHandlers(frameHandler);
+
+        RecordingClient c1 = new(931, 8001, "SlammerOne");
+        RecordingClient c2 = new(932, 8002, "OpponentTwo");
+        RecordingClient spec = new(933, 8003, "TableWatcher");
+        clientManager.HandleNewClient(c1);
+        clientManager.HandleNewClient(c2);
+        clientManager.HandleNewClient(spec);
+
+        Lobby lobby = lobbyManager.CreateLobby(c1, maxNumberOfPlayer: 2, lobbyPublic: true, name: "Slam Sync Test", tableStyle: TableStyle.DRAW, matchFormat: MatchFormat.TWO_BEST);
+        lobbyManager.AddPlayerToLobby(c2, lobby.Id);
+        gameManager.CreateGameFromLobby(lobby, seed: 77);
+        Game game = gameManager.GetForClient(c1)!;
+        lobbyManager.DeleteLobby(lobby.Id);
+
+        await gameServerUpdater.StartAndDealGameAsync(game.Id, skipOpeningDelay: true);
+        game.ClearOpeningPresentationWindow();
+        Assert.True(gameManager.AddSpectator(game.Id, spec.User!.Id));
+
+        (int Left, int Right)? openEnds = game.GetOpenEnds();
+        Assert.NotNull(openEnds);
+
+        // 1) Active player plays a SLAMMED tile (IsSlam = true)
+        GamePlayer firstActor = game.PlayerPlaying;
+        RecordingClient firstClient = firstActor.Id == c1.User!.Id ? c1 : c2;
+        Domino slamTile = new(openEnds!.Value.Left, (openEnds.Value.Left + 1) % 7);
+        firstActor.Hand.Add(slamTile);
+        GameMove slamLegal = game.GetPlayerPossibleMoves(firstActor)
+            .First(m => m.Domino.Side1 == slamTile.Side1 && m.Domino.Side2 == slamTile.Side2);
+
+        c1.SentFrames.Clear();
+        c2.SentFrames.Clear();
+        spec.SentFrames.Clear();
+
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = firstActor.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            IsSlam = true,
+            Moves = new MoveDto
+            {
+                Domino = new DominoDto { Side1 = slamTile.Side1, Side2 = slamTile.Side2 },
+                Row = slamLegal.Row,
+                Col = slamLegal.Col,
+                Orientation = slamLegal.Orientation,
+                PlayerId = firstActor.Id,
+                IsSlam = true
+            }
+        }), firstClient);
+
+        Assert.True(game.LastGameMove.IsSlam);
+
+        foreach (RecordingClient recipient in new[] { c1, c2, spec })
+        {
+            PlayerPlayDto broadcast = recipient.SentFrames
+                .Last(f => f.CommandType == FrameCommandType.PlayerPlays)
+                .GetObjectFromMessage<PlayerPlayDto>();
+            Assert.True(broadcast.IsSlam);
+            Assert.NotNull(broadcast.Moves);
+            Assert.True(broadcast.Moves!.IsSlam);
+        }
+
+        // Verify snapshots preserve IsSlam = true on the slammed move and false on the opening move
+        RejoinMatchSnapshotDto playerSnap = DtoBuilder.GetMatchStateSnapshotDto(game, firstActor, Guid.Empty);
+        Assert.Equal(2, playerSnap.BoardMoves.Count);
+        Assert.False(playerSnap.BoardMoves[0].IsSlam);
+        Assert.True(playerSnap.BoardMoves[1].IsSlam);
+
+        SpectatorMatchSnapshotDto specSnap = DtoBuilder.GetSpectatorMatchSnapshotDto(game);
+        Assert.Equal(2, specSnap.BoardMoves.Count);
+        Assert.True(specSnap.BoardMoves[1].IsSlam);
+
+        // 2) Next player plays a normal tile (IsSlam omitted / false) -> MUST broadcast IsSlam = false
+        GamePlayer secondActor = game.PlayerPlaying;
+        RecordingClient secondClient = secondActor.Id == c1.User!.Id ? c1 : c2;
+        (int Left2, int Right2)? openEnds2 = game.GetOpenEnds();
+        Assert.NotNull(openEnds2);
+        Domino normalTile = new(openEnds2!.Value.Right2, (openEnds2.Value.Right2 + 2) % 7);
+        secondActor.Hand.Add(normalTile);
+        GameMove normalLegal = game.GetPlayerPossibleMoves(secondActor)
+            .First(m => m.Domino.Side1 == normalTile.Side1 && m.Domino.Side2 == normalTile.Side2);
+
+        c1.SentFrames.Clear();
+        c2.SentFrames.Clear();
+        spec.SentFrames.Clear();
+
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = secondActor.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            Moves = new MoveDto
+            {
+                Domino = new DominoDto { Side1 = normalTile.Side1, Side2 = normalTile.Side2 },
+                Row = normalLegal.Row,
+                Col = normalLegal.Col,
+                Orientation = normalLegal.Orientation,
+                PlayerId = secondActor.Id
+            }
+        }), secondClient);
+
+        Assert.False(game.LastGameMove.IsSlam);
+        foreach (RecordingClient recipient in new[] { c1, c2, spec })
+        {
+            PlayerPlayDto broadcast = recipient.SentFrames
+                .Last(f => f.CommandType == FrameCommandType.PlayerPlays)
+                .GetObjectFromMessage<PlayerPlayDto>();
+            Assert.False(broadcast.IsSlam);
+            Assert.False(broadcast.Moves!.IsSlam);
+        }
+    }
 }

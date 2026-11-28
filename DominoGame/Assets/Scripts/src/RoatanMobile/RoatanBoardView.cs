@@ -840,7 +840,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         halfH = isHorizontal ? TileW * 0.5f : TileH * 0.5f;
     }
 
-    public void AddOnlineTile(MoveDto move, int innerPip, int outerPip, bool animate = true, bool recenterOnPlace = true)
+    public void AddOnlineTile(MoveDto move, int innerPip, int outerPip, bool animate = true, bool recenterOnPlace = true, bool slammed = false)
     {
         if (move == null || tilesLayer == null) return;
 
@@ -848,7 +848,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         if (animate) LastPlacedTilePos = pos;
 
         Sprite sprite = RoatanVisualAssets.GetDominoSprite(outerPip, innerPip);
-        SpawnBoardTile(sprite, pos, rotZ, animate, slammed: false);
+        SpawnBoardTile(sprite, pos, rotZ, animate, slammed: slammed);
         ExpandBounds(pos, halfW, halfH);
 
         if (recenterOnPlace)
