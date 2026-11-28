@@ -10,3 +10,10 @@ public enum BoardEnd
     Left = 1,
     Right = 2
 }
+
+public enum DominoPlacementOrientation
+{
+    Auto = 0,
+    Horizontal = 1,
+    Vertical = 2
+}

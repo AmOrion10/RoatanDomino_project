@@ -13,6 +13,10 @@ public static class RoatanVisualAssets
     public static Sprite WoodFrameSprite { get; private set; }
     public static Sprite DominoBackSprite { get; private set; }
     public static Sprite GlowSlotSprite { get; private set; }
+    public static Sprite OrientationCardFrameSprite { get; private set; }
+    public static Sprite OrientationCardGlowSprite { get; private set; }
+    public static Sprite OrientationPillSprite { get; private set; }
+    public static Sprite OpenEndBeaconSprite { get; private set; }
     public static Sprite ShockwaveRingSprite { get; private set; }
     public static Sprite RoatanIslandMapSprite { get; private set; }
     public static Sprite SunsetReefGlowSprite { get; private set; }
@@ -78,10 +82,12 @@ public static class RoatanVisualAssets
     public static readonly Color DeepNavyField = new Color(0.039f, 0.086f, 0.149f, 1f);
     public static readonly Color DarkTealButton = new Color(0.067f, 0.267f, 0.345f, 1f);
     public static readonly Color InactiveSlate = new Color(0.10f, 0.18f, 0.26f, 1f);
+    public static readonly Color OrientationCardNavy = new Color(13f / 255f, 34f / 255f, 56f / 255f, 0.97f); // #0D2238
+    public static readonly Color OrientationGold = new Color(232f / 255f, 185f / 255f, 49f / 255f, 1f);      // #E8B931
 
     public static void EnsureInitialized()
     {
-        if (initialized && RoundedCardSprite != null && IconPlaySprite != null) return;
+        if (initialized && RoundedCardSprite != null && IconPlaySprite != null && OrientationCardFrameSprite != null) return;
         initialized = true;
 
         RoundedCardSprite = CreateRoundedRectSprite(96, 96, 22, Color.white, new Color(0.90f, 0.90f, 0.90f, 1f), 22);
@@ -93,6 +99,10 @@ public static class RoatanVisualAssets
         WoodFrameSprite = CreateWoodStripSprite(128, 128);
         DominoBackSprite = CreateDominoBackSprite(128, 256);
         GlowSlotSprite = CreateGlowSlotSprite(128, 256);
+        OrientationCardFrameSprite = CreateGoldFramedNavyCardSprite(128, 128, 24, 5, 28);
+        OrientationCardGlowSprite = CreateRoundedOuterGlowSprite(128, 128, 28, 18, 36);
+        OrientationPillSprite = CreateGoldFramedNavyCardSprite(128, 64, 24, 4, 26);
+        OpenEndBeaconSprite = CreateOpenEndBeaconSprite(128);
         ShockwaveRingSprite = CreateShockwaveRingSprite(192);
         RoatanIslandMapSprite = LoadOrCreateRoatanIslandMapSprite();
         SunsetReefGlowSprite = CreateSunsetReefGlowSprite(512, 256);
@@ -377,6 +387,168 @@ public static class RoatanVisualAssets
         tex.SetPixels(pixels);
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    /// <summary>
+    /// Creates a crisp 9-sliced dark-navy (#0D2238) rounded card or pill framed with a bright
+    /// glowing gold (#E8B931) border and subtle inner bevel sheen.
+    /// </summary>
+    private static Sprite CreateGoldFramedNavyCardSprite(int w, int h, int radius, int borderThickness, int sliceBorder)
+    {
+        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        Color[] pixels = new Color[w * h];
+
+        Color navyTop = new Color(18f / 255f, 46f / 255f, 74f / 255f, 0.98f);
+        Color navyBottom = new Color(10f / 255f, 27f / 255f, 46f / 255f, 0.98f);
+        Color goldBright = new Color(248f / 255f, 208f / 255f, 82f / 255f, 1f);
+        Color goldBase = OrientationGold; // #E8B931
+
+        int innerRadius = Mathf.Max(4, radius - borderThickness);
+
+        for (int y = 0; y < h; y++)
+        {
+            float ny = (float)y / (h - 1);
+            Color fillCol = Color.Lerp(navyBottom, navyTop, ny);
+            Color borderCol = Color.Lerp(goldBase, goldBright, Mathf.Clamp01(ny * 0.85f + 0.15f));
+
+            for (int x = 0; x < w; x++)
+            {
+                float outer = RoundedRectAlpha(x, y, w, h, radius);
+                if (outer <= 0.001f)
+                {
+                    pixels[y * w + x] = Color.clear;
+                    continue;
+                }
+
+                float inner = RoundedRectAlpha(
+                    x - borderThickness,
+                    y - borderThickness,
+                    w - borderThickness * 2,
+                    h - borderThickness * 2,
+                    innerRadius);
+
+                float innerRim = RoundedRectAlpha(
+                    x - (borderThickness + 2),
+                    y - (borderThickness + 2),
+                    w - (borderThickness + 2) * 2,
+                    h - (borderThickness + 2) * 2,
+                    Mathf.Max(2, innerRadius - 2));
+                float rimSheen = Mathf.Clamp01(inner - innerRim) * 0.22f;
+
+                Color interior = Color.Lerp(fillCol, goldBright, rimSheen);
+                Color col = Color.Lerp(borderCol, interior, inner);
+                float alpha = outer * Mathf.Lerp(1f, fillCol.a, inner);
+                pixels[y * w + x] = new Color(col.r, col.g, col.b, alpha);
+            }
+        }
+
+        tex.SetPixels(pixels);
+        tex.Apply();
+        int s = Mathf.Min(sliceBorder, Mathf.Min(w, h) / 2 - 2);
+        return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(s, s, s, s));
+    }
+
+    /// <summary>
+    /// Creates a soft 9-sliced rounded outer glow halo intended to be tinted with #E8B931 behind preview cards.
+    /// </summary>
+    private static Sprite CreateRoundedOuterGlowSprite(int w, int h, int innerRadius, int glowSpread, int sliceBorder)
+    {
+        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        Color[] pixels = new Color[w * h];
+
+        float halfW = w * 0.5f;
+        float halfH = h * 0.5f;
+        float boxHalfW = halfW - glowSpread;
+        float boxHalfH = halfH - glowSpread;
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float px = Mathf.Abs(x - (halfW - 0.5f)) - (boxHalfW - innerRadius);
+                float py = Mathf.Abs(y - (halfH - 0.5f)) - (boxHalfH - innerRadius);
+                float signedDist = Mathf.Sqrt(Mathf.Max(px, 0f) * Mathf.Max(px, 0f) + Mathf.Max(py, 0f) * Mathf.Max(py, 0f))
+                                   + Mathf.Min(Mathf.Max(px, py), 0f) - innerRadius;
+
+                float alpha;
+                if (signedDist <= 0f)
+                {
+                    alpha = 0.42f;
+                }
+                else
+                {
+                    float norm = Mathf.Clamp01(1f - signedDist / glowSpread);
+                    alpha = norm * norm * 0.85f;
+                }
+
+                pixels[y * w + x] = new Color(1f, 0.95f, 0.72f, alpha);
+            }
+        }
+
+        tex.SetPixels(pixels);
+        tex.Apply();
+        int s = Mathf.Min(sliceBorder, Mathf.Min(w, h) / 2 - 2);
+        return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(s, s, s, s));
+    }
+
+    /// <summary>
+    /// Creates a crisp non-overlapping circular gold open-end target beacon (replaces overlapping + crosshairs).
+    /// </summary>
+    private static Sprite CreateOpenEndBeaconSprite(int size)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        Color[] pixels = new Color[size * size];
+
+        float c = (size - 1) * 0.5f;
+        float maxR = c - 1f;
+        Color navyCore = OrientationCardNavy;
+        Color goldRing = OrientationGold;
+        Color goldBright = new Color(1f, 0.92f, 0.55f, 1f);
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float dist = Vector2.Distance(new Vector2(x, y), new Vector2(c, c)) / maxR;
+                if (dist > 1.02f)
+                {
+                    pixels[y * size + x] = Color.clear;
+                    continue;
+                }
+
+                float outerGlow = dist > 0.66f
+                    ? Mathf.Pow(Mathf.Clamp01(1f - (dist - 0.66f) / 0.34f), 2.1f) * 0.62f
+                    : 0f;
+                float ringMask = Mathf.Clamp01((0.72f - dist) * 24f) * Mathf.Clamp01((dist - 0.52f) * 24f);
+                float discMask = Mathf.Clamp01((0.54f - dist) * 24f);
+                float centerDot = Mathf.Clamp01((0.24f - dist) * 26f);
+
+                Color col = goldRing;
+                float alpha = outerGlow;
+
+                if (discMask > 0.001f)
+                {
+                    Color coreCol = Color.Lerp(new Color(navyCore.r, navyCore.g, navyCore.b, 0.88f), goldBright, centerDot);
+                    col = Color.Lerp(col, coreCol, discMask);
+                    alpha = Mathf.Max(alpha, discMask * Mathf.Lerp(0.88f, 1f, centerDot));
+                }
+
+                if (ringMask > 0.001f)
+                {
+                    col = Color.Lerp(col, goldBright, ringMask * 0.85f);
+                    alpha = Mathf.Max(alpha, ringMask);
+                }
+
+                pixels[y * size + x] = new Color(col.r, col.g, col.b, Mathf.Clamp01(alpha));
+            }
+        }
+
+        tex.SetPixels(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
     private static Sprite CreateDominoFaceSprite(int w, int h, int topPip, int bottomPip)

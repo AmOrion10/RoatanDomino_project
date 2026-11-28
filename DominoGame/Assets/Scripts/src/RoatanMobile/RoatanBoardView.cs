@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using DominoCommon.com.domino.common.Scripts.Networking;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
 
+using TMPro;
+
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -109,6 +111,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     }
 
     public event Action<BoardEnd> EndSlotClicked;
+    public event Action<BoardEnd, DominoPlacementOrientation> EndOrientationSelected;
+    public event Action EmptyFeltTapped;
     public event Action BoardRecentered;
     public Vector2 LastPlacedTilePos { get; private set; }
     public BoardSafeMargins SafeMargins => boardSafeMargins;
@@ -117,17 +121,67 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     public RectTransform SlotsLayer => slotsLayer;
     public bool IsUserDragging => isDragging || isPinching;
     public bool HasUserPannedOrZoomed => userHasPannedOrZoomed;
+    public bool IsOrientationPickerOpen => orientationPickerRoot != null && orientationPickerRoot.activeSelf;
     public float AutoFitScale => autoFitScale;
     public float ZoomScale => targetZoom;
     public Vector2 PanOffset => panOffset;
 
+    private struct OrientationCardChoice
+    {
+        public int InnerPip;
+        public int OuterPip;
+        public float PreviewRotZ;
+        public Action OnSelect;
+    }
+
+    private const float PickerCardWidth = 148f;
+    private const float PickerCardHeight = 168f;
+    private const float PickerCardGap = 24f;
+    private const float PickerHeaderWidth = 344f;
+    private const float PickerHeaderHeight = 50f;
+    private const float PickerLabelHeight = 32f;
+    private const float PickerTotalHeight = 274f;
+    private const float OpenEndBeaconSize = 58f;
+    private const float OfflineMaxVerticalArmY = 520f;
+
     [SerializeField] private BoardSafeMargins boardSafeMargins = new BoardSafeMargins(48f, 48f, 230f, 136f);
 
+    private TMP_FontAsset uiFont;
     private RectTransform viewportRect;
     private RectTransform boardContent;
     private RectTransform effectsLayer;
     private RectTransform tilesLayer;
     private RectTransform slotsLayer;
+    private RectTransform orientationOverlayLayer;
+
+    // Dual Large Preview Card ("Tap orientation to place") UI refs
+    private GameObject orientationPickerRoot;
+    private RectTransform orientationPickerRect;
+    private CanvasGroup orientationPickerCanvasGroup;
+    private GameObject horizontalColumnObj;
+    private RectTransform horizontalColumnRect;
+    private Button horizontalCardBtn;
+    private Image horizontalGlowImg;
+    private Image horizontalDominoShadowImg;
+    private Image horizontalDominoImg;
+    private RectTransform horizontalDominoRect;
+    private GameObject verticalColumnObj;
+    private RectTransform verticalColumnRect;
+    private Button verticalCardBtn;
+    private Image verticalGlowImg;
+    private Image verticalDominoShadowImg;
+    private Image verticalDominoImg;
+    private RectTransform verticalDominoRect;
+    private Vector2 activePickerAnchorBoardPos;
+    private int activePickerPreferredSide;
+    private float pickerOpenAnimTime;
+    private float pickerGlowPhase;
+    private Action onHorizontalCardClicked;
+    private Action onVerticalCardClicked;
+    private bool hasActiveOnlineEndKey;
+    private int activeOnlineEndRow;
+    private int activeOnlineEndCol;
+    private BoardEnd? activeOfflineEnd;
 
     private readonly List<GameObject> spawnedTiles = new List<GameObject>();
     private readonly List<GameObject> spawnedSlots = new List<GameObject>();
@@ -137,10 +191,12 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private Vector2 leftTipPos;
     private Vector2 leftTipDir;
     private float leftTipHalfExtent;
+    private bool leftTipIsDouble;
 
     private Vector2 rightTipPos;
     private Vector2 rightTipDir;
     private float rightTipHalfExtent;
+    private bool rightTipIsDouble;
 
     private bool hasTileBounds;
     private float tileMinX, tileMaxX, tileMinY, tileMaxY;
@@ -177,11 +233,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private Vector2 shakeOffset = Vector2.zero;
     private Coroutine shakeRoutine;
 
-    public void Initialize(RectTransform parentViewport)
+    public void Initialize(RectTransform parentViewport, TMP_FontAsset font = null)
     {
         viewportRect = parentViewport;
+        uiFont = font != null ? font : Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
+        RoatanVisualAssets.EnsureInitialized();
 
-        // Add transparent raycast surface on viewport so 1-finger pan / pinch / double-tap works anywhere on the felt
+        // Add transparent raycast surface on viewport so 1-finger pan / pinch / double-tap / felt-dismiss works anywhere on the felt
         Image hitArea = viewportRect.GetComponent<Image>();
         if (hitArea == null)
         {
@@ -214,6 +272,17 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         slotsObj.transform.SetParent(boardContent, false);
         slotsLayer = slotsObj.AddComponent<RectTransform>();
         slotsLayer.anchoredPosition = Vector2.zero;
+
+        // Viewport-space overlay layer so dual orientation preview cards stay full-size and never clip off-screen
+        GameObject overlayObj = new GameObject("OrientationOverlayLayer");
+        overlayObj.transform.SetParent(viewportRect, false);
+        orientationOverlayLayer = overlayObj.AddComponent<RectTransform>();
+        orientationOverlayLayer.anchorMin = Vector2.zero;
+        orientationOverlayLayer.anchorMax = Vector2.one;
+        orientationOverlayLayer.pivot = new Vector2(0.5f, 0.5f);
+        orientationOverlayLayer.offsetMin = Vector2.zero;
+        orientationOverlayLayer.offsetMax = Vector2.zero;
+        BuildOrientationPickerUI();
 
         safeCenterOffset = ComputeSafeCenterOffset(boardSafeMargins);
         targetPan = safeCenterOffset;
@@ -591,10 +660,12 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         leftTipPos = Vector2.zero;
         leftTipDir = Vector2.left;
         leftTipHalfExtent = centerHalfX;
+        leftTipIsDouble = centerIsDouble;
 
         rightTipPos = Vector2.zero;
         rightTipDir = Vector2.right;
         rightTipHalfExtent = centerHalfX;
+        rightTipIsDouble = centerIsDouble;
 
         // Determine which arm received the very last tile
         BoardEnd lastPlayedEnd = BoardEnd.Center;
@@ -623,7 +694,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         {
             RoatanMatchEngine.PlacedTile tile = engine.LeftChain[i];
             bool isLast = animateLastTile && lastPlayedEnd == BoardEnd.Left && i == engine.LeftChain.Count - 1;
-            PlaceTileAlongArm(tile, isUpperArm: false, ref leftTipPos, ref leftTipDir, ref leftTipHalfExtent, isLast, slammedLastTile && isLast);
+            PlaceTileAlongArm(tile, isUpperArm: false, ref leftTipPos, ref leftTipDir, ref leftTipHalfExtent, ref leftTipIsDouble, isLast, slammedLastTile && isLast);
         }
 
         // Lay out Right Arm (snakes UPWARD when wrapping near edges -> never collides with Left arm)
@@ -631,7 +702,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         {
             RoatanMatchEngine.PlacedTile tile = engine.RightChain[i];
             bool isLast = animateLastTile && lastPlayedEnd == BoardEnd.Right && i == engine.RightChain.Count - 1;
-            PlaceTileAlongArm(tile, isUpperArm: true, ref rightTipPos, ref rightTipDir, ref rightTipHalfExtent, isLast, slammedLastTile && isLast);
+            PlaceTileAlongArm(tile, isUpperArm: true, ref rightTipPos, ref rightTipDir, ref rightTipHalfExtent, ref rightTipIsDouble, isLast, slammedLastTile && isLast);
         }
 
         if (!userHasPannedOrZoomed && !IsUserDragging)
@@ -772,11 +843,158 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    public void ShowOnlineMoveSlots(IReadOnlyList<MoveDto> moves, Action<MoveDto> onSlotClicked)
+    private sealed class OnlineEndGroup
     {
-        ClearSlotsInternal(recomputeCamera: false);
+        public int Row;
+        public int Col;
+        public Vector2 AnchorPos;
+        public MoveDto HorizontalMove;
+        public MoveDto VerticalMove;
+    }
+
+    public static bool IsHorizontalOrientation(Orientation orientation)
+    {
+        return orientation == Orientation.HorizontalLeft ||
+               orientation == Orientation.HorizontalRight ||
+               orientation == Orientation.PerpendicularHorizontalFromBottom ||
+               orientation == Orientation.PerpendicularHorizontalFromTop;
+    }
+
+    private static MoveDto PickPreferredHorizontalMove(List<MoveDto> candidates, int col)
+    {
+        MoveDto best = null;
+        int bestScore = int.MinValue;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            MoveDto m = candidates[i];
+            if (!IsHorizontalOrientation(m.Orientation)) continue;
+
+            int score = 0;
+            if (m.Orientation == Orientation.PerpendicularHorizontalFromBottom ||
+                m.Orientation == Orientation.PerpendicularHorizontalFromTop)
+            {
+                score = 100;
+            }
+            else if (col >= 30 && m.Orientation == Orientation.HorizontalLeft)
+            {
+                score = 20;
+            }
+            else if (col < 30 && m.Orientation == Orientation.HorizontalRight)
+            {
+                score = 20;
+            }
+            else
+            {
+                score = 10;
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    private static MoveDto PickPreferredVerticalMove(List<MoveDto> candidates, int row, int col)
+    {
+        MoveDto best = null;
+        int bestScore = int.MinValue;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            MoveDto m = candidates[i];
+            if (IsHorizontalOrientation(m.Orientation)) continue;
+
+            int score = 0;
+            if (m.Orientation == Orientation.PerpendicularVerticalFromLeft ||
+                m.Orientation == Orientation.PerpendicularVerticalFromRight)
+            {
+                score = 100;
+            }
+            else if (m.BranchSide.HasValue)
+            {
+                bool preferUp = m.BranchSide.Value != 0;
+                score = (preferUp && m.Orientation == Orientation.VerticalUp) ||
+                        (!preferUp && m.Orientation == Orientation.VerticalDown)
+                    ? 30 : 10;
+            }
+            else if (row > 30 && m.Orientation == Orientation.VerticalUp)
+            {
+                score = 25;
+            }
+            else if (row < 30 && m.Orientation == Orientation.VerticalDown)
+            {
+                score = 25;
+            }
+            else if (col >= 30 && m.Orientation == Orientation.VerticalUp)
+            {
+                score = 20;
+            }
+            else if (col < 30 && m.Orientation == Orientation.VerticalDown)
+            {
+                score = 20;
+            }
+            else
+            {
+                score = 10;
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    private static void ResolveOnlineMovePips(
+        MoveDto move,
+        Func<MoveDto, (int innerPip, int outerPip)> pipResolver,
+        out int innerPip,
+        out int outerPip)
+    {
+        if (pipResolver != null)
+        {
+            var resolved = pipResolver(move);
+            innerPip = resolved.innerPip;
+            outerPip = resolved.outerPip;
+            return;
+        }
+
+        if (move.InnerPip.HasValue && move.OuterPip.HasValue)
+        {
+            innerPip = move.InnerPip.Value;
+            outerPip = move.OuterPip.Value;
+            return;
+        }
+
+        if (move.Domino != null)
+        {
+            innerPip = move.Domino.Side1;
+            outerPip = move.Domino.Side2;
+            return;
+        }
+
+        innerPip = 0;
+        outerPip = 0;
+    }
+
+    public void ShowOnlineMoveSlots(
+        IReadOnlyList<MoveDto> moves,
+        Action<MoveDto> onSlotClicked,
+        Func<MoveDto, (int innerPip, int outerPip)> pipResolver = null)
+    {
+        bool hadActiveEnd = hasActiveOnlineEndKey && IsOrientationPickerOpen;
+        int prevRow = activeOnlineEndRow;
+        int prevCol = activeOnlineEndCol;
+
+        ClearSlotsInternal(recomputeCamera: false, resetActiveEndTracking: false);
         if (moves == null || moves.Count == 0 || slotsLayer == null)
         {
+            hasActiveOnlineEndKey = false;
+            HideOrientationPicker();
             SyncCombinedBounds();
             if (!userHasPannedOrZoomed && !IsUserDragging)
             {
@@ -785,14 +1003,84 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             return;
         }
 
+        // Group candidate moves by open chain end (Row, Col) so we NEVER render overlapping + crosshairs
+        Dictionary<long, List<MoveDto>> groupedByEnd = new Dictionary<long, List<MoveDto>>();
+        List<long> endOrder = new List<long>();
         for (int i = 0; i < moves.Count; i++)
         {
             MoveDto move = moves[i];
             if (move == null) continue;
-            MoveDto captured = move;
-            ComputeOnlineMoveTransform(move, out Vector2 pos, out float rotZ, out float halfW, out float halfH);
-            SpawnSlotVisual($"OnlineSlot_{i}", pos, rotZ, () => onSlotClicked?.Invoke(captured));
-            ExpandSlotBounds(pos, halfW + 7f, halfH + 7f);
+            long key = ((long)move.Row << 16) | (uint)(move.Col & 0xFFFF);
+            if (!groupedByEnd.TryGetValue(key, out List<MoveDto> bucket))
+            {
+                bucket = new List<MoveDto>();
+                groupedByEnd[key] = bucket;
+                endOrder.Add(key);
+            }
+            bucket.Add(move);
+        }
+
+        List<OnlineEndGroup> endGroups = new List<OnlineEndGroup>(endOrder.Count);
+        for (int i = 0; i < endOrder.Count; i++)
+        {
+            List<MoveDto> bucket = groupedByEnd[endOrder[i]];
+            MoveDto first = bucket[0];
+            OnlineEndGroup group = new OnlineEndGroup
+            {
+                Row = first.Row,
+                Col = first.Col,
+                AnchorPos = new Vector2((first.Col - 30) * OnlineGridCellSize, (30 - first.Row) * OnlineGridCellSize),
+                HorizontalMove = PickPreferredHorizontalMove(bucket, first.Col),
+                VerticalMove = PickPreferredVerticalMove(bucket, first.Row, first.Col)
+            };
+            endGroups.Add(group);
+        }
+
+        OnlineEndGroup autoOpenGroup = null;
+        for (int i = 0; i < endGroups.Count; i++)
+        {
+            OnlineEndGroup group = endGroups[i];
+            OnlineEndGroup capturedGroup = group;
+
+            SpawnOpenEndBeacon($"OnlineEnd_{group.Row}_{group.Col}", group.AnchorPos, () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                if (capturedGroup.HorizontalMove != null && capturedGroup.VerticalMove != null)
+                {
+                    OpenOnlineOrientationPicker(capturedGroup, onSlotClicked, pipResolver);
+                }
+                else
+                {
+                    MoveDto onlyMove = capturedGroup.HorizontalMove ?? capturedGroup.VerticalMove;
+                    if (onlyMove != null)
+                    {
+                        HideOrientationPicker();
+                        onSlotClicked?.Invoke(onlyMove);
+                    }
+                }
+            });
+
+            ExpandSlotBounds(group.AnchorPos, OpenEndBeaconSize * 0.65f, OpenEndBeaconSize * 0.65f);
+
+            if (hadActiveEnd && group.Row == prevRow && group.Col == prevCol)
+            {
+                autoOpenGroup = group;
+            }
+        }
+
+        if (endGroups.Count == 1)
+        {
+            autoOpenGroup = endGroups[0];
+        }
+
+        if (autoOpenGroup != null)
+        {
+            OpenOnlineOrientationPicker(autoOpenGroup, onSlotClicked, pipResolver);
+        }
+        else
+        {
+            hasActiveOnlineEndKey = false;
+            HideOrientationPicker();
         }
 
         SyncCombinedBounds();
@@ -804,6 +1092,58 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         {
             RefreshAutoFitMetricsOnly();
         }
+    }
+
+    private void OpenOnlineOrientationPicker(
+        OnlineEndGroup group,
+        Action<MoveDto> onSlotClicked,
+        Func<MoveDto, (int innerPip, int outerPip)> pipResolver)
+    {
+        if (group == null) return;
+
+        OrientationCardChoice? horizChoice = null;
+        if (group.HorizontalMove != null)
+        {
+            MoveDto hMove = group.HorizontalMove;
+            ComputeOnlineMoveTransform(hMove, out _, out float hRotZ, out _, out _);
+            ResolveOnlineMovePips(hMove, pipResolver, out int hInner, out int hOuter);
+            horizChoice = new OrientationCardChoice
+            {
+                InnerPip = hInner,
+                OuterPip = hOuter,
+                PreviewRotZ = hRotZ,
+                OnSelect = () =>
+                {
+                    HideOrientationPicker();
+                    onSlotClicked?.Invoke(hMove);
+                }
+            };
+        }
+
+        OrientationCardChoice? vertChoice = null;
+        if (group.VerticalMove != null)
+        {
+            MoveDto vMove = group.VerticalMove;
+            ComputeOnlineMoveTransform(vMove, out _, out float vRotZ, out _, out _);
+            ResolveOnlineMovePips(vMove, pipResolver, out int vInner, out int vOuter);
+            vertChoice = new OrientationCardChoice
+            {
+                InnerPip = vInner,
+                OuterPip = vOuter,
+                PreviewRotZ = vRotZ,
+                OnSelect = () =>
+                {
+                    HideOrientationPicker();
+                    onSlotClicked?.Invoke(vMove);
+                }
+            };
+        }
+
+        hasActiveOnlineEndKey = true;
+        activeOnlineEndRow = group.Row;
+        activeOnlineEndCol = group.Col;
+        activeOfflineEnd = null;
+        ShowOrientationPicker(group.AnchorPos, horizChoice, vertChoice);
     }
 
     public void PlaySlamImpact(Vector2 boardLocalPos, bool highImpact)
@@ -922,26 +1262,125 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
     public void ShowEndSlots(bool showLeft, bool showRight)
     {
-        ClearSlotsInternal(recomputeCamera: false);
+        ShowOfflinePlacementChoices(domino: null, leftOpenPip: -1, rightOpenPip: -1, showLeft: showLeft, showRight: showRight);
+    }
+
+    public bool TryGetOfflineOrientationAvailability(
+        BoardEnd end,
+        DominoDto domino,
+        out bool canHorizontal,
+        out bool canVertical)
+    {
+        canHorizontal = false;
+        canVertical = false;
+        if (domino == null || (end != BoardEnd.Left && end != BoardEnd.Right)) return false;
+
+        bool isDouble = domino.Side1 == domino.Side2;
+        bool isUpperArm = end == BoardEnd.Right;
+        Vector2 tipPos = isUpperArm ? rightTipPos : leftTipPos;
+        Vector2 tipDir = isUpperArm ? rightTipDir : leftTipDir;
+        float tipHalfExtent = isUpperArm ? rightTipHalfExtent : leftTipHalfExtent;
+        bool tipIsDouble = isUpperArm ? rightTipIsDouble : leftTipIsDouble;
+        float maxArmX = GetEffectiveMaxArmX();
+
+        canHorizontal = TryComputeOfflinePlacement(
+            isDouble, isUpperArm, DominoPlacementOrientation.Horizontal,
+            tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+            out _, out _, out _, out _);
+
+        canVertical = TryComputeOfflinePlacement(
+            isDouble, isUpperArm, DominoPlacementOrientation.Vertical,
+            tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+            out _, out _, out _, out _);
+
+        return canHorizontal || canVertical;
+    }
+
+    public void ShowOfflinePlacementChoices(
+        DominoDto domino,
+        int leftOpenPip,
+        int rightOpenPip,
+        bool showLeft,
+        bool showRight)
+    {
+        BoardEnd? prevOfflineEnd = IsOrientationPickerOpen ? activeOfflineEnd : null;
+        ClearSlotsInternal(recomputeCamera: false, resetActiveEndTracking: false);
+
+        if ((!showLeft && !showRight) || slotsLayer == null)
+        {
+            activeOfflineEnd = null;
+            HideOrientationPicker();
+            SyncCombinedBounds();
+            if (!userHasPannedOrZoomed && !IsUserDragging)
+            {
+                AutoFitCamera();
+            }
+            return;
+        }
+
+        Vector2 leftBeaconPos = Vector2.zero;
+        Vector2 rightBeaconPos = Vector2.zero;
 
         if (showLeft)
         {
-            Vector2 pos;
-            float rot;
-            ComputeNextPlacement(isDouble: false, isUpperArm: false, leftTipPos, leftTipDir, leftTipHalfExtent, GetEffectiveMaxArmX(), out pos, out rot, out _, out _);
-            SpawnSlot(BoardEnd.Left, pos, rot);
-            bool horiz = Mathf.Abs(Mathf.DeltaAngle(rot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(rot, -90f)) < 5f;
-            ExpandSlotBounds(pos, (horiz ? TileH : TileW) * 0.5f + 7f, (horiz ? TileW : TileH) * 0.5f + 7f);
+            leftBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: false);
+            SpawnOpenEndBeacon("OfflineEnd_Left", leftBeaconPos, () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                if (domino == null)
+                {
+                    EndSlotClicked?.Invoke(BoardEnd.Left);
+                    return;
+                }
+                OnOfflineBeaconTapped(BoardEnd.Left, domino, leftOpenPip, leftBeaconPos);
+            });
+            ExpandSlotBounds(leftBeaconPos, OpenEndBeaconSize * 0.65f, OpenEndBeaconSize * 0.65f);
         }
 
         if (showRight)
         {
-            Vector2 pos;
-            float rot;
-            ComputeNextPlacement(isDouble: false, isUpperArm: true, rightTipPos, rightTipDir, rightTipHalfExtent, GetEffectiveMaxArmX(), out pos, out rot, out _, out _);
-            SpawnSlot(BoardEnd.Right, pos, rot);
-            bool horiz = Mathf.Abs(Mathf.DeltaAngle(rot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(rot, -90f)) < 5f;
-            ExpandSlotBounds(pos, (horiz ? TileH : TileW) * 0.5f + 7f, (horiz ? TileW : TileH) * 0.5f + 7f);
+            rightBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: true);
+            SpawnOpenEndBeacon("OfflineEnd_Right", rightBeaconPos, () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                if (domino == null)
+                {
+                    EndSlotClicked?.Invoke(BoardEnd.Right);
+                    return;
+                }
+                OnOfflineBeaconTapped(BoardEnd.Right, domino, rightOpenPip, rightBeaconPos);
+            });
+            ExpandSlotBounds(rightBeaconPos, OpenEndBeaconSize * 0.65f, OpenEndBeaconSize * 0.65f);
+        }
+
+        if (domino != null)
+        {
+            if (showLeft && !showRight)
+            {
+                OpenOfflineOrientationPicker(BoardEnd.Left, domino, leftOpenPip, leftBeaconPos);
+            }
+            else if (showRight && !showLeft)
+            {
+                OpenOfflineOrientationPicker(BoardEnd.Right, domino, rightOpenPip, rightBeaconPos);
+            }
+            else if (prevOfflineEnd == BoardEnd.Left && showLeft)
+            {
+                OpenOfflineOrientationPicker(BoardEnd.Left, domino, leftOpenPip, leftBeaconPos);
+            }
+            else if (prevOfflineEnd == BoardEnd.Right && showRight)
+            {
+                OpenOfflineOrientationPicker(BoardEnd.Right, domino, rightOpenPip, rightBeaconPos);
+            }
+            else
+            {
+                activeOfflineEnd = null;
+                HideOrientationPicker();
+            }
+        }
+        else
+        {
+            activeOfflineEnd = null;
+            HideOrientationPicker();
         }
 
         SyncCombinedBounds();
@@ -955,18 +1394,154 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    public void ClearSlots()
+    private Vector2 ComputeOfflineBeaconAnchor(bool isUpperArm)
     {
-        ClearSlotsInternal(recomputeCamera: true);
+        Vector2 tipPos = isUpperArm ? rightTipPos : leftTipPos;
+        Vector2 tipDir = isUpperArm ? rightTipDir : leftTipDir;
+        float tipHalfExtent = isUpperArm ? rightTipHalfExtent : leftTipHalfExtent;
+        bool tipIsDouble = isUpperArm ? rightTipIsDouble : leftTipIsDouble;
+        float maxArmX = GetEffectiveMaxArmX();
+
+        ComputeNextPlacement(
+            isDouble: false,
+            isUpperArm: isUpperArm,
+            chosenOrientation: DominoPlacementOrientation.Auto,
+            tipPos: tipPos,
+            tipDir: tipDir,
+            tipHalfExtent: tipHalfExtent,
+            tipIsDouble: tipIsDouble,
+            maxArmX: maxArmX,
+            out Vector2 nextPos,
+            out _,
+            out Vector2 outDir,
+            out _);
+
+        // Anchor right near the open connection side of the next cell so the beacon sits cleanly beside the chain tip
+        return nextPos - outDir * (TileH * 0.24f);
     }
 
-    private void ClearSlotsInternal(bool recomputeCamera)
+    private void OnOfflineBeaconTapped(BoardEnd end, DominoDto domino, int openPip, Vector2 anchorPos)
+    {
+        TryGetOfflineOrientationAvailability(end, domino, out bool canHoriz, out bool canVert);
+        if (canHoriz && canVert)
+        {
+            OpenOfflineOrientationPicker(end, domino, openPip, anchorPos);
+        }
+        else if (canHoriz)
+        {
+            HideOrientationPicker();
+            FireOfflineOrientationSelected(end, DominoPlacementOrientation.Horizontal);
+        }
+        else if (canVert)
+        {
+            HideOrientationPicker();
+            FireOfflineOrientationSelected(end, DominoPlacementOrientation.Vertical);
+        }
+        else
+        {
+            HideOrientationPicker();
+            FireOfflineOrientationSelected(end, DominoPlacementOrientation.Auto);
+        }
+    }
+
+    private void OpenOfflineOrientationPicker(BoardEnd end, DominoDto domino, int openPip, Vector2 anchorPos)
+    {
+        if (domino == null) return;
+
+        bool isDouble = domino.Side1 == domino.Side2;
+        int innerPip = (domino.Side1 == openPip || domino.Side2 == openPip) ? openPip : domino.Side1;
+        int outerPip = domino.Side1 == innerPip ? domino.Side2 : domino.Side1;
+
+        bool isUpperArm = end == BoardEnd.Right;
+        Vector2 tipPos = isUpperArm ? rightTipPos : leftTipPos;
+        Vector2 tipDir = isUpperArm ? rightTipDir : leftTipDir;
+        float tipHalfExtent = isUpperArm ? rightTipHalfExtent : leftTipHalfExtent;
+        bool tipIsDouble = isUpperArm ? rightTipIsDouble : leftTipIsDouble;
+        float maxArmX = GetEffectiveMaxArmX();
+
+        OrientationCardChoice? horizChoice = null;
+        if (TryComputeOfflinePlacement(
+            isDouble, isUpperArm, DominoPlacementOrientation.Horizontal,
+            tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+            out _, out float hRotZ, out _, out _))
+        {
+            BoardEnd capturedEnd = end;
+            horizChoice = new OrientationCardChoice
+            {
+                InnerPip = innerPip,
+                OuterPip = outerPip,
+                PreviewRotZ = hRotZ,
+                OnSelect = () =>
+                {
+                    HideOrientationPicker();
+                    FireOfflineOrientationSelected(capturedEnd, DominoPlacementOrientation.Horizontal);
+                }
+            };
+        }
+
+        OrientationCardChoice? vertChoice = null;
+        if (TryComputeOfflinePlacement(
+            isDouble, isUpperArm, DominoPlacementOrientation.Vertical,
+            tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+            out _, out float vRotZ, out _, out _))
+        {
+            BoardEnd capturedEnd = end;
+            vertChoice = new OrientationCardChoice
+            {
+                InnerPip = innerPip,
+                OuterPip = outerPip,
+                PreviewRotZ = vRotZ,
+                OnSelect = () =>
+                {
+                    HideOrientationPicker();
+                    FireOfflineOrientationSelected(capturedEnd, DominoPlacementOrientation.Vertical);
+                }
+            };
+        }
+
+        hasActiveOnlineEndKey = false;
+        activeOfflineEnd = end;
+        ShowOrientationPicker(anchorPos, horizChoice, vertChoice);
+    }
+
+    private void FireOfflineOrientationSelected(BoardEnd end, DominoPlacementOrientation orientation)
+    {
+        if (EndOrientationSelected != null)
+        {
+            EndOrientationSelected.Invoke(end, orientation);
+        }
+        else
+        {
+            EndSlotClicked?.Invoke(end);
+        }
+    }
+
+    public void DismissOrientationPicker()
+    {
+        hasActiveOnlineEndKey = false;
+        activeOfflineEnd = null;
+        HideOrientationPicker();
+    }
+
+    public void ClearSlots()
+    {
+        ClearSlotsInternal(recomputeCamera: true, resetActiveEndTracking: true);
+    }
+
+    private void ClearSlotsInternal(bool recomputeCamera, bool resetActiveEndTracking = true)
     {
         foreach (GameObject go in spawnedSlots)
         {
             if (go != null) Destroy(go);
         }
         spawnedSlots.Clear();
+
+        if (resetActiveEndTracking)
+        {
+            hasActiveOnlineEndKey = false;
+            activeOfflineEnd = null;
+            HideOrientationPicker();
+        }
 
         hasSlotBounds = false;
         slotMinX = slotMaxX = slotMinY = slotMaxY = 0f;
@@ -1038,6 +1613,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         ref Vector2 tipPos,
         ref Vector2 tipDir,
         ref float tipHalfExtent,
+        ref bool tipIsDouble,
         bool animate,
         bool slammed)
     {
@@ -1046,7 +1622,19 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         Vector2 newDir;
         float newHalfExtent;
 
-        ComputeNextPlacement(tile.IsDouble, isUpperArm, tipPos, tipDir, tipHalfExtent, GetEffectiveMaxArmX(), out nextPos, out rot, out newDir, out newHalfExtent);
+        ComputeNextPlacement(
+            tile.IsDouble,
+            isUpperArm,
+            tile.ChosenOrientation,
+            tipPos,
+            tipDir,
+            tipHalfExtent,
+            tipIsDouble,
+            GetEffectiveMaxArmX(),
+            out nextPos,
+            out rot,
+            out newDir,
+            out newHalfExtent);
 
         if (animate) LastPlacedTilePos = nextPos;
 
@@ -1060,58 +1648,191 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         tipPos = nextPos;
         tipDir = newDir;
         tipHalfExtent = newHalfExtent;
+        tipIsDouble = tile.IsDouble;
     }
 
-    private static void ComputeNextPlacement(
+    private static bool TryComputeOfflinePlacement(
         bool isDouble,
         bool isUpperArm,
+        DominoPlacementOrientation requestedOrientation,
         Vector2 tipPos,
         Vector2 tipDir,
         float tipHalfExtent,
+        bool tipIsDouble,
         float maxArmX,
         out Vector2 nextPos,
         out float rotZ,
         out Vector2 outDir,
         out float outHalfExtent)
     {
-        Vector2 bendDir = isUpperArm ? Vector2.up : Vector2.down;
-        Vector2 moveDir = tipDir;
+        nextPos = Vector2.zero;
+        rotZ = 0f;
+        outDir = tipDir;
+        outHalfExtent = TileH * 0.5f;
 
+        Vector2 bendDir = isUpperArm ? Vector2.up : Vector2.down;
         bool movingHoriz = Mathf.Abs(tipDir.x) > 0.5f;
-        bool atEdge = (tipDir.x > 0.5f && tipPos.x + tipHalfExtent + TileH > maxArmX) ||
-                      (tipDir.x < -0.5f && tipPos.x - tipHalfExtent - TileH < -maxArmX);
+        bool atEdge = movingHoriz &&
+                      ((tipDir.x > 0.5f && tipPos.x + tipHalfExtent + TileH > maxArmX) ||
+                       (tipDir.x < -0.5f && tipPos.x - tipHalfExtent - TileH < -maxArmX));
+        bool atVerticalLimit = !movingHoriz &&
+                               Mathf.Abs(tipPos.y + bendDir.y * (tipHalfExtent + TileGap + TileH)) > OfflineMaxVerticalArmY;
+
+        if (requestedOrientation == DominoPlacementOrientation.Horizontal)
+        {
+            if (isDouble)
+            {
+                // Doubles must lie perpendicular to the chain travel axis
+                if (movingHoriz) return false;
+                float myExtent = TileW * 0.5f;
+                nextPos = tipPos + bendDir * (tipHalfExtent + TileGap + myExtent);
+                rotZ = 90f;
+                outDir = bendDir;
+                outHalfExtent = myExtent;
+                return true;
+            }
+
+            if (movingHoriz)
+            {
+                if (atEdge) return false;
+                float myExtent = TileH * 0.5f;
+                nextPos = tipPos + tipDir * (tipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(tipDir, isDouble: false);
+                outDir = tipDir;
+                outHalfExtent = myExtent;
+                return true;
+            }
+            else
+            {
+                Vector2 inwardDir = tipPos.x >= 0f ? Vector2.left : Vector2.right;
+                float myHorizHalf = TileH * 0.5f;
+                if (tipIsDouble)
+                {
+                    nextPos = tipPos + inwardDir * (TileH * 0.5f + TileGap + myHorizHalf);
+                }
+                else
+                {
+                    float offsetY = Mathf.Max(0f, tipHalfExtent - TileW * 0.5f);
+                    nextPos = tipPos + tipDir * offsetY + inwardDir * (TileW * 0.5f + TileGap + myHorizHalf);
+                }
+                rotZ = DirectionToRotation(inwardDir, isDouble: false);
+                outDir = inwardDir;
+                outHalfExtent = myHorizHalf;
+                return true;
+            }
+        }
+
+        if (requestedOrientation == DominoPlacementOrientation.Vertical)
+        {
+            if (isDouble)
+            {
+                // Doubles must lie perpendicular to the chain travel axis
+                if (!movingHoriz) return false;
+                float myExtent = TileW * 0.5f;
+                nextPos = tipPos + tipDir * (tipHalfExtent + TileGap + myExtent);
+                rotZ = 0f;
+                outDir = tipDir;
+                outHalfExtent = myExtent;
+                return true;
+            }
+
+            if (movingHoriz)
+            {
+                float myVertHalf = TileH * 0.5f;
+                if (tipIsDouble)
+                {
+                    nextPos = tipPos + bendDir * (TileH * 0.5f + TileGap + myVertHalf);
+                }
+                else
+                {
+                    float offsetAlongPrev = Mathf.Max(0f, tipHalfExtent - TileW * 0.5f);
+                    nextPos = tipPos + tipDir * offsetAlongPrev + bendDir * (TileW * 0.5f + TileGap + myVertHalf);
+                }
+                rotZ = DirectionToRotation(bendDir, isDouble: false);
+                outDir = bendDir;
+                outHalfExtent = myVertHalf;
+                return true;
+            }
+            else
+            {
+                if (atVerticalLimit) return false;
+                float myExtent = TileH * 0.5f;
+                nextPos = tipPos + bendDir * (tipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(bendDir, isDouble: false);
+                outDir = bendDir;
+                outHalfExtent = myExtent;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ComputeNextPlacement(
+        bool isDouble,
+        bool isUpperArm,
+        DominoPlacementOrientation chosenOrientation,
+        Vector2 tipPos,
+        Vector2 tipDir,
+        float tipHalfExtent,
+        bool tipIsDouble,
+        float maxArmX,
+        out Vector2 nextPos,
+        out float rotZ,
+        out Vector2 outDir,
+        out float outHalfExtent)
+    {
+        if (chosenOrientation != DominoPlacementOrientation.Auto &&
+            TryComputeOfflinePlacement(
+                isDouble, isUpperArm, chosenOrientation,
+                tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+                out nextPos, out rotZ, out outDir, out outHalfExtent))
+        {
+            return;
+        }
+
+        Vector2 bendDir = isUpperArm ? Vector2.up : Vector2.down;
+        bool movingHoriz = Mathf.Abs(tipDir.x) > 0.5f;
+        bool atEdge = movingHoriz &&
+                      ((tipDir.x > 0.5f && tipPos.x + tipHalfExtent + TileH > maxArmX) ||
+                       (tipDir.x < -0.5f && tipPos.x - tipHalfExtent - TileH < -maxArmX));
+
+        if (isDouble)
+        {
+            DominoPlacementOrientation perp = movingHoriz
+                ? DominoPlacementOrientation.Vertical
+                : DominoPlacementOrientation.Horizontal;
+            if (TryComputeOfflinePlacement(
+                isDouble: true, isUpperArm, perp,
+                tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+                out nextPos, out rotZ, out outDir, out outHalfExtent))
+            {
+                return;
+            }
+        }
 
         if (movingHoriz && atEdge)
         {
-            moveDir = bendDir;
-            float offsetAlongPrev = Mathf.Max(0f, tipHalfExtent - TileW * 0.5f);
-            float prevVertHalf = (tipHalfExtent > TileW * 0.6f) ? TileW * 0.5f : TileH * 0.5f;
-            float myVertHalf = TileH * 0.5f;
-
-            nextPos = tipPos + tipDir * offsetAlongPrev + bendDir * (prevVertHalf + TileGap + myVertHalf);
-            rotZ = DirectionToRotation(moveDir, isDouble: false);
-            outDir = bendDir;
-            outHalfExtent = TileH * 0.5f;
+            TryComputeOfflinePlacement(
+                isDouble: false, isUpperArm, DominoPlacementOrientation.Vertical,
+                tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+                out nextPos, out rotZ, out outDir, out outHalfExtent);
             return;
         }
 
         if (!movingHoriz)
         {
-            Vector2 inwardDir = tipPos.x >= 0f ? Vector2.left : Vector2.right;
-            float myHorizHalf = TileH * 0.5f;
-            float offsetY = Mathf.Max(0f, tipHalfExtent - TileW * 0.5f);
-
-            nextPos = tipPos + tipDir * offsetY + inwardDir * (TileW * 0.5f + TileGap + myHorizHalf);
-            rotZ = DirectionToRotation(inwardDir, isDouble: false);
-            outDir = inwardDir;
-            outHalfExtent = myHorizHalf;
+            TryComputeOfflinePlacement(
+                isDouble: false, isUpperArm, DominoPlacementOrientation.Horizontal,
+                tipPos, tipDir, tipHalfExtent, tipIsDouble, maxArmX,
+                out nextPos, out rotZ, out outDir, out outHalfExtent);
             return;
         }
 
-        float myExtent = isDouble ? TileW * 0.5f : TileH * 0.5f;
-        nextPos = tipPos + moveDir * (tipHalfExtent + TileGap + myExtent);
-        rotZ = DirectionToRotation(moveDir, isDouble);
-        outDir = moveDir;
+        float myExtent = TileH * 0.5f;
+        nextPos = tipPos + tipDir * (tipHalfExtent + TileGap + myExtent);
+        rotZ = DirectionToRotation(tipDir, isDouble: false);
+        outDir = tipDir;
         outHalfExtent = myExtent;
     }
 
@@ -1169,34 +1890,380 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    private void SpawnSlot(BoardEnd end, Vector2 pos, float rotZ)
+    private void SpawnOpenEndBeacon(string beaconName, Vector2 pos, Action onClick)
     {
-        BoardEnd capturedEnd = end;
-        SpawnSlotVisual($"Slot_{end}", pos, rotZ, () => EndSlotClicked?.Invoke(capturedEnd));
-    }
-
-    private void SpawnSlotVisual(string slotName, Vector2 pos, float rotZ, Action onClick)
-    {
-        GameObject slotObj = new GameObject(slotName);
-        slotObj.transform.SetParent(slotsLayer, false);
-        RectTransform rect = slotObj.AddComponent<RectTransform>();
-        rect.sizeDelta = new Vector2(TileW + 14f, TileH + 14f);
+        GameObject beaconObj = new GameObject(beaconName);
+        beaconObj.transform.SetParent(slotsLayer, false);
+        RectTransform rect = beaconObj.AddComponent<RectTransform>();
+        rect.sizeDelta = new Vector2(OpenEndBeaconSize, OpenEndBeaconSize);
         rect.anchoredPosition = pos;
-        rect.localRotation = Quaternion.Euler(0f, 0f, rotZ);
+        rect.localRotation = Quaternion.identity;
 
-        Image img = slotObj.AddComponent<Image>();
-        img.sprite = RoatanVisualAssets.GlowSlotSprite;
-        Color accent = RoatanVisualAssets.ActiveTheme != null
-            ? RoatanVisualAssets.ActiveTheme.AccentGoldColor
-            : new Color(1f, 0.88f, 0.30f, 0.95f);
-        img.color = new Color(accent.r, accent.g, accent.b, 0.95f);
+        Image img = beaconObj.AddComponent<Image>();
+        img.sprite = RoatanVisualAssets.OpenEndBeaconSprite;
+        img.color = Color.white;
 
-        Button btn = slotObj.AddComponent<Button>();
+        Button btn = beaconObj.AddComponent<Button>();
         btn.targetGraphic = img;
         btn.onClick.AddListener(() => onClick?.Invoke());
 
-        spawnedSlots.Add(slotObj);
+        spawnedSlots.Add(beaconObj);
         StartCoroutine(PulseSlot(rect));
+    }
+
+    // ==================== DUAL LARGE PREVIEW CARD ORIENTATION PICKER ====================
+
+    private void BuildOrientationPickerUI()
+    {
+        if (orientationOverlayLayer == null) return;
+
+        orientationPickerRoot = new GameObject("DualOrientationPicker");
+        orientationPickerRoot.transform.SetParent(orientationOverlayLayer, false);
+        orientationPickerRect = orientationPickerRoot.AddComponent<RectTransform>();
+        orientationPickerRect.anchorMin = new Vector2(0.5f, 0.5f);
+        orientationPickerRect.anchorMax = new Vector2(0.5f, 0.5f);
+        orientationPickerRect.pivot = new Vector2(0.5f, 0.5f);
+        orientationPickerRect.sizeDelta = new Vector2(PickerHeaderWidth, PickerTotalHeight);
+        orientationPickerCanvasGroup = orientationPickerRoot.AddComponent<CanvasGroup>();
+
+        // 1. Header Pill ("Tap orientation to place")
+        GameObject headerPill = new GameObject("HeaderPill");
+        headerPill.transform.SetParent(orientationPickerRoot.transform, false);
+        RectTransform headerRect = headerPill.AddComponent<RectTransform>();
+        headerRect.anchorMin = new Vector2(0.5f, 1f);
+        headerRect.anchorMax = new Vector2(0.5f, 1f);
+        headerRect.pivot = new Vector2(0.5f, 1f);
+        headerRect.anchoredPosition = Vector2.zero;
+        headerRect.sizeDelta = new Vector2(PickerHeaderWidth, PickerHeaderHeight);
+
+        Image headerBg = headerPill.AddComponent<Image>();
+        headerBg.sprite = RoatanVisualAssets.OrientationPillSprite;
+        headerBg.type = Image.Type.Sliced;
+        headerBg.color = Color.white;
+        headerBg.raycastTarget = false;
+
+        GameObject headerTxtObj = new GameObject("HeaderText");
+        headerTxtObj.transform.SetParent(headerPill.transform, false);
+        RectTransform headerTxtRect = headerTxtObj.AddComponent<RectTransform>();
+        headerTxtRect.anchorMin = Vector2.zero;
+        headerTxtRect.anchorMax = Vector2.one;
+        headerTxtRect.offsetMin = new Vector2(14f, 4f);
+        headerTxtRect.offsetMax = new Vector2(-14f, -4f);
+
+        TextMeshProUGUI headerLbl = headerTxtObj.AddComponent<TextMeshProUGUI>();
+        if (uiFont != null) headerLbl.font = uiFont;
+        headerLbl.text = "Tap orientation to place";
+        headerLbl.fontSize = 23f;
+        headerLbl.fontStyle = FontStyles.Bold;
+        headerLbl.color = new Color(1f, 0.96f, 0.86f, 1f);
+        headerLbl.alignment = TextAlignmentOptions.Center;
+        headerLbl.enableWordWrapping = false;
+        headerLbl.enableAutoSizing = true;
+        headerLbl.fontSizeMin = 18f;
+        headerLbl.fontSizeMax = 23f;
+        headerLbl.raycastTarget = false;
+
+        // 2. Left Preview Card ("HORIZONTAL")
+        CreateOrientationPreviewColumn(
+            "HorizontalCardColumn",
+            "HORIZONTAL",
+            out horizontalColumnObj,
+            out horizontalColumnRect,
+            out horizontalCardBtn,
+            out horizontalGlowImg,
+            out horizontalDominoShadowImg,
+            out horizontalDominoImg,
+            out horizontalDominoRect,
+            () => onHorizontalCardClicked?.Invoke());
+
+        // 3. Right Preview Card ("VERTICAL")
+        CreateOrientationPreviewColumn(
+            "VerticalCardColumn",
+            "VERTICAL",
+            out verticalColumnObj,
+            out verticalColumnRect,
+            out verticalCardBtn,
+            out verticalGlowImg,
+            out verticalDominoShadowImg,
+            out verticalDominoImg,
+            out verticalDominoRect,
+            () => onVerticalCardClicked?.Invoke());
+
+        orientationPickerRoot.SetActive(false);
+    }
+
+    private void CreateOrientationPreviewColumn(
+        string columnName,
+        string labelText,
+        out GameObject columnObj,
+        out RectTransform columnRect,
+        out Button cardBtn,
+        out Image glowImg,
+        out Image dominoShadowImg,
+        out Image dominoImg,
+        out RectTransform dominoRect,
+        Action onClick)
+    {
+        float columnHeight = PickerCardHeight + 10f + PickerLabelHeight;
+        columnObj = new GameObject(columnName);
+        columnObj.transform.SetParent(orientationPickerRoot.transform, false);
+        columnRect = columnObj.AddComponent<RectTransform>();
+        columnRect.anchorMin = new Vector2(0.5f, 0f);
+        columnRect.anchorMax = new Vector2(0.5f, 0f);
+        columnRect.pivot = new Vector2(0.5f, 0f);
+        columnRect.sizeDelta = new Vector2(PickerCardWidth, columnHeight);
+        columnRect.anchoredPosition = Vector2.zero;
+
+        // Subtle gold outer glow halo behind the card
+        GameObject glowObj = new GameObject("OuterGlow");
+        glowObj.transform.SetParent(columnObj.transform, false);
+        RectTransform glowRect = glowObj.AddComponent<RectTransform>();
+        glowRect.anchorMin = new Vector2(0.5f, 1f);
+        glowRect.anchorMax = new Vector2(0.5f, 1f);
+        glowRect.pivot = new Vector2(0.5f, 1f);
+        glowRect.anchoredPosition = new Vector2(0f, 14f);
+        glowRect.sizeDelta = new Vector2(PickerCardWidth + 28f, PickerCardHeight + 28f);
+        glowImg = glowObj.AddComponent<Image>();
+        glowImg.sprite = RoatanVisualAssets.OrientationCardGlowSprite;
+        glowImg.type = Image.Type.Sliced;
+        glowImg.color = new Color(
+            RoatanVisualAssets.OrientationGold.r,
+            RoatanVisualAssets.OrientationGold.g,
+            RoatanVisualAssets.OrientationGold.b,
+            0.72f);
+        glowImg.raycastTarget = false;
+
+        // Touch-friendly dark-navy (#0D2238) rounded card with bright gold (#E8B931) border
+        GameObject cardObj = new GameObject("PreviewCard");
+        cardObj.transform.SetParent(columnObj.transform, false);
+        RectTransform cardRect = cardObj.AddComponent<RectTransform>();
+        cardRect.anchorMin = new Vector2(0.5f, 1f);
+        cardRect.anchorMax = new Vector2(0.5f, 1f);
+        cardRect.pivot = new Vector2(0.5f, 1f);
+        cardRect.anchoredPosition = Vector2.zero;
+        cardRect.sizeDelta = new Vector2(PickerCardWidth, PickerCardHeight);
+
+        Image cardBg = cardObj.AddComponent<Image>();
+        cardBg.sprite = RoatanVisualAssets.OrientationCardFrameSprite;
+        cardBg.type = Image.Type.Sliced;
+        cardBg.color = Color.white;
+        cardBg.raycastTarget = true;
+
+        cardBtn = cardObj.AddComponent<Button>();
+        cardBtn.targetGraphic = cardBg;
+        ColorBlock colors = cardBtn.colors;
+        colors.normalColor = Color.white;
+        colors.highlightedColor = new Color(1.06f, 1.04f, 0.98f, 1f);
+        colors.pressedColor = new Color(0.88f, 0.84f, 0.72f, 1f);
+        colors.selectedColor = Color.white;
+        cardBtn.colors = colors;
+        cardBtn.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            onClick?.Invoke();
+        });
+
+        // Live preview sprite of the currently selected hand domino (rotated to match orientation)
+        GameObject dominoHolder = new GameObject("DominoPreview");
+        dominoHolder.transform.SetParent(cardObj.transform, false);
+        dominoRect = dominoHolder.AddComponent<RectTransform>();
+        dominoRect.anchorMin = new Vector2(0.5f, 0.5f);
+        dominoRect.anchorMax = new Vector2(0.5f, 0.5f);
+        dominoRect.pivot = new Vector2(0.5f, 0.5f);
+        dominoRect.anchoredPosition = Vector2.zero;
+        dominoRect.sizeDelta = new Vector2(58f, 116f);
+
+        GameObject shadowObj = new GameObject("Shadow");
+        shadowObj.transform.SetParent(dominoHolder.transform, false);
+        RectTransform shadowRect = shadowObj.AddComponent<RectTransform>();
+        shadowRect.anchorMin = Vector2.zero;
+        shadowRect.anchorMax = Vector2.one;
+        shadowRect.offsetMin = new Vector2(4f, -6f);
+        shadowRect.offsetMax = new Vector2(4f, -6f);
+        dominoShadowImg = shadowObj.AddComponent<Image>();
+        dominoShadowImg.color = new Color(0f, 0f, 0f, 0.44f);
+        dominoShadowImg.raycastTarget = false;
+
+        GameObject faceObj = new GameObject("Face");
+        faceObj.transform.SetParent(dominoHolder.transform, false);
+        RectTransform faceRect = faceObj.AddComponent<RectTransform>();
+        faceRect.anchorMin = Vector2.zero;
+        faceRect.anchorMax = Vector2.one;
+        faceRect.offsetMin = Vector2.zero;
+        faceRect.offsetMax = Vector2.zero;
+        dominoImg = faceObj.AddComponent<Image>();
+        dominoImg.color = Color.white;
+        dominoImg.raycastTarget = false;
+
+        // Bold gold uppercase label directly underneath the card
+        GameObject labelPillObj = new GameObject("LabelBacking");
+        labelPillObj.transform.SetParent(columnObj.transform, false);
+        RectTransform labelPillRect = labelPillObj.AddComponent<RectTransform>();
+        labelPillRect.anchorMin = new Vector2(0.5f, 0f);
+        labelPillRect.anchorMax = new Vector2(0.5f, 0f);
+        labelPillRect.pivot = new Vector2(0.5f, 0f);
+        labelPillRect.anchoredPosition = Vector2.zero;
+        labelPillRect.sizeDelta = new Vector2(PickerCardWidth, PickerLabelHeight);
+
+        Image labelPillBg = labelPillObj.AddComponent<Image>();
+        labelPillBg.sprite = RoatanVisualAssets.RoundedCardSprite;
+        labelPillBg.type = Image.Type.Sliced;
+        labelPillBg.color = new Color(
+            RoatanVisualAssets.OrientationCardNavy.r,
+            RoatanVisualAssets.OrientationCardNavy.g,
+            RoatanVisualAssets.OrientationCardNavy.b,
+            0.88f);
+        labelPillBg.raycastTarget = false;
+
+        GameObject labelObj = new GameObject("LabelText");
+        labelObj.transform.SetParent(labelPillObj.transform, false);
+        RectTransform labelRect = labelObj.AddComponent<RectTransform>();
+        labelRect.anchorMin = Vector2.zero;
+        labelRect.anchorMax = Vector2.one;
+        labelRect.offsetMin = new Vector2(4f, 0f);
+        labelRect.offsetMax = new Vector2(-4f, 0f);
+
+        TextMeshProUGUI lbl = labelObj.AddComponent<TextMeshProUGUI>();
+        if (uiFont != null) lbl.font = uiFont;
+        lbl.text = labelText;
+        lbl.fontSize = 19f;
+        lbl.fontStyle = FontStyles.Bold;
+        lbl.color = RoatanVisualAssets.OrientationGold;
+        lbl.alignment = TextAlignmentOptions.Center;
+        lbl.enableWordWrapping = false;
+        lbl.enableAutoSizing = true;
+        lbl.fontSizeMin = 15f;
+        lbl.fontSizeMax = 19f;
+        lbl.raycastTarget = false;
+    }
+
+    private void ShowOrientationPicker(
+        Vector2 anchorBoardPos,
+        OrientationCardChoice? horizontalChoice,
+        OrientationCardChoice? verticalChoice)
+    {
+        if (orientationPickerRoot == null) return;
+
+        bool hasH = horizontalChoice.HasValue;
+        bool hasV = verticalChoice.HasValue;
+        if (!hasH && !hasV)
+        {
+            HideOrientationPicker();
+            return;
+        }
+
+        bool wasAlreadyOpen = orientationPickerRoot.activeSelf;
+        activePickerAnchorBoardPos = anchorBoardPos;
+        if (!wasAlreadyOpen)
+        {
+            activePickerPreferredSide = 0;
+            pickerOpenAnimTime = 0f;
+            pickerGlowPhase = 0f;
+        }
+
+        onHorizontalCardClicked = hasH ? horizontalChoice.Value.OnSelect : null;
+        onVerticalCardClicked = hasV ? verticalChoice.Value.OnSelect : null;
+
+        horizontalColumnObj.SetActive(hasH);
+        verticalColumnObj.SetActive(hasV);
+
+        if (hasH)
+        {
+            OrientationCardChoice h = horizontalChoice.Value;
+            Sprite hSprite = RoatanVisualAssets.GetDominoSprite(h.OuterPip, h.InnerPip);
+            horizontalDominoImg.sprite = hSprite;
+            horizontalDominoShadowImg.sprite = hSprite;
+            horizontalDominoRect.localRotation = Quaternion.Euler(0f, 0f, h.PreviewRotZ);
+            horizontalCardBtn.interactable = true;
+        }
+
+        if (hasV)
+        {
+            OrientationCardChoice v = verticalChoice.Value;
+            Sprite vSprite = RoatanVisualAssets.GetDominoSprite(v.OuterPip, v.InnerPip);
+            verticalDominoImg.sprite = vSprite;
+            verticalDominoShadowImg.sprite = vSprite;
+            verticalDominoRect.localRotation = Quaternion.Euler(0f, 0f, v.PreviewRotZ);
+            verticalCardBtn.interactable = true;
+        }
+
+        if (hasH && hasV)
+        {
+            float halfOffset = (PickerCardWidth + PickerCardGap) * 0.5f;
+            horizontalColumnRect.anchoredPosition = new Vector2(-halfOffset, 0f);
+            verticalColumnRect.anchoredPosition = new Vector2(halfOffset, 0f);
+        }
+        else if (hasH)
+        {
+            horizontalColumnRect.anchoredPosition = Vector2.zero;
+        }
+        else if (hasV)
+        {
+            verticalColumnRect.anchoredPosition = Vector2.zero;
+        }
+
+        orientationPickerRoot.transform.SetAsLastSibling();
+        orientationPickerRoot.SetActive(true);
+        UpdateOrientationPickerPosition(immediateSideResolve: !wasAlreadyOpen);
+    }
+
+    private void HideOrientationPicker()
+    {
+        onHorizontalCardClicked = null;
+        onVerticalCardClicked = null;
+        activePickerPreferredSide = 0;
+        if (orientationPickerRoot != null && orientationPickerRoot.activeSelf)
+        {
+            orientationPickerRoot.SetActive(false);
+        }
+    }
+
+    private void UpdateOrientationPickerPosition(bool immediateSideResolve)
+    {
+        if (orientationPickerRect == null || viewportRect == null || boardContent == null || !orientationPickerRoot.activeSelf)
+        {
+            return;
+        }
+
+        Rect vp = viewportRect.rect;
+        if (vp.width <= 10f || vp.height <= 10f) return;
+
+        Vector2 anchorVp = boardContent.anchoredPosition + activePickerAnchorBoardPos * currentZoom;
+        float pickerHalfW = orientationPickerRect.sizeDelta.x * 0.5f;
+        float pickerHalfH = orientationPickerRect.sizeDelta.y * 0.5f;
+
+        float padLeft = Mathf.Max(16f, boardSafeMargins.Left * 0.45f);
+        float padRight = Mathf.Max(16f, boardSafeMargins.Right * 0.45f);
+        float padTop = Mathf.Max(16f, boardSafeMargins.Top * 0.72f);
+        float padBottom = Mathf.Max(16f, boardSafeMargins.Bottom * 0.80f);
+
+        float minX = vp.xMin + padLeft + pickerHalfW;
+        float maxX = vp.xMax - padRight - pickerHalfW;
+        float minY = vp.yMin + padBottom + pickerHalfH;
+        float maxY = vp.yMax - padTop - pickerHalfH;
+
+        float verticalClearance = 56f + pickerHalfH;
+        if (immediateSideResolve || activePickerPreferredSide == 0)
+        {
+            if (anchorVp.y + verticalClearance <= maxY)
+            {
+                activePickerPreferredSide = 1;
+            }
+            else if (anchorVp.y - verticalClearance >= minY)
+            {
+                activePickerPreferredSide = -1;
+            }
+            else
+            {
+                activePickerPreferredSide = (maxY - anchorVp.y) >= (anchorVp.y - minY) ? 1 : -1;
+            }
+        }
+
+        float targetX = minX <= maxX ? Mathf.Clamp(anchorVp.x, minX, maxX) : (vp.xMin + vp.xMax) * 0.5f;
+        float rawY = anchorVp.y + activePickerPreferredSide * verticalClearance;
+        float targetY = minY <= maxY ? Mathf.Clamp(rawY, minY, maxY) : (vp.yMin + vp.yMax) * 0.5f;
+
+        orientationPickerRect.anchoredPosition = new Vector2(targetX, targetY);
     }
 
     private IEnumerator AnimateTilePop(RectTransform rect)
@@ -1529,6 +2596,30 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         boardContent.localScale = Vector3.one * currentZoom;
         Vector2 smoothPan = Vector2.Lerp(boardContent.anchoredPosition - shakeOffset, targetPan, lerpFactor);
         boardContent.anchoredPosition = smoothPan + shakeOffset;
+
+        if (IsOrientationPickerOpen && orientationPickerRect != null)
+        {
+            UpdateOrientationPickerPosition(immediateSideResolve: false);
+
+            pickerOpenAnimTime += Time.deltaTime;
+            float openP = Mathf.Clamp01(pickerOpenAnimTime / 0.16f);
+            float easeOut = 1f - (1f - openP) * (1f - openP);
+            orientationPickerRect.localScale = Vector3.one * Mathf.Lerp(0.86f, 1f, easeOut);
+            if (orientationPickerCanvasGroup != null)
+            {
+                orientationPickerCanvasGroup.alpha = easeOut;
+            }
+
+            pickerGlowPhase += Time.deltaTime * 3.4f;
+            float glowAlpha = 0.56f + 0.24f * Mathf.Sin(pickerGlowPhase);
+            Color gCol = new Color(
+                RoatanVisualAssets.OrientationGold.r,
+                RoatanVisualAssets.OrientationGold.g,
+                RoatanVisualAssets.OrientationGold.b,
+                glowAlpha);
+            if (horizontalGlowImg != null) horizontalGlowImg.color = gCol;
+            if (verticalGlowImg != null) verticalGlowImg.color = gCol;
+        }
     }
 
     public void OnPointerDown(PointerEventData eventData)
@@ -1597,6 +2688,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         {
             lastTapUnscaledTime = now;
             lastTapPos = eventData.position;
+            if (IsOrientationPickerOpen || spawnedSlots.Count > 0)
+            {
+                DismissOrientationPicker();
+                EmptyFeltTapped?.Invoke();
+            }
         }
     }
 }

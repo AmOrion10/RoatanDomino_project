@@ -4660,6 +4660,45 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private (int innerPip, int outerPip) ResolveOnlineMovePipPair(MoveDto move)
+    {
+        if (move == null || move.Domino == null) return (0, 0);
+        if (move.InnerPip.HasValue && move.OuterPip.HasValue)
+        {
+            return (move.InnerPip.Value, move.OuterPip.Value);
+        }
+        if (move.Domino.Side1 == move.Domino.Side2)
+        {
+            return (move.Domino.Side1, move.Domino.Side2);
+        }
+
+        int inner = ResolveFallbackInnerPip(move);
+        int outer = move.Domino.Side1 == inner ? move.Domino.Side2 : move.Domino.Side1;
+        return (inner, outer);
+    }
+
+    private void OnOnlineEmptyFeltTapped()
+    {
+        if (onlineSelectedDomino == null && !(onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen))
+        {
+            return;
+        }
+
+        onlineSelectedDomino = null;
+        ClearOnlineSlots();
+        RebuildOnlineHandUI();
+
+        bool isMyTurn = subscribedClient?.User != null &&
+                        onlineActiveUserId == subscribedClient.User.Id &&
+                        !isSpectatingMatch &&
+                        !onlineIsBotControlled;
+        if (isMyTurn && onlineMatchStatus != null && onlinePossibleMoves != null &&
+            onlinePossibleMoves.Moves != null && onlinePossibleMoves.Moves.Count > 0)
+        {
+            onlineMatchStatus.text = "Your turn! Tap a glowing domino to place.";
+        }
+    }
+
     private void OnOnlineHandTileClicked(DominoDto tile)
     {
         // Instant Manual Reclaim: tapping ANY tile in hand while Bot Auto-Playing immediately reclaims control
@@ -4673,10 +4712,21 @@ public class RoatanOnlineController : MonoBehaviour
             (m.Domino.Side1 == tile.Side1 && m.Domino.Side2 == tile.Side2) ||
             (m.Domino.Side1 == tile.Side2 && m.Domino.Side2 == tile.Side1)).ToList();
 
-        if (matching.Count == 0) return;
+        if (matching.Count == 0)
+        {
+            if (onlineSelectedDomino != null || (onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen))
+            {
+                onlineSelectedDomino = null;
+                ClearOnlineSlots();
+                RebuildOnlineHandUI();
+            }
+            RoatanSoundFX.Instance?.PlayPass();
+            return;
+        }
+
         RoatanSoundFX.Instance?.PlayTap();
 
-        // One-Tap Single-End Auto-Play setting: immediately play if this tile fits only one open board end
+        // One-Tap Single-End Auto-Play setting: immediately play if this tile has only one legal placement
         if (matching.Count == 1 && RoatanGameSettings.OneTapAutoPlaySingleEnd)
         {
             SubmitOnlineMove(matching[0]);
@@ -4685,11 +4735,30 @@ public class RoatanOnlineController : MonoBehaviour
 
         onlineSelectedDomino = tile;
         RebuildOnlineHandUI();
-        ClearOnlineSlots();
 
         if (onlineBoardView != null)
         {
-            onlineBoardView.ShowOnlineMoveSlots(matching, SubmitOnlineMove);
+            // Keep active end tracking inside ShowOnlineMoveSlots so switching hand tiles seamlessly updates preview cards
+            foreach (GameObject go in onlineSlotObjs)
+            {
+                if (go != null) Destroy(go);
+            }
+            onlineSlotObjs.Clear();
+
+            onlineBoardView.ShowOnlineMoveSlots(matching, SubmitOnlineMove, ResolveOnlineMovePipPair);
+
+            if (onlineMatchStatus != null)
+            {
+                int distinctEnds = matching.Select(m => ((long)m.Row << 16) | (uint)(m.Col & 0xFFFF)).Distinct().Count();
+                if (onlineBoardView.IsOrientationPickerOpen)
+                {
+                    onlineMatchStatus.text = "Tap HORIZONTAL or VERTICAL to place.";
+                }
+                else if (distinctEnds > 1)
+                {
+                    onlineMatchStatus.text = "Tap an open chain end to choose orientation.";
+                }
+            }
         }
     }
 
@@ -5586,8 +5655,9 @@ public class RoatanOnlineController : MonoBehaviour
         boardVp.AddComponent<RectMask2D>();
 
         onlineBoardView = boardVp.AddComponent<RoatanBoardView>();
-        onlineBoardView.Initialize(vpRect);
+        onlineBoardView.Initialize(vpRect, uiFont);
         onlineBoardView.SetSafeMargins(left: 44f, right: 44f, top: 74f, bottom: 132f);
+        onlineBoardView.EmptyFeltTapped += OnOnlineEmptyFeltTapped;
         onlineBoardContent = onlineBoardView.BoardContent;
         onlineTilesLayer = onlineBoardView.TilesLayer;
         onlineSlotsLayer = onlineBoardView.SlotsLayer;

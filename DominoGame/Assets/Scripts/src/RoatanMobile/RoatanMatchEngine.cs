@@ -43,6 +43,7 @@ public class RoatanMatchEngine
         public int OuterPip { get; set; }
         public BoardEnd EndPlaced { get; set; }
         public int PlayerId { get; set; }
+        public DominoPlacementOrientation ChosenOrientation { get; set; } = DominoPlacementOrientation.Auto;
         public bool IsDouble => Domino.Side1 == Domino.Side2;
     }
 
@@ -52,6 +53,7 @@ public class RoatanMatchEngine
         public BoardEnd End { get; set; }
         public int MatchedPip { get; set; }
         public int ExposedPip { get; set; }
+        public DominoPlacementOrientation PreferredOrientation { get; set; } = DominoPlacementOrientation.Auto;
     }
 
     public class RoundResult
@@ -507,7 +509,8 @@ public class RoatanMatchEngine
             InnerPip = targetPip,
             OuterPip = exposedPip,
             EndPlaced = move.End,
-            PlayerId = player.Id
+            PlayerId = player.Id,
+            ChosenOrientation = move.PreferredOrientation
         };
 
         if (move.End == BoardEnd.Left)

@@ -878,6 +878,14 @@ public class RoatanMobileApp : MonoBehaviour
 
         if (tileMoves.Count == 0)
         {
+            if (selectedHandDomino != null || (boardView != null && boardView.IsOrientationPickerOpen))
+            {
+                selectedHandDomino = null;
+                slamArmed = false;
+                if (slamButton != null) slamButton.gameObject.SetActive(false);
+                boardView?.ClearSlots();
+                RebuildHumanHand();
+            }
             RoatanSoundFX.Instance?.PlayPass();
             UpdateStatusBanner($"[{domino.Side1}|{domino.Side2}] doesn't match ends {engine.LeftEndPip} or {engine.RightEndPip}");
             return;
@@ -889,10 +897,19 @@ public class RoatanMobileApp : MonoBehaviour
                                selectedHandDomino.Side1 == domino.Side1 &&
                                selectedHandDomino.Side2 == domino.Side2;
 
-        if (tileMoves.Count == 1 && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
+        if (tileMoves.Count == 1)
         {
-            ExecuteHumanMove(tileMoves[0], isSlam: slamArmed);
-            return;
+            boardView.TryGetOfflineOrientationAvailability(tileMoves[0].End, domino, out bool canHoriz, out bool canVert);
+            bool onlyOneOrientation = !(canHoriz && canVert);
+
+            if (onlyOneOrientation && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
+            {
+                tileMoves[0].PreferredOrientation = canHoriz
+                    ? DominoPlacementOrientation.Horizontal
+                    : (canVert ? DominoPlacementOrientation.Vertical : DominoPlacementOrientation.Auto);
+                ExecuteHumanMove(tileMoves[0], isSlam: slamArmed);
+                return;
+            }
         }
 
         selectedHandDomino = domino;
@@ -902,11 +919,16 @@ public class RoatanMobileApp : MonoBehaviour
 
         bool canLeft = tileMoves.Any(m => m.End == BoardEnd.Left);
         bool canRight = tileMoves.Any(m => m.End == BoardEnd.Right);
-        boardView.ShowEndSlots(canLeft, canRight);
+        boardView.ShowOfflinePlacementChoices(domino, engine.LeftEndPip, engine.RightEndPip, canLeft, canRight);
 
-        UpdateStatusBanner(tileMoves.Count == 1
-            ? "Tap glowing slot, tap again to place — or flick down / tap SLAM!"
-            : "Choose a glowing end (or tap SLAM! then pick an end)");
+        if (boardView.IsOrientationPickerOpen)
+        {
+            UpdateStatusBanner("Tap HORIZONTAL or VERTICAL to place — or tap SLAM!");
+        }
+        else
+        {
+            UpdateStatusBanner("Tap an open chain end to choose orientation (or tap SLAM!)");
+        }
     }
 
     private void OnHumanTileSlamFlicked(DominoDto domino)
@@ -926,13 +948,13 @@ public class RoatanMobileApp : MonoBehaviour
             return;
         }
 
-        // Matches both ends: arm slam and highlight slots so user picks which end to slam onto
+        // Matches both ends: arm slam and highlight open-end beacons so user picks end & orientation to slam onto
         selectedHandDomino = domino;
         slamArmed = true;
         if (slamButton != null) slamButton.gameObject.SetActive(true);
         RebuildHumanHand();
-        boardView.ShowEndSlots(true, true);
-        UpdateStatusBanner("SLAM ARMED! Tap either glowing end to SLAM!");
+        boardView.ShowOfflinePlacementChoices(domino, engine.LeftEndPip, engine.RightEndPip, true, true);
+        UpdateStatusBanner("SLAM ARMED! Tap either open end to choose orientation and SLAM!");
     }
 
     private void OnSlamButtonClicked()
@@ -954,11 +976,16 @@ public class RoatanMobileApp : MonoBehaviour
         {
             slamArmed = true;
             RoatanSoundFX.Instance?.PlayTap();
-            UpdateStatusBanner("SLAM ARMED! Tap a glowing end (or tap SLAM again)!");
+            UpdateStatusBanner("SLAM ARMED! Tap an open end (or tap SLAM again)!");
         }
     }
 
     private void OnBoardEndSlotClicked(BoardEnd end)
+    {
+        OnBoardEndOrientationSelected(end, DominoPlacementOrientation.Auto);
+    }
+
+    private void OnBoardEndOrientationSelected(BoardEnd end, DominoPlacementOrientation orientation)
     {
         if (offlineMatchPaused || !waitingForHumanInput || selectedHandDomino == null) return;
 
@@ -969,7 +996,27 @@ public class RoatanMobileApp : MonoBehaviour
 
         if (chosen != null)
         {
+            chosen.PreferredOrientation = orientation;
             ExecuteHumanMove(chosen, isSlam: slamArmed);
+        }
+    }
+
+    private void OnOfflineEmptyFeltTapped()
+    {
+        if (!waitingForHumanInput || engine == null) return;
+        if (selectedHandDomino == null && !(boardView != null && boardView.IsOrientationPickerOpen)) return;
+
+        selectedHandDomino = null;
+        slamArmed = false;
+        if (slamButton != null) slamButton.gameObject.SetActive(false);
+        boardView?.ClearSlots();
+        RebuildHumanHand();
+
+        if (currentHumanMoves.Count > 0)
+        {
+            UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                ? $"Your turn! Tap a domino ({currentHumanMoves.Count} playable • One-Tap ON)"
+                : $"Your turn! Tap a glowing domino ({currentHumanMoves.Count} playable)");
         }
     }
 
@@ -2934,9 +2981,11 @@ public class RoatanMobileApp : MonoBehaviour
         boardViewportObj.AddComponent<RectMask2D>();
 
         boardView = boardViewportObj.AddComponent<RoatanBoardView>();
-        boardView.Initialize(vpRect);
+        boardView.Initialize(vpRect, uiFont);
         boardView.SetSafeMargins(left: 44f, right: 44f, top: 230f, bottom: 136f);
         boardView.EndSlotClicked += OnBoardEndSlotClicked;
+        boardView.EndOrientationSelected += OnBoardEndOrientationSelected;
+        boardView.EmptyFeltTapped += OnOfflineEmptyFeltTapped;
 
         // Compact Upper-Flank Opponent Nameplates (clear of central domino snake, raycastTarget = false on labels)
         opponentSeats.Add(CreateOpponentSeat(matchScreen.transform, "SeatTop", new Vector2(0.5f, 1f), new Vector2(0f, -158f), new Vector2(312f, 86f)));
