@@ -21,6 +21,7 @@ namespace DominoCommon.com.domino.common.Scripts.Enums
         public const int MinAutoSkipSeconds = 0;
         public const int MaxAutoSkipSeconds = 30;
         public const BotSpeedMode DefaultBotSpeedMode = BotSpeedMode.Natural;
+        public const BotSpeedMode DefaultOnlineBotSpeedMode = BotSpeedMode.Relaxed;
 
         public static int NormalizeOfflineTurnTimer(int? seconds, int fallback = DefaultClientTurnTimerSeconds)
         {

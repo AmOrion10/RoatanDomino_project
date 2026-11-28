@@ -61,7 +61,7 @@ public class LobbyFrameHandlers(
             OneOnePlayoff = dto.OneOnePlayoff,
             TurnTimerSeconds = dto.TurnTimerSeconds,
             AutoSkipSeconds = dto.AutoSkipSeconds,
-            BotSpeedMode = dto.BotSpeedMode
+            BotSpeedMode = dto.BotSpeedMode.HasValue ? DominoCommon.com.domino.common.Scripts.Enums.MatchTimingConfig.DefaultOnlineBotSpeedMode : null
         });
         ResponseObjectDto<LobbyDto> response = DtoBuilder.GetLobbyDto(lobby);
         Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));
@@ -315,7 +315,8 @@ public class LobbyFrameHandlers(
         }
 
         AddTableBotDto dto = frame.GetObjectFromMessage<AddTableBotDto>();
-        LobbyPlayer? added = lobbyManager.AddBotToLobby(client, lobby.Id, dto.SeatIndex, dto.Difficulty);
+        // Online bots are always locked to the competitive partner-aware AI (ignore client difficulty overrides)
+        LobbyPlayer? added = lobbyManager.AddBotToLobby(client, lobby.Id, dto.SeatIndex, "Expert");
         if (added is null)
         {
             await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(

@@ -70,12 +70,12 @@ public class RoatanMatchTimingConfigTests
         Assert.Null(lobby.BotSpeedMode);
         Assert.Equal(10, lobby.EffectiveTurnTimerSeconds);
         Assert.Equal(5, lobby.EffectiveAutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Natural, lobby.EffectiveBotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, lobby.EffectiveBotSpeedMode);
 
         LobbyDto dto = DtoBuilder.GetLobbyDtoObject(lobby);
         Assert.Equal(10, dto.TurnTimerSeconds);
         Assert.Equal(5, dto.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Natural, dto.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, dto.BotSpeedMode);
 
         GameManager gameManager = new(new ChatManager());
         gameManager.CreateGameFromLobby(lobby, seed: 101);
@@ -83,23 +83,24 @@ public class RoatanMatchTimingConfigTests
 
         Assert.Equal(10, game.TurnTimerSeconds);
         Assert.Equal(5, game.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Natural, game.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, game.BotSpeedMode);
     }
 
     [Fact]
-    public async Task CreateLobbyCommand_AppliesAndNormalizesCustomTimingAndBotSpeed()
+    public async Task CreateLobbyCommand_AppliesCustomTurnTimersAndLocksOnlineBotSpeedToRelaxed()
     {
         LobbyManager lobbyManager = CreateLobbyManager();
         CreateLobbyCommandHandler handler = new(lobbyManager);
         ClientMock host = CreateLoggedInClient(1, 601, "CustomHost");
         ClientMock guest = CreateLoggedInClient(2, 602, "CustomGuest");
 
+        // Even if a client sends BotSpeedMode.Fast, online lobbies MUST lock to BotSpeedMode.Relaxed
         Lobby lobby = await handler.Handle(new CreateLobbyCommand
         {
             Creator = host,
             MaxNumberOfPlayer = 2,
             LobbyPublic = true,
-            Name = "Fast Table",
+            Name = "Custom Timer Table",
             TableStyle = TableStyle.BLOCK,
             MatchFormat = MatchFormat.TWO_BEST,
             TurnTimerSeconds = 35,
@@ -111,18 +112,18 @@ public class RoatanMatchTimingConfigTests
 
         Assert.Equal(35, lobby.EffectiveTurnTimerSeconds);
         Assert.Equal(0, lobby.EffectiveAutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Fast, lobby.EffectiveBotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, lobby.EffectiveBotSpeedMode);
 
-        // Verify LobbyDto, LobbyInfoDto, and RejoinMatchSnapshotDto all propagate custom timing config
+        // Verify LobbyDto, LobbyInfoDto, and RejoinMatchSnapshotDto all preserve custom turn timers & Relaxed bot speed
         LobbyDto lobbyDto = DtoBuilder.GetLobbyDtoObject(lobby);
         Assert.Equal(35, lobbyDto.TurnTimerSeconds);
         Assert.Equal(0, lobbyDto.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Fast, lobbyDto.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, lobbyDto.BotSpeedMode);
 
         LobbyInfoDto infoDto = DtoBuilder.GetLobbiesInfoDto(lobbyManager.GetAllPublicLobbies()).Object.Lobbies.Single();
         Assert.Equal(35, infoDto.TurnTimerSeconds);
         Assert.Equal(0, infoDto.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Fast, infoDto.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, infoDto.BotSpeedMode);
 
         GameManager gameManager = new(new ChatManager());
         gameManager.CreateGameFromLobby(lobby, seed: 202);
@@ -133,12 +134,12 @@ public class RoatanMatchTimingConfigTests
 
         Assert.Equal(35, game.TurnTimerSeconds);
         Assert.Equal(0, game.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Fast, game.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, game.BotSpeedMode);
 
         RejoinMatchSnapshotDto snap = DtoBuilder.GetMatchStateSnapshotDto(game, game.Players[0], Guid.Empty);
         Assert.Equal(35, snap.TurnTimerSeconds);
         Assert.Equal(0, snap.AutoSkipSeconds);
-        Assert.Equal(BotSpeedMode.Fast, snap.BotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, snap.BotSpeedMode);
     }
 
     [Theory]
@@ -232,7 +233,7 @@ public class RoatanMatchTimingConfigTests
     }
 
     [Fact]
-    public async Task GameServerUpdater_ExecutesBotTurnsFasterInFastModeThanRelaxedMode()
+    public async Task GameServerUpdater_LocksOnlineLobbyBotsToRelaxedPacing_IgnoringClientFastOverride()
     {
         LobbyManager lobbyManager = CreateLobbyManager();
         ChatManager chatManager = new();
@@ -241,41 +242,27 @@ public class RoatanMatchTimingConfigTests
         ClientMock host = CreateLoggedInClient(1, 701, "HostA");
         ClientMock guest = CreateLoggedInClient(2, 702, "GuestB");
 
-        Lobby fastLobby = lobbyManager.CreateLobby(host, 4, true, "FastBotRoom",
+        // Even when a client passes BotSpeedMode.Fast, online lobby MUST lock bots to Relaxed (2.2s–3.5s)
+        Lobby fastRequestLobby = lobbyManager.CreateLobby(host, 4, true, "FastOverrideRoom",
             tableStyle: TableStyle.BLOCK, matchFormat: MatchFormat.SIX_LOV,
             turnTimerSeconds: 20, autoSkipSeconds: 5, botSpeedMode: BotSpeedMode.Fast);
-        lobbyManager.AddPlayerToLobby(guest, fastLobby.Id);
-        lobbyManager.AddBotToLobby(host, fastLobby.Id, 2, "Pro");
-        lobbyManager.AddBotToLobby(host, fastLobby.Id, 3, "Pro");
-        gameManager.CreateGameFromLobby(fastLobby, seed: 77);
-        Game fastGame = gameManager.GetById(fastLobby.Id)!;
+        lobbyManager.AddPlayerToLobby(guest, fastRequestLobby.Id);
+        lobbyManager.AddBotToLobby(host, fastRequestLobby.Id, 2, "Expert");
+        lobbyManager.AddBotToLobby(host, fastRequestLobby.Id, 3, "Expert");
+        gameManager.CreateGameFromLobby(fastRequestLobby, seed: 77);
+        Game onlineGame = gameManager.GetById(fastRequestLobby.Id)!;
 
-        ClientMock host2 = CreateLoggedInClient(3, 703, "HostC");
-        ClientMock guest2 = CreateLoggedInClient(4, 704, "GuestD");
-        Lobby relaxedLobby = lobbyManager.CreateLobby(host2, 4, true, "RelaxedBotRoom",
-            tableStyle: TableStyle.BLOCK, matchFormat: MatchFormat.SIX_LOV,
-            turnTimerSeconds: 20, autoSkipSeconds: 5, botSpeedMode: BotSpeedMode.Relaxed);
-        lobbyManager.AddPlayerToLobby(guest2, relaxedLobby.Id);
-        lobbyManager.AddBotToLobby(host2, relaxedLobby.Id, 2, "Pro");
-        lobbyManager.AddBotToLobby(host2, relaxedLobby.Id, 3, "Pro");
-        gameManager.CreateGameFromLobby(relaxedLobby, seed: 77);
-        Game relaxedGame = gameManager.GetById(relaxedLobby.Id)!;
+        Assert.Equal(BotSpeedMode.Relaxed, fastRequestLobby.EffectiveBotSpeedMode);
+        Assert.Equal(BotSpeedMode.Relaxed, onlineGame.BotSpeedMode);
 
-        // Deal and advance until a bot is active in both games (clear opening presentation window to isolate mid-game bot speed)
-        fastGame.DistributeDominoes();
-        fastGame.PlaceFirstDomino();
-        fastGame.ClearOpeningPresentationWindow();
-        while (!fastGame.PlayerPlaying.IsBotControlled) fastGame.NextTurn();
-        gameManager.StartTimerPlayerTurn(fastGame.Id);
+        // Deal and advance until a bot is active (clear opening presentation window to isolate mid-game bot speed)
+        onlineGame.DistributeDominoes();
+        onlineGame.PlaceFirstDomino();
+        onlineGame.ClearOpeningPresentationWindow();
+        while (!onlineGame.PlayerPlaying.IsBotControlled) onlineGame.NextTurn();
+        gameManager.StartTimerPlayerTurn(onlineGame.Id);
 
-        relaxedGame.DistributeDominoes();
-        relaxedGame.PlaceFirstDomino();
-        relaxedGame.ClearOpeningPresentationWindow();
-        while (!relaxedGame.PlayerPlaying.IsBotControlled) relaxedGame.NextTurn();
-        gameManager.StartTimerPlayerTurn(relaxedGame.Id);
-
-        long fastBotId = fastGame.PlayerPlaying.Id;
-        long relaxedBotId = relaxedGame.PlayerPlaying.Id;
+        long activeBotId = onlineGame.PlayerPlaying.Id;
 
         ServiceCollection services = new();
         services.AddSingleton<IGameManager>(gameManager);
@@ -285,14 +272,13 @@ public class RoatanMatchTimingConfigTests
 
         GameServerUpdater updater = new(provider, NullLogger<GameServerUpdater>.Instance);
 
-        // After 1.0s: Fast bot (0.5s-0.9s) MUST have played; Relaxed bot (2.2s-3.5s) MUST still be thinking!
-        await updater.UpdateAsync(TimeSpan.FromSeconds(1.0));
-        Assert.NotEqual(fastBotId, fastGame.PlayerPlaying.Id);
-        Assert.Equal(relaxedBotId, relaxedGame.PlayerPlaying.Id);
+        // After 1.5s: Relaxed bot (2.2s–3.5s) MUST still be thinking (would have already fired under Fast 0.5s–0.9s!)
+        await updater.UpdateAsync(TimeSpan.FromSeconds(1.5));
+        Assert.Equal(activeBotId, onlineGame.PlayerPlaying.Id);
 
-        // After an additional 3.0s (total 4.0s > 3.5s max): Relaxed bot MUST now have played!
-        await updater.UpdateAsync(TimeSpan.FromSeconds(3.0));
-        Assert.NotEqual(relaxedBotId, relaxedGame.PlayerPlaying.Id);
+        // After an additional 2.5s (total 4.0s > 3.5s max): Relaxed bot MUST now have played!
+        await updater.UpdateAsync(TimeSpan.FromSeconds(2.5));
+        Assert.NotEqual(activeBotId, onlineGame.PlayerPlaying.Id);
     }
 
     private sealed class InlineTestDispatcher(IGameManager gameManager) : IMessageDispatcher

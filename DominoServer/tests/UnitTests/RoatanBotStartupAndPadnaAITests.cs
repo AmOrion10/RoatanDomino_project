@@ -349,12 +349,13 @@ public class RoatanBotStartupAndPadnaAITests
         await updater.UpdateAsync(TimeSpan.FromSeconds(Game.OpeningPresentationDelaySeconds));
         Assert.False(game.IsInOpeningPresentationWindow);
 
-        // If the turn immediately following the opening pose belongs to a bot, GameServerUpdater MUST advance it without any human input!
+        // If the turn immediately following the opening pose belongs to a bot, GameServerUpdater MUST advance it at Relaxed pacing without any human input!
+        Assert.Equal(BotSpeedMode.Relaxed, game.BotSpeedMode);
         int safetySteps = 0;
         while (game.PlayerPlaying.IsBotControlled && safetySteps < 4)
         {
             long activeBotId = game.PlayerPlaying.Id;
-            await updater.UpdateAsync(TimeSpan.FromSeconds(1.1));
+            await updater.UpdateAsync(TimeSpan.FromSeconds(3.6));
             Assert.NotEqual(activeBotId, game.PlayerPlaying.Id);
             safetySteps++;
         }

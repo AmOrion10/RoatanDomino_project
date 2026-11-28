@@ -64,7 +64,10 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
         int effectiveMax = NormalizeMaxPlayers(maxNumberOfPlayer, matchFormat);
         code ??= codeGenerator.GenerateCodeForLobby();
         LobbyPlayer lobbyCreator = new(creator.User!) { SeatIndex = 0 };
-        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff, isHouseTable: false, turnTimerSeconds: turnTimerSeconds, autoSkipSeconds: autoSkipSeconds, botSpeedMode: botSpeedMode)
+        BotSpeedMode? lockedOnlineBotSpeed = botSpeedMode.HasValue
+            ? MatchTimingConfig.DefaultOnlineBotSpeedMode
+            : null;
+        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff, isHouseTable: false, turnTimerSeconds: turnTimerSeconds, autoSkipSeconds: autoSkipSeconds, botSpeedMode: lockedOnlineBotSpeed)
         {
             PlayersInLobby = [lobbyCreator],
             ChatId = chatManager.CreateChat("Table")

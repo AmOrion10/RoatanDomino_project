@@ -38,11 +38,11 @@ public class Lobby(
         ? MatchTimingConfig.NormalizeAutoSkipSeconds(autoSkipSeconds)
         : null;
     public BotSpeedMode? BotSpeedMode { get; } = botSpeedMode.HasValue
-        ? MatchTimingConfig.NormalizeBotSpeed(botSpeedMode)
+        ? MatchTimingConfig.DefaultOnlineBotSpeedMode
         : null;
     public int EffectiveTurnTimerSeconds => MatchTimingConfig.NormalizeOnlineTurnTimer(TurnTimerSeconds);
     public int EffectiveAutoSkipSeconds => MatchTimingConfig.NormalizeAutoSkipSeconds(AutoSkipSeconds);
-    public BotSpeedMode EffectiveBotSpeedMode => MatchTimingConfig.NormalizeBotSpeed(BotSpeedMode);
+    public BotSpeedMode EffectiveBotSpeedMode => MatchTimingConfig.DefaultOnlineBotSpeedMode;
     public int ChatId { get; set; }
     public bool IsTeamChallenge { get; set; }
     public long? TeamChallengeId { get; set; }

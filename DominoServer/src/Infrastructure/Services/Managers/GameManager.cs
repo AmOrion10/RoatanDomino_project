@@ -63,7 +63,7 @@ public class GameManager(IChatManager chatManager) : IGameManager
                 oneOnePlayoff: oneOnePlayoff,
                 turnTimerSeconds: lobby.TurnTimerSeconds,
                 autoSkipSeconds: lobby.AutoSkipSeconds,
-                botSpeedMode: lobby.BotSpeedMode)
+                botSpeedMode: lobby.EffectiveBotSpeedMode)
             {
                 ChatId = chatManager.CreateChat("Game"),
                 LobbyId = lobby.Id,

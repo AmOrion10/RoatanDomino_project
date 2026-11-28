@@ -200,7 +200,7 @@ public static class DtoBuilder
             RequireFullHumanSquad = l.RequireFullHumanSquad,
             PlayDeadlineUtc = l.PlayDeadlineUtc,
             SeatedPlayers = l.GetSeatedPlayersOrdered()
-                .Select(p => p.IsBot ? $"{p.Login} ({p.BotDifficulty ?? "Pro"})" : p.Login)
+                .Select(p => p.Login)
                 .ToList()
         }).ToList();
 
@@ -241,7 +241,7 @@ public static class DtoBuilder
                     CanRejoin = canRejoin,
                     RejoinSecondsRemaining = canRejoin ? rejoinSeconds : 0,
                     SeatedPlayers = game.Players
-                        .Select(p => p.IsPermanentlyBot ? $"{p.Login} ({p.BotDifficulty ?? "Pro"})" : p.Login)
+                        .Select(p => p.Login)
                         .ToList()
                 });
             }

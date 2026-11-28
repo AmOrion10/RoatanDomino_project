@@ -196,7 +196,7 @@ public class Game
         OneOnePlayoff = oneOnePlayoff;
         TurnTimerSeconds = MatchTimingConfig.NormalizeOnlineTurnTimer(turnTimerSeconds, (int)TurnActionTimeoutSeconds);
         AutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(autoSkipSeconds, (int)AutoPassTimeoutSeconds);
-        BotSpeedMode = MatchTimingConfig.NormalizeBotSpeed(botSpeedMode, BotSpeedMode.Natural);
+        BotSpeedMode = MatchTimingConfig.NormalizeBotSpeed(botSpeedMode, MatchTimingConfig.DefaultOnlineBotSpeedMode);
         TurnDirection = turnDirection;
         IsLegacyDrawAdvance = isLegacyDrawAdvance;
 
