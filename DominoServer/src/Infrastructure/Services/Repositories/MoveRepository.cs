@@ -1,4 +1,4 @@
-﻿using Application.Interfaces.Repositories;
+using Application.Interfaces.Repositories;
 
 using Domain.Game;
 
@@ -22,7 +22,7 @@ public class MoveRepository(ApplicationDbContext dbContext, IDominoRepository do
                 Col = move.Col,
                 Orientation = move.Orientation,
                 DominoId = await dominoRepository.GetBySides((short)move.Domino.Side1, (short)move.Domino.Side2),
-                UserId = move.PlayerId,
+                UserId = move.PlayerId > 0 && !Domain.User.IsGuestId(move.PlayerId) ? move.PlayerId : null,
                 Order = i,
                 GameId = gameId,
             });

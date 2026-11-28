@@ -4,9 +4,13 @@ namespace Domain;
 
 public class User(string email, string login)
 {
+    public const long GuestIdFloor = 9_000_000_000_000_000L;
+    public static bool IsGuestId(long userId) => userId >= GuestIdFloor;
+
     public long Id { get; set; }
     public string Email { get; } = email;
     public string Login { get; set; } = login;
+    public bool IsGuest { get; set; }
     public int Score { get; set; }
     public int Elo { get; set; } = RoatanRankTierHelper.DefaultElo;
     public int Wins { get; set; }
@@ -32,6 +36,7 @@ public class User(string email, string login)
     public User(User user) : this(user.Email, user.Login)
     {
         Id = user.Id;
+        IsGuest = user.IsGuest;
         Score = user.Score;
         Elo = user.Elo;
         Wins = user.Wins;

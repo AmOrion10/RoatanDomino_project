@@ -36,7 +36,7 @@ public class GameEndingCommandHandler(
             game.DistributeScore();
             foreach (GamePlayer player in game.Players)
             {
-                if (player.Id <= 0) continue;
+                if (player.Id <= 0 || player.IsGuest || Domain.User.IsGuestId(player.Id)) continue;
                 int newPlayerScore = player.Score + player.Gain;
                 await userRepository.UpdateScore(player, newPlayerScore);
                 player.Score = newPlayerScore;
@@ -64,8 +64,9 @@ public class GameEndingCommandHandler(
                 DateTime completedUtc = DateTime.UtcNow;
                 foreach (PlayerEloBreakdownDto entry in breakdown.Players)
                 {
+                    if (!entry.IsRankedApplied) continue;
                     GamePlayer? player = game.Players.FirstOrDefault(p => p.Id == entry.PlayerId);
-                    if (player is null || player.Id <= 0) continue;
+                    if (player is null || player.Id <= 0 || player.IsGuest || Domain.User.IsGuestId(player.Id)) continue;
 
                     RoatanEloCalculator.ApplyMatchUpdateToUser(player, entry, completedUtc);
                     await userRepository.UpdateRankedStats(player);

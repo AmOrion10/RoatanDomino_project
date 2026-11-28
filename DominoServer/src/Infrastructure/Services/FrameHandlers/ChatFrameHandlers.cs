@@ -1,6 +1,8 @@
-﻿using Application.Common;
+using Application.Common;
 using Application.Interfaces;
 using Application.Messages.Queries.Chat;
+
+using Domain;
 
 using DominoCommon.com.domino.common.Scripts.Networking;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
@@ -21,11 +23,26 @@ public class ChatFrameHandlers(IMessageDispatcher dispatcher, ChatService? chatS
         handler.RegisterHandler(FrameCommandType.GetChatHistory, GetChatHistoryCallback);
     }
 
+    private static bool IsGuestClient(IClient client)
+        => client.User is not null && (client.User.IsGuest || User.IsGuestId(client.User.Id));
+
     private async Task SendChatMessageCallback(MessageFrame frame, IClient client)
     {
-        // Route Team / Direct ChatMessageDto payloads to ChatService while keeping legacy room chat 100% intact
+        // Route Team / Direct ChatMessageDto payloads to ChatService while keeping legacy room chat & Table Talk 100% intact for everyone including guests
         if (chatService is not null && IsSocialChatPayload(frame.Message))
         {
+            if (IsGuestClient(client))
+            {
+                ResponseObjectDto<ChatMessageDto> guestError = new()
+                {
+                    OkResult = false,
+                    ErrorType = ErrorTypes.GuestActionNotAllowed,
+                    ErrorMessage = "Guest Mode is incognito — Create an account to use Team Chat and Direct Messages! Match room chat & Table Talk are available in-game."
+                };
+                await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(guestError, frame.CommandType)));
+                return;
+            }
+
             ChatMessageDto socialDto = frame.GetObjectFromMessage<ChatMessageDto>();
             ChatActionResult<ChatMessageDto> result = await chatService.SendMessageAsync(client.User!.Id, socialDto);
             ResponseObjectDto<ChatMessageDto> response = result.Ok
@@ -65,6 +82,21 @@ public class ChatFrameHandlers(IMessageDispatcher dispatcher, ChatService? chatS
         GetChatHistoryDto req = string.IsNullOrWhiteSpace(frame.Message)
             ? new GetChatHistoryDto()
             : frame.GetObjectFromMessage<GetChatHistoryDto>();
+
+        if (IsGuestClient(client))
+        {
+            ResponseObjectDto<ChatHistoryDto> emptyHistory = new()
+            {
+                OkResult = true,
+                Object = new ChatHistoryDto
+                {
+                    ChannelType = req.ChannelType,
+                    Messages = []
+                }
+            };
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(emptyHistory, frame.CommandType)));
+            return;
+        }
 
         ChatActionResult<ChatHistoryDto> result = await chatService.GetHistoryAsync(client.User!.Id, req);
         ResponseObjectDto<ChatHistoryDto> response = result.Ok

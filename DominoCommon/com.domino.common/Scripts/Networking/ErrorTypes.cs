@@ -1,4 +1,4 @@
-﻿namespace DominoCommon.com.domino.common.Scripts.Networking
+namespace DominoCommon.com.domino.common.Scripts.Networking
 {
     public enum ErrorTypes
     {
@@ -41,6 +41,9 @@
         AlreadyFriend,
         NotInFriendsList,
 
-        Unknown
+        Unknown,
+
+        // Guest restrictions
+        GuestActionNotAllowed
     }
 }

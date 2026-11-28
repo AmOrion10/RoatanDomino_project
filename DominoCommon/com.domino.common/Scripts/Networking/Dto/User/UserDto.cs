@@ -71,6 +71,9 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.User
         [JsonProperty(PropertyName = "ap", NullValueHandling = NullValueHandling.Ignore)]
         public string AuthProvider { get; set; }
 
+        [JsonProperty(PropertyName = "ig", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IsGuest { get; set; }
+
         [JsonIgnore]
         public double AccuracyPercent => RoatanRankTierHelper.CalculateAccuracyPercent(OptimalMoves, TotalMoves);
     }

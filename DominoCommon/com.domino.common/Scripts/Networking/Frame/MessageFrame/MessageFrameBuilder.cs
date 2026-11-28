@@ -301,5 +301,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame
 
         public static MessageFrame SyncMatchStatePushFrame(RejoinMatchSnapshotDto dto)
             => new MessageFrame(FrameCommandType.SyncMatchState, dto.ToJson());
+
+        public static MessageFrame GuestLoginFrame(GuestLoginDto dto = null)
+            => new MessageFrame(FrameCommandType.GuestLogin, (dto ?? new GuestLoginDto()).ToJson());
     }
 }

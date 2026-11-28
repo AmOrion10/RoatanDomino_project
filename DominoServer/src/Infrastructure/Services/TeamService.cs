@@ -122,7 +122,10 @@ public class TeamService(
 
     public async Task<TeamsListDto> GetTeamsAsync(long requestingUserId, string? searchQuery = null)
     {
-        UserEntity? requestingUser = await dbContext.Users.FirstOrDefaultAsync(u => u.Id == requestingUserId);
+        bool isGuest = User.IsGuestId(requestingUserId);
+        UserEntity? requestingUser = isGuest
+            ? null
+            : await dbContext.Users.FirstOrDefaultAsync(u => u.Id == requestingUserId);
 
         List<TeamEntity> teams = await dbContext.Teams
             .Include(t => t.Members)
@@ -144,10 +147,19 @@ public class TeamService(
             .OrderByDescending(t => RoatanRankTierHelper.ClampElo(t.TeamElo))
             .ThenByDescending(t => t.TeamWins)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(t => BuildTeamInfoDto(t, requestingUser, utcNow))
+            .Select(t =>
+            {
+                TeamInfoDto dto = BuildTeamInfoDto(t, requestingUser, utcNow);
+                if (isGuest)
+                {
+                    dto.MeetsRequirements = false;
+                    dto.DisqualifyReason = "Guest Mode is incognito — Create an account to join Teams!";
+                }
+                return dto;
+            })
             .ToList();
 
-        List<TeamInviteDto> pendingInvites = await GetPendingInvitesForUserAsync(requestingUserId);
+        List<TeamInviteDto> pendingInvites = isGuest ? [] : await GetPendingInvitesForUserAsync(requestingUserId);
 
         return new TeamsListDto
         {
@@ -269,6 +281,10 @@ public class TeamService(
 
     public async Task<TeamActionResult<MyTeamDetailsDto>> CreateTeamAsync(long creatorUserId, CreateTeamDto request)
     {
+        if (User.IsGuestId(creatorUserId))
+        {
+            return TeamActionResult<MyTeamDetailsDto>.Fail("Guest Mode is incognito — Create an account to save stats, earn Elo, and join Teams!");
+        }
         if (request is null) return TeamActionResult<MyTeamDetailsDto>.Fail("Invalid team payload.");
 
         bool alreadyInTeam = await dbContext.TeamMembers.AnyAsync(m => m.UserId == creatorUserId);
@@ -386,6 +402,10 @@ public class TeamService(
 
     public async Task<TeamActionResult<MyTeamDetailsDto>> JoinOrRequestTeamAsync(long userId, long teamId)
     {
+        if (User.IsGuestId(userId))
+        {
+            return TeamActionResult<MyTeamDetailsDto>.Fail("Guest Mode is incognito — Create an account to save stats, earn Elo, and join Teams!");
+        }
         bool alreadyInTeam = await dbContext.TeamMembers.AnyAsync(m => m.UserId == userId);
         if (alreadyInTeam)
         {

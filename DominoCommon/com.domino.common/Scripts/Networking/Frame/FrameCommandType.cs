@@ -130,5 +130,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame
 
         // Authoritative Match State Sync Push / Request
         SyncMatchState,
+
+        // Stateless Guest Authentication
+        GuestLogin,
     }
 }

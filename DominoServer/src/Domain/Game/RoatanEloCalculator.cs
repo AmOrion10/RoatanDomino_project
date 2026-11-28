@@ -9,6 +9,7 @@ public sealed class EloPlayerMatchInput
     public string Username { get; init; } = string.Empty;
     public int CurrentElo { get; init; } = RoatanRankTierHelper.DefaultElo;
     public bool IsHuman { get; init; } = true;
+    public bool IsGuest { get; init; }
     public int TeamId { get; init; }
     public bool IsWinner { get; init; }
     public bool IsDraw { get; init; }
@@ -120,10 +121,14 @@ public static class RoatanEloCalculator
         ArgumentNullException.ThrowIfNull(context);
 
         List<EloPlayerMatchInput> humans = context.Players
-            .Where(p => p.IsHuman && p.PlayerId > 0)
+            .Where(p => p.IsHuman && !p.IsGuest && p.PlayerId > 0 && !User.IsGuestId(p.PlayerId))
             .ToList();
 
-        // Online-only rule: strictly require an online match with >= 2 real human players.
+        List<EloPlayerMatchInput> guests = context.Players
+            .Where(p => p.IsHuman && (p.IsGuest || User.IsGuestId(p.PlayerId)) && p.PlayerId > 0)
+            .ToList();
+
+        // Online-only rule: strictly require an online match with >= 2 real registered human players.
         bool isEligible = context.IsOnlineMatch && humans.Count >= 2;
 
         MatchEloBreakdownDto result = new()
@@ -135,10 +140,11 @@ public static class RoatanEloCalculator
 
         if (!isEligible)
         {
-            foreach (EloPlayerMatchInput human in humans)
+            foreach (EloPlayerMatchInput human in humans.Concat(guests))
             {
                 int currentElo = RoatanRankTierHelper.ClampElo(human.CurrentElo);
                 RoatanRankTierInfo tierInfo = RoatanRankTierHelper.GetInfoForElo(currentElo);
+                bool isGuestPlayer = human.IsGuest || User.IsGuestId(human.PlayerId);
                 result.Players.Add(new PlayerEloBreakdownDto
                 {
                     PlayerId = human.PlayerId,
@@ -150,7 +156,7 @@ public static class RoatanEloCalculator
                     NewTier = tierInfo.Tier,
                     TierName = tierInfo.DisplayName,
                     TierColorHex = tierInfo.BadgeColorHex,
-                    ResultLabel = "Unranked",
+                    ResultLabel = isGuestPlayer ? "Guest (Unranked)" : "Unranked",
                     BaseEloDelta = 0,
                     SpecialWinBonus = 0,
                     PerformanceModifier = 0,
@@ -239,6 +245,35 @@ public static class RoatanEloCalculator
             });
         }
 
+        // Guests in mixed matches never receive Elo updates or stat tracking
+        foreach (EloPlayerMatchInput guest in guests)
+        {
+            int guestElo = RoatanRankTierHelper.ClampElo(guest.CurrentElo);
+            RoatanRankTierInfo guestTierInfo = RoatanRankTierHelper.GetInfoForElo(guestElo);
+            result.Players.Add(new PlayerEloBreakdownDto
+            {
+                PlayerId = guest.PlayerId,
+                Username = guest.Username,
+                PreviousElo = guestElo,
+                NewElo = guestElo,
+                Delta = 0,
+                PreviousTier = guestTierInfo.Tier,
+                NewTier = guestTierInfo.Tier,
+                TierName = guestTierInfo.DisplayName,
+                TierColorHex = guestTierInfo.BadgeColorHex,
+                ResultLabel = "Guest (Unranked)",
+                BaseEloDelta = 0,
+                SpecialWinBonus = 0,
+                PerformanceModifier = 0,
+                WinAssists = 0,
+                AccuracyPercent = 0,
+                AverageTurnSeconds = 0,
+                TotalMoves = 0,
+                OptimalMoves = 0,
+                IsRankedApplied = false
+            });
+        }
+
         return result;
     }
 
@@ -300,6 +335,7 @@ public static class RoatanEloCalculator
                 Username = player.Login,
                 CurrentElo = player.Elo > 0 ? player.Elo : DefaultElo,
                 IsHuman = player.IsHumanSeat && player.Id > 0,
+                IsGuest = player.IsGuest || User.IsGuestId(player.Id),
                 TeamId = player.TeamId,
                 IsWinner = isWinner,
                 IsDraw = isDraw,
@@ -328,7 +364,7 @@ public static class RoatanEloCalculator
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(breakdown);
 
-        if (!breakdown.IsRankedApplied) return;
+        if (!breakdown.IsRankedApplied || user.IsGuest || User.IsGuestId(user.Id)) return;
 
         DateTime nowUtc = completedUtc ?? DateTime.UtcNow;
 

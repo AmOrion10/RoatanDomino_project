@@ -56,6 +56,9 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto
         [JsonProperty(PropertyName = "ab", NullValueHandling = NullValueHandling.Ignore)]
         public string AvatarBase64 { get; set; }
 
+        [JsonProperty(PropertyName = "ig", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IsGuest { get; set; }
+
         [JsonIgnore]
         public double AccuracyPercent => RoatanRankTierHelper.CalculateAccuracyPercent(OptimalMoves, TotalMoves);
     }

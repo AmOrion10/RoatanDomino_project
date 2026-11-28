@@ -257,6 +257,7 @@ public class Client : IClient
         {
             case FrameCommandType.Connection:
             case FrameCommandType.SocialAuth:
+            case FrameCommandType.GuestLogin:
                 SetUser(frame);
                 break;
             case FrameCommandType.GetAllFriends:

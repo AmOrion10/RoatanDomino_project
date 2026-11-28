@@ -115,7 +115,8 @@ public static class DtoBuilder
             BotDifficulty = botDifficulty,
             SeatIndex = seatIndex,
             AvatarUrl = user.AvatarUrl,
-            AvatarBase64 = user.AvatarBase64
+            AvatarBase64 = user.AvatarBase64,
+            IsGuest = user.IsGuest || User.IsGuestId(user.Id)
         };
     }
 
@@ -127,6 +128,7 @@ public static class DtoBuilder
     public static UserDto GetUserDto(User user)
     {
         int resolvedElo = user.Elo >= RoatanRankTierHelper.MinElo ? user.Elo : RoatanRankTierHelper.DefaultElo;
+        bool isGuest = user.IsGuest || User.IsGuestId(user.Id);
         return new UserDto
         {
             Id = user.Id,
@@ -148,7 +150,8 @@ public static class DtoBuilder
             Nationality = user.Nationality,
             AvatarUrl = user.AvatarUrl,
             AvatarBase64 = user.AvatarBase64,
-            AuthProvider = user.AuthProvider
+            AuthProvider = isGuest ? "Guest" : user.AuthProvider,
+            IsGuest = isGuest
         };
     }
 
@@ -161,9 +164,9 @@ public static class DtoBuilder
                 User = GetUserDto(user),
                 Statistic = new StatisticDto
                 {
-                    NumberOfGamePlayed = user.Statistics!.NumberOfGamePlayed,
-                    NumberOfGameWon = user.Statistics.NumberOfGameWon,
-                    NumberOfGameLost = user.Statistics.NumberOfGameLost
+                    NumberOfGamePlayed = user.Statistics?.NumberOfGamePlayed ?? 0,
+                    NumberOfGameWon = user.Statistics?.NumberOfGameWon ?? 0,
+                    NumberOfGameLost = user.Statistics?.NumberOfGameLost ?? 0
                 }
             }
         };
@@ -289,12 +292,14 @@ public static class DtoBuilder
 
     public static ResponseObjectDto<ConnectionResponseDto> GetConnectionResponseDto(Tuple<User, Guid> userAndGuid)
     {
+        bool isGuest = userAndGuid.Item1.IsGuest || User.IsGuestId(userAndGuid.Item1.Id);
         return new ResponseObjectDto<ConnectionResponseDto>
         {
             Object = new ConnectionResponseDto
             {
                 User = GetUserDto(userAndGuid.Item1),
-                Token = userAndGuid.Item2.ToString()
+                Token = userAndGuid.Item2.ToString(),
+                IsGuest = isGuest
             }
         };
     }

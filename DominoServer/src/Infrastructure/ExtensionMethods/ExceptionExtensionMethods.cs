@@ -1,4 +1,4 @@
-﻿using Application.Exceptions;
+using Application.Exceptions;
 using Application.Exceptions.Chat;
 using Application.Exceptions.Connection;
 using Application.Exceptions.Friends;
@@ -40,7 +40,8 @@ public static class ExceptionExtensionMethods
         { typeof(InvalidCountryException), ErrorTypes.InvalidCountry },
         { typeof(EmailAlreadySentException), ErrorTypes.CodeAlreadySent },
         { typeof(InvalidCodeException), ErrorTypes.InvalidCode },
-        { typeof(EmailCouldNotBeSentException), ErrorTypes.EmailSendError }
+        { typeof(EmailCouldNotBeSentException), ErrorTypes.EmailSendError },
+        { typeof(GuestActionNotAllowedException), ErrorTypes.GuestActionNotAllowed }
     };
 
     public static ErrorTypes ToErrorType(this Exception exception)

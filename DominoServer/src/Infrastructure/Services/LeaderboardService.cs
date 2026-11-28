@@ -49,7 +49,7 @@ public class LeaderboardService(IUserRepository userRepository, ApplicationDbCon
         int cappedLimit = Math.Clamp(limit, 1, 500);
 
         List<User> ranked = users
-            .Where(u => u is not null && u.Id > 0)
+            .Where(u => u is not null && u.Id > 0 && !u.IsGuest && !User.IsGuestId(u.Id))
             .OrderByDescending(u => RoatanRankTierHelper.ClampElo(u.Elo))
             .ThenByDescending(u => u.Wins)
             .ThenByDescending(u => u.AccuracyPercent)

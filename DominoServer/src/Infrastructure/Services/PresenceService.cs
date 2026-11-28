@@ -130,7 +130,8 @@ public class PresenceService(
             OnlineMatchesLast7Days = user.OnlineMatchesLast7Days,
             LastOnlineMatchUtc = user.LastOnlineMatchUtc,
             AvatarUrl = user.AvatarUrl,
-            AvatarBase64 = user.AvatarBase64
+            AvatarBase64 = user.AvatarBase64,
+            IsGuest = user.IsGuest || User.IsGuestId(user.Id)
         };
 
         if (activeClient is null)

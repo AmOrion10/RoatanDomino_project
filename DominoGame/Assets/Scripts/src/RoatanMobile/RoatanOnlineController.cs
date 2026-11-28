@@ -129,6 +129,7 @@ public class RoatanOnlineController : MonoBehaviour
     private Button registerSubmitButton;
     private Button googleAuthButton;
     private Button facebookAuthButton;
+    private Button guestAuthButton;
     private TMP_Text signInSubmitLabel;
     private TMP_Text registerSubmitLabel;
 
@@ -136,8 +137,20 @@ public class RoatanOnlineController : MonoBehaviour
     private Image hubAvatarImg;
     private TMP_Text hubAvatarInitialsLabel;
     private TMP_Text hubWelcomeLabel;
+    private GameObject hubProfileBtnObj;
+    private GameObject hubSignOutBtnObj;
+    private GameObject hubGuestUpgradeBtnObj;
+    private GameObject hubGuestExitBtnObj;
     private TMP_Text signOutBtnLabel;
+    private Button quickRankedBtn;
+    private Image quickRankedBtnImg;
+    private Image quickRankedOutlineImg;
     private TMP_Text quickRankedLabel;
+
+    // Guest incognito prompt modal (non-blocking upgrade prompt)
+    private const string GuestIncognitoPromptMessage = "Guest Mode is incognito — Create an account to save stats, earn Elo, and join Teams!";
+    private GameObject guestGateModal;
+    private TMP_Text guestGateModalBody;
 
     // Manual Auth (Register / Sign In) timeout & retry state
     private const float ManualAuthTimeoutSeconds = 15f;
@@ -180,6 +193,9 @@ public class RoatanOnlineController : MonoBehaviour
     private TMP_Text profileModalStatsLabel;
     private TMP_Text profileModalStatusLabel;
     private Button profileAdoptSocialBtn;
+    private GameObject profileChangePhotoBtnObj;
+    private GameObject profileDeleteAccountBtnObj;
+    private GameObject profileGuestUpgradeBtnObj;
 
     private GameObject deleteAccountModal;
     private TMP_InputField deleteConfirmInput;
@@ -556,6 +572,7 @@ public class RoatanOnlineController : MonoBehaviour
         BuildOAuthWaitingModal(safeRoot);
         BuildProfileModal(safeRoot);
         BuildDeleteAccountModal(safeRoot);
+        BuildGuestGateModal(safeRoot);
         RoatanLocalization.LanguageChanged += RefreshLocalizedTexts;
         RoatanGameSettings.SettingsChanged += OnOnlineGameSettingsChanged;
         ServerEndpointChanged += SyncServerEndpointFieldsFromPrefs;
@@ -845,6 +862,8 @@ public class RoatanOnlineController : MonoBehaviour
         eh.RejoinMatchResponseEvent += OnRejoinMatchResponse;
         eh.AbandonMatchResponseEvent += OnAbandonMatchResponse;
         eh.SocialAuthResponseEvent += OnSocialAuthResponse;
+        eh.GuestLoginResponseEvent += OnGuestLoginResponse;
+        eh.JoinRankedResponseEvent += OnJoinRankedResponse;
         eh.GetPlayerRosterResponseEvent += OnGetPlayerRosterResponse;
         eh.PlayerRosterUpdatedEvent += OnPlayerRosterUpdated;
         eh.TableInviteReceivedEvent += OnTableInviteReceived;
@@ -924,6 +943,8 @@ public class RoatanOnlineController : MonoBehaviour
         eh.RejoinMatchResponseEvent -= OnRejoinMatchResponse;
         eh.AbandonMatchResponseEvent -= OnAbandonMatchResponse;
         eh.SocialAuthResponseEvent -= OnSocialAuthResponse;
+        eh.GuestLoginResponseEvent -= OnGuestLoginResponse;
+        eh.JoinRankedResponseEvent -= OnJoinRankedResponse;
         eh.GetPlayerRosterResponseEvent -= OnGetPlayerRosterResponse;
         eh.PlayerRosterUpdatedEvent -= OnPlayerRosterUpdated;
         eh.TableInviteReceivedEvent -= OnTableInviteReceived;
@@ -1213,10 +1234,70 @@ public class RoatanOnlineController : MonoBehaviour
             || !string.IsNullOrWhiteSpace(pendingOAuthState);
     }
 
+    private bool IsCurrentUserGuest()
+    {
+        UserDto user = subscribedClient?.User;
+        if (user == null) return false;
+        return user.IsGuest || string.Equals(user.AuthProvider, "Guest", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SubmitGuestLogin()
+    {
+        if (manualAuthInFlight) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        ClearAuthError();
+
+        if (!IsLiveOnlineSocketConnected())
+        {
+            RefreshConnectionBadge();
+            if (!isConnecting)
+            {
+                AttemptServerConnect();
+            }
+            ShowAuthError("Not connected to server — reconnecting...");
+            SetFeedback("Not connected to server — reconnecting...", RoatanVisualAssets.IslandGold);
+            return;
+        }
+
+        BeginManualAuthRequest(isRegistration: false);
+        SetFeedback("Entering Guest Mode...", RoatanVisualAssets.IslandGold);
+        subscribedClient.AddToSendQueue(MessageFrameBuilder.GuestLoginFrame(new GuestLoginDto
+        {
+            ClientVersion = DominoCommon.com.domino.common.Scripts.RoatanBuildConstants.ClientVersion
+        }));
+    }
+
+    private void UpgradeGuestToAccount(bool openRegisterTab)
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (guestGateModal != null) guestGateModal.SetActive(false);
+        if (profileModal != null) profileModal.SetActive(false);
+        SubmitLogout();
+        SelectAuthTab(isSignIn: !openRegisterTab);
+        SetFeedback(
+            openRegisterTab
+                ? "Create a free account to save stats, earn Elo, and join Teams!"
+                : "Sign in to your account to access Ranked play, stats, and Teams!",
+            RoatanVisualAssets.IslandGold);
+    }
+
+    private void ShowGuestUpgradePrompt(string customMessage = null)
+    {
+        string msg = string.IsNullOrWhiteSpace(customMessage) ? GuestIncognitoPromptMessage : customMessage;
+        SetFeedback(msg, RoatanVisualAssets.IslandGold);
+        if (guestGateModal != null)
+        {
+            if (guestGateModalBody != null) guestGateModalBody.text = msg;
+            guestGateModal.transform.SetAsLastSibling();
+            guestGateModal.SetActive(true);
+        }
+    }
+
     private void SetAuthButtonsInteractable(bool interactable)
     {
         if (googleAuthButton != null) googleAuthButton.interactable = interactable;
         if (facebookAuthButton != null) facebookAuthButton.interactable = interactable;
+        if (guestAuthButton != null) guestAuthButton.interactable = interactable;
         if (signInSubmitButton != null) signInSubmitButton.interactable = interactable;
         if (registerSubmitButton != null) registerSubmitButton.interactable = interactable;
     }
@@ -1811,6 +1892,7 @@ public class RoatanOnlineController : MonoBehaviour
         if (playerActionModal != null) playerActionModal.SetActive(false);
         if (directChallengeModal != null) directChallengeModal.SetActive(false);
         if (incomingDirectChallengeModal != null) incomingDirectChallengeModal.SetActive(false);
+        if (guestGateModal != null) guestGateModal.SetActive(false);
         ShowSubView(authView);
     }
 
@@ -1876,6 +1958,11 @@ public class RoatanOnlineController : MonoBehaviour
     private void RequestQuickRanked()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (IsCurrentUserGuest())
+        {
+            ShowGuestUpgradePrompt();
+            return;
+        }
         if (!EnsureConnectedForRequest()) return;
         subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinRankedFrame());
         SetFeedback("Searching for ranked match...", RoatanVisualAssets.IslandGold);
@@ -2089,6 +2176,35 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private void OnGuestLoginResponse(ResponseDto dto)
+    {
+        CancelPendingManualAuth(clearFeedback: true);
+        if (dto != null && dto.OkResult)
+        {
+            CompleteSignInSuccess("Guest");
+        }
+        else
+        {
+            string err = FormatFriendlyError(dto, "Unable to enter Guest Mode right now. Please try again.");
+            ShowAuthError(err);
+            SetFeedback(err, RoatanVisualAssets.SunsetCoral);
+        }
+    }
+
+    private void OnJoinRankedResponse(ResponseDto dto)
+    {
+        if (dto == null || dto.OkResult) return;
+        string err = FormatFriendlyError(dto, GuestIncognitoPromptMessage);
+        if (dto.ErrorType == ErrorTypes.GuestActionNotAllowed || IsCurrentUserGuest())
+        {
+            ShowGuestUpgradePrompt(err);
+        }
+        else
+        {
+            SetFeedback(err, RoatanVisualAssets.SunsetCoral);
+        }
+    }
+
     private void CompleteSignInSuccess(string fallbackName)
     {
         CancelPendingManualAuth();
@@ -2097,8 +2213,18 @@ public class RoatanOnlineController : MonoBehaviour
         ClearAuthError();
         SetServerSettingsExpanded(false);
         if (oauthWaitingModal != null) oauthWaitingModal.SetActive(false);
-        SetFeedback("Welcome back!", RoatanVisualAssets.PalmGreen);
-        subscribedClient.AddToSendQueue(new List<MessageFrame>
+        if (guestGateModal != null) guestGateModal.SetActive(false);
+        bool isGuest = IsCurrentUserGuest();
+        string welcomeName = subscribedClient?.User != null && !string.IsNullOrWhiteSpace(subscribedClient.User.Login)
+            ? subscribedClient.User.Login
+            : fallbackName;
+        SetFeedback(
+            isGuest
+                ? $"Playing as {welcomeName} [Guest] • Instant casual play (no stats or Elo saved)."
+                : "Welcome back!",
+            isGuest ? RoatanVisualAssets.IslandGold : RoatanVisualAssets.PalmGreen);
+
+        List<MessageFrame> initFrames = new List<MessageFrame>
         {
             MessageFrameBuilder.ReadyConnectedFrame(),
             MessageFrameBuilder.CheckActiveMatchFrame(new RejoinSessionRequestDto
@@ -2112,18 +2238,22 @@ public class RoatanOnlineController : MonoBehaviour
             MessageFrameBuilder.GetPlayerRosterFrame(),
             MessageFrameBuilder.GetLeaderboardFrame(),
             MessageFrameBuilder.GetTeamLeaderboardFrame(),
-            MessageFrameBuilder.GetMyTeamFrame(),
-            MessageFrameBuilder.GetTeamsFrame(new GetTeamsRequestDto()),
-            MessageFrameBuilder.GetOpenTeamChallengesFrame(),
-            MessageFrameBuilder.GetChatHistoryFrame(new GetChatHistoryDto { ChannelType = SocialChatChannelType.Team, Limit = 60 }),
-            MessageFrameBuilder.GetChatHistoryFrame(new GetChatHistoryDto { ChannelType = SocialChatChannelType.Direct, Limit = 100 })
-        });
+            MessageFrameBuilder.GetTeamsFrame(new GetTeamsRequestDto())
+        };
+        if (!isGuest)
+        {
+            initFrames.Add(MessageFrameBuilder.GetMyTeamFrame());
+            initFrames.Add(MessageFrameBuilder.GetOpenTeamChallengesFrame());
+            initFrames.Add(MessageFrameBuilder.GetChatHistoryFrame(new GetChatHistoryDto { ChannelType = SocialChatChannelType.Team, Limit = 60 }));
+            initFrames.Add(MessageFrameBuilder.GetChatHistoryFrame(new GetChatHistoryDto { ChannelType = SocialChatChannelType.Direct, Limit = 100 }));
+        }
+        subscribedClient.AddToSendQueue(initFrames);
         RefreshHubProfileHeader(fallbackName);
         ShowSubView(hubView);
 
         // Automatically download & cache social profile photo (Google/Facebook) if we have an AvatarUrl without cached bytes yet
         UserDto user = subscribedClient?.User;
-        if (user != null && !string.IsNullOrWhiteSpace(user.AvatarUrl) && string.IsNullOrWhiteSpace(user.AvatarBase64))
+        if (!isGuest && user != null && !string.IsNullOrWhiteSpace(user.AvatarUrl) && string.IsNullOrWhiteSpace(user.AvatarBase64))
         {
             StartCoroutine(AdoptSocialPhotoCoroutine(user.AvatarUrl, silent: true));
         }
@@ -2143,19 +2273,73 @@ public class RoatanOnlineController : MonoBehaviour
     private void RefreshHubProfileHeader(string fallbackName = "Online Player")
     {
         UserDto user = subscribedClient?.User;
+        bool isGuest = IsCurrentUserGuest();
         string loginName = user != null && !string.IsNullOrWhiteSpace(user.Login) ? user.Login : fallbackName;
-        int elo = ResolveDisplayElo(user);
-        string rankBadge = RoatanRankTierHelper.FormatRichBadge(elo);
+
         if (hubWelcomeLabel != null)
         {
-            hubWelcomeLabel.text = $"{loginName}  <size=24>{rankBadge}</size>";
+            RectTransform welcomeRect = hubWelcomeLabel.GetComponent<RectTransform>();
+            if (isGuest)
+            {
+                if (welcomeRect != null)
+                {
+                    welcomeRect.anchoredPosition = new Vector2(-180f, 0f);
+                    welcomeRect.sizeDelta = new Vector2(384f, 84f);
+                }
+                hubWelcomeLabel.text = $"{loginName} <color=#F7C948>[Guest]</color>\n<size=19><color=#9FC5D0>Incognito • Casual Play</color></size>";
+            }
+            else
+            {
+                if (welcomeRect != null)
+                {
+                    welcomeRect.anchoredPosition = new Vector2(-148f, 0f);
+                    welcomeRect.sizeDelta = new Vector2(448f, 84f);
+                }
+                int elo = ResolveDisplayElo(user);
+                string rankBadge = RoatanRankTierHelper.FormatRichBadge(elo);
+                hubWelcomeLabel.text = $"{loginName}  <size=24>{rankBadge}</size>";
+            }
         }
+
+        if (hubProfileBtnObj != null) hubProfileBtnObj.SetActive(!isGuest);
+        if (hubSignOutBtnObj != null) hubSignOutBtnObj.SetActive(!isGuest);
+        if (hubGuestUpgradeBtnObj != null) hubGuestUpgradeBtnObj.SetActive(isGuest);
+        if (hubGuestExitBtnObj != null) hubGuestExitBtnObj.SetActive(isGuest);
+
+        RefreshQuickRankedButtonForAccountType();
+
         ApplyCircularAvatar(
             hubAvatarImg,
             hubAvatarInitialsLabel,
             user != null ? $"u_{user.Id}" : "local",
-            user?.AvatarBase64,
+            isGuest ? null : user?.AvatarBase64,
             loginName);
+    }
+
+    private void RefreshQuickRankedButtonForAccountType()
+    {
+        bool isGuest = IsCurrentUserGuest();
+        if (quickRankedBtnImg != null)
+        {
+            quickRankedBtnImg.color = isGuest
+                ? new Color(0.20f, 0.26f, 0.33f, 0.96f)
+                : RoatanVisualAssets.BrightGold;
+        }
+        if (quickRankedOutlineImg != null)
+        {
+            quickRankedOutlineImg.color = isGuest
+                ? new Color(0.55f, 0.62f, 0.70f, 0.45f)
+                : new Color(1f, 0.90f, 0.52f, 0.80f);
+        }
+        if (quickRankedLabel != null)
+        {
+            quickRankedLabel.text = isGuest
+                ? $"{RoatanLocalization.T("quick_ranked")}  <size=22><color=#F7C948>[Account Required]</color></size>"
+                : RoatanLocalization.T("quick_ranked");
+            quickRankedLabel.color = isGuest
+                ? new Color(0.76f, 0.84f, 0.90f, 0.95f)
+                : new Color(0.06f, 0.10f, 0.14f, 1f);
+        }
     }
 
     private void OnGetInfoProfileResponse(ResponseObjectDto<InfoProfileDto> dto)
@@ -2274,7 +2458,7 @@ public class RoatanOnlineController : MonoBehaviour
             profileModal.transform.SetAsLastSibling();
             profileModal.SetActive(true);
         }
-        if (EnsureConnectedForRequest())
+        if (!IsCurrentUserGuest() && EnsureConnectedForRequest())
         {
             subscribedClient.AddToSendQueue(MessageFrameBuilder.GetInfoProfileFrame());
         }
@@ -2284,31 +2468,51 @@ public class RoatanOnlineController : MonoBehaviour
     {
         UserDto user = subscribedClient?.User;
         if (user == null) return;
+        bool isGuest = IsCurrentUserGuest();
 
-        ApplyCircularAvatar(profileModalAvatarImg, profileModalAvatarInitials, $"u_{user.Id}", user.AvatarBase64, user.Login);
-        if (profileModalNameLabel != null) profileModalNameLabel.text = user.Login;
-        if (profileModalEmailLabel != null) profileModalEmailLabel.text = string.IsNullOrWhiteSpace(user.Email) ? "No email on file" : user.Email;
+        ApplyCircularAvatar(profileModalAvatarImg, profileModalAvatarInitials, $"u_{user.Id}", isGuest ? null : user.AvatarBase64, user.Login);
+        if (profileModalNameLabel != null)
+        {
+            profileModalNameLabel.text = isGuest ? $"{user.Login} <color=#F7C948>[Guest]</color>" : user.Login;
+        }
+        if (profileModalEmailLabel != null)
+        {
+            profileModalEmailLabel.text = isGuest
+                ? "Incognito Guest Session • Temporary"
+                : (string.IsNullOrWhiteSpace(user.Email) ? "No email on file" : user.Email);
+        }
 
         string provider = string.IsNullOrWhiteSpace(user.AuthProvider) ? "Email" : user.AuthProvider;
         if (profileModalProviderBadge != null)
         {
-            profileModalProviderBadge.text = $"Signed in with {provider}";
+            profileModalProviderBadge.text = isGuest ? "Incognito Guest Mode" : $"Signed in with {provider}";
         }
 
         if (profileModalStatsLabel != null)
         {
-            int elo = ResolveDisplayElo(user);
-            string rankBadge = RoatanRankTierHelper.FormatRichBadge(elo);
-            int wins = user.Wins > 0 || user.Losses > 0 ? user.Wins : (stats != null ? stats.NumberOfGameWon : 0);
-            int losses = user.Wins > 0 || user.Losses > 0 ? user.Losses : (stats != null ? stats.NumberOfGameLost : 0);
-            string accStr = user.TotalMoves > 0 ? $"{user.AccuracyPercent:0.#}%" : "—";
-            string speedStr = user.AverageTurnSeconds > 0.01 ? $"{user.AverageTurnSeconds:0.0}s" : "—";
-            profileModalStatsLabel.text = $"{rankBadge} Elo\n<size=22>W/L: {wins}-{losses}  •  Acc: {accStr}  •  Assists: {user.WinAssists}  •  Avg: {speedStr}</size>";
+            if (isGuest)
+            {
+                profileModalStatsLabel.text = $"<color=#F7C948>Ranked Stats Disabled in Guest Mode</color>\n<size=20><color=#CBE6EE>{GuestIncognitoPromptMessage}</color></size>";
+            }
+            else
+            {
+                int elo = ResolveDisplayElo(user);
+                string rankBadge = RoatanRankTierHelper.FormatRichBadge(elo);
+                int wins = user.Wins > 0 || user.Losses > 0 ? user.Wins : (stats != null ? stats.NumberOfGameWon : 0);
+                int losses = user.Wins > 0 || user.Losses > 0 ? user.Losses : (stats != null ? stats.NumberOfGameLost : 0);
+                string accStr = user.TotalMoves > 0 ? $"{user.AccuracyPercent:0.#}%" : "—";
+                string speedStr = user.AverageTurnSeconds > 0.01 ? $"{user.AverageTurnSeconds:0.0}s" : "—";
+                profileModalStatsLabel.text = $"{rankBadge} Elo\n<size=22>W/L: {wins}-{losses}  •  Acc: {accStr}  •  Assists: {user.WinAssists}  •  Avg: {speedStr}</size>";
+            }
         }
+
+        if (profileChangePhotoBtnObj != null) profileChangePhotoBtnObj.SetActive(!isGuest);
+        if (profileDeleteAccountBtnObj != null) profileDeleteAccountBtnObj.SetActive(!isGuest);
+        if (profileGuestUpgradeBtnObj != null) profileGuestUpgradeBtnObj.SetActive(isGuest);
 
         if (profileAdoptSocialBtn != null)
         {
-            bool hasSocialPhoto = !string.IsNullOrWhiteSpace(user.AvatarUrl);
+            bool hasSocialPhoto = !isGuest && !string.IsNullOrWhiteSpace(user.AvatarUrl);
             profileAdoptSocialBtn.gameObject.SetActive(hasSocialPhoto);
         }
     }
@@ -3818,10 +4022,18 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (!local.IsRankedApplied)
         {
-            onlineEndEloBreakdownTitle.text = $"<color={tierHex}>[{tierName}]</color>  •  {local.NewElo} Elo (Unranked)";
-            onlineEndEloBreakdownBody.text = string.IsNullOrEmpty(teamLine)
-                ? "Online matches with 2+ real players update Elo ratings."
-                : $"Online matches with 2+ real players update Elo ratings.\n{teamLine}";
+            if (IsCurrentUserGuest())
+            {
+                onlineEndEloBreakdownTitle.text = "<color=#F7C948>[GUEST]</color>  •  Unranked Casual Match";
+                onlineEndEloBreakdownBody.text = GuestIncognitoPromptMessage;
+            }
+            else
+            {
+                onlineEndEloBreakdownTitle.text = $"<color={tierHex}>[{tierName}]</color>  •  {local.NewElo} Elo (Unranked)";
+                onlineEndEloBreakdownBody.text = string.IsNullOrEmpty(teamLine)
+                    ? "Online matches with 2+ real registered players update Elo ratings."
+                    : $"Online matches with 2+ real registered players update Elo ratings.\n{teamLine}";
+            }
             onlineEndEloBreakdownCard.SetActive(true);
             return;
         }
@@ -4700,7 +4912,7 @@ public class RoatanOnlineController : MonoBehaviour
         authView = CreateStretchPanel(parent, "AuthView", Color.clear);
 
         // High-Contrast Enlarged Sign In / Create Account Modal Card with Gold Frame
-        GameObject formCard = CreateCard(authView.transform, "AuthFormCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, -8f), new Vector2(968f, 1384f));
+        GameObject formCard = CreateCard(authView.transform, "AuthFormCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, -12f), new Vector2(968f, 1516f));
         CreateOutline(formCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.90f));
 
         Button tabIn = CreatePillButton(formCard.transform, "TabSignIn", "Sign In", RoatanVisualAssets.DarkTealButton, new Vector2(-224f, 616f), new Vector2(436f, 86f), 33, () => SelectAuthTab(true));
@@ -4774,17 +4986,27 @@ public class RoatanOnlineController : MonoBehaviour
         registerSubmitLabel = registerSubmitButton.GetComponentInChildren<TMP_Text>();
 
         // Social Sign-In Buttons (Full-Width Continue with Google & Continue with Facebook)
-        CreateText(formCard.transform, "SocialDivider", "────────   OR CONTINUE WITH   ────────", 23, FontStyles.Bold, new Color(0.76f, 0.88f, 0.92f), new Vector2(0f, -310f), new Vector2(880f, 38f));
+        CreateText(formCard.transform, "SocialDivider", "────────   OR CONTINUE WITH   ────────", 23, FontStyles.Bold, new Color(0.76f, 0.88f, 0.92f), new Vector2(0f, -302f), new Vector2(880f, 38f));
 
-        googleAuthButton = CreatePillButton(formCard.transform, "BtnGoogleAuth", "", new Color(0.98f, 0.98f, 0.99f, 1f), new Vector2(0f, -416f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Google"));
+        googleAuthButton = CreatePillButton(formCard.transform, "BtnGoogleAuth", "", new Color(0.98f, 0.98f, 0.99f, 1f), new Vector2(0f, -396f), new Vector2(880f, 92f), 31, () => SubmitSocialAuth("Google"));
         CreateIcon(googleAuthButton.transform, "GoogleIcon", RoatanVisualAssets.IconGoogleSprite, Color.white, new Vector2(-196f, 0f), new Vector2(44f, 44f));
         TMP_Text googleLbl = CreateText(googleAuthButton.transform, "GoogleTxt", "Continue with Google", 32, FontStyles.Bold, new Color(0.08f, 0.11f, 0.15f, 1f), new Vector2(28f, 0f), new Vector2(440f, 64f));
         googleLbl.raycastTarget = false;
 
-        facebookAuthButton = CreatePillButton(formCard.transform, "BtnFacebookAuth", "", new Color(0.094f, 0.467f, 0.949f, 1f), new Vector2(0f, -536f), new Vector2(880f, 98f), 31, () => SubmitSocialAuth("Facebook"));
+        facebookAuthButton = CreatePillButton(formCard.transform, "BtnFacebookAuth", "", new Color(0.094f, 0.467f, 0.949f, 1f), new Vector2(0f, -504f), new Vector2(880f, 92f), 31, () => SubmitSocialAuth("Facebook"));
         CreateIcon(facebookAuthButton.transform, "FacebookIcon", RoatanVisualAssets.IconFacebookSprite, Color.white, new Vector2(-212f, 0f), new Vector2(44f, 44f));
         TMP_Text fbLbl = CreateText(facebookAuthButton.transform, "FacebookTxt", "Continue with Facebook", 32, FontStyles.Bold, Color.white, new Vector2(28f, 0f), new Vector2(460f, 64f));
         fbLbl.raycastTarget = false;
+
+        // Prominent High-Contrast "Continue as Guest" Button + Incognito Subtitle
+        guestAuthButton = CreatePillButton(formCard.transform, "BtnGuestAuth", "", RoatanVisualAssets.BrightGold, new Vector2(0f, -622f), new Vector2(880f, 96f), 32, SubmitGuestLogin);
+        CreateOutline(guestAuthButton.transform, new Color(1f, 0.92f, 0.62f, 0.92f));
+        CreateIcon(guestAuthButton.transform, "GuestUserIcon", RoatanVisualAssets.IconUserSprite, new Color(0.06f, 0.10f, 0.15f, 1f), new Vector2(-186f, 0f), new Vector2(40f, 40f));
+        TMP_Text guestLbl = CreateText(guestAuthButton.transform, "GuestTxt", "Continue as Guest", 33, FontStyles.Bold, new Color(0.06f, 0.10f, 0.15f, 1f), new Vector2(24f, 0f), new Vector2(420f, 62f));
+        guestLbl.raycastTarget = false;
+
+        TMP_Text guestSubtitle = CreateText(formCard.transform, "GuestSubtitle", "Instant play • No progress or ranking saved", 21, FontStyles.Italic, new Color(0.79f, 0.91f, 0.95f, 0.95f), new Vector2(0f, -692f), new Vector2(880f, 36f));
+        guestSubtitle.raycastTarget = false;
 
         UpdatePasswordChecklist(string.Empty);
         SelectAuthTab(isSignIn: true);
@@ -4813,14 +5035,27 @@ public class RoatanOnlineController : MonoBehaviour
 
         hubWelcomeLabel = CreateText(profileBar.transform, "HubWelcome", "Online Player", 27, FontStyles.Bold, Color.white, new Vector2(-148f, 0f), new Vector2(448f, 84f));
         hubWelcomeLabel.alignment = TextAlignmentOptions.MidlineLeft;
-        CreatePillButton(profileBar.transform, "BtnOpenProfile", "Profile", RoatanVisualAssets.BrightLagoon, new Vector2(174f, 0f), new Vector2(174f, 70f), 26, OpenProfileModal);
+        Button profileBtn = CreatePillButton(profileBar.transform, "BtnOpenProfile", "Profile", RoatanVisualAssets.BrightLagoon, new Vector2(174f, 0f), new Vector2(174f, 70f), 26, OpenProfileModal);
+        hubProfileBtnObj = profileBtn.gameObject;
         Button outBtn = CreatePillButton(profileBar.transform, "BtnSignOut", "Sign Out", new Color(0.76f, 0.16f, 0.18f, 1f), new Vector2(372f, 0f), new Vector2(198f, 70f), 26, SubmitLogout);
+        hubSignOutBtnObj = outBtn.gameObject;
         signOutBtnLabel = outBtn.GetComponentInChildren<TMP_Text>();
 
+        // Guest-only Upgrade ("Sign Up / Sign In") + "Exit Guest" Controls (shown instead of Sign Out when in Guest Mode)
+        Button guestUpgradeBtn = CreatePillButton(profileBar.transform, "BtnGuestUpgrade", "Sign Up / Sign In", RoatanVisualAssets.VibrantGreen, new Vector2(150f, 0f), new Vector2(252f, 70f), 23, () => UpgradeGuestToAccount(openRegisterTab: true));
+        CreateOutline(guestUpgradeBtn.transform, new Color(0.45f, 0.94f, 0.64f, 0.65f));
+        hubGuestUpgradeBtnObj = guestUpgradeBtn.gameObject;
+        hubGuestUpgradeBtnObj.SetActive(false);
+
+        Button guestExitBtn = CreatePillButton(profileBar.transform, "BtnExitGuest", "Exit Guest", new Color(0.76f, 0.16f, 0.18f, 1f), new Vector2(380f, 0f), new Vector2(182f, 70f), 23, SubmitLogout);
+        hubGuestExitBtnObj = guestExitBtn.gameObject;
+        hubGuestExitBtnObj.SetActive(false);
+
         // Full-Width Tall Gold Quick Ranked Match Button
-        Button rankedBtn = CreatePillButton(hubView.transform, "BtnQuickRanked", "Quick Ranked Match", RoatanVisualAssets.BrightGold, new Vector2(0f, 590f), new Vector2(972f, 94f), 38, RequestQuickRanked);
-        CreateOutline(rankedBtn.transform, new Color(1f, 0.90f, 0.52f, 0.80f));
-        quickRankedLabel = rankedBtn.GetComponentInChildren<TMP_Text>();
+        quickRankedBtn = CreatePillButton(hubView.transform, "BtnQuickRanked", "Quick Ranked Match", RoatanVisualAssets.BrightGold, new Vector2(0f, 590f), new Vector2(972f, 94f), 38, RequestQuickRanked);
+        quickRankedBtnImg = quickRankedBtn.GetComponent<Image>();
+        quickRankedOutlineImg = CreateOutline(quickRankedBtn.transform, new Color(1f, 0.90f, 0.52f, 0.80f));
+        quickRankedLabel = quickRankedBtn.GetComponentInChildren<TMP_Text>();
         quickRankedLabel.color = new Color(0.06f, 0.10f, 0.14f, 1f);
 
         // Enlarged Create Table Card (with Mode Pills, Host Timers & Bot Speed, Sliders Icon & Private Table Code Row)
@@ -6422,6 +6657,7 @@ public class RoatanOnlineController : MonoBehaviour
         CreateIcon(changePhotoBtn.transform, "CamIco", RoatanVisualAssets.IconCameraSprite, Color.white, new Vector2(-152f, 0f), new Vector2(40f, 40f));
         TMP_Text cpLbl = CreateText(changePhotoBtn.transform, "CamTxt", "Change Photo", 31, FontStyles.Bold, Color.white, new Vector2(24f, 0f), new Vector2(360f, 56f));
         cpLbl.raycastTarget = false;
+        profileChangePhotoBtnObj = changePhotoBtn.gameObject;
 
         profileAdoptSocialBtn = CreatePillButton(card.transform, "BtnAdoptSocialPhoto", "Adopt Social Photo", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -278f), new Vector2(740f, 84f), 28, () =>
         {
@@ -6434,11 +6670,18 @@ public class RoatanOnlineController : MonoBehaviour
         });
         profileAdoptSocialBtn.gameObject.SetActive(false);
 
+        // Tall Green Sign Up / Sign In CTA shown only for Guest sessions
+        Button profileGuestUpgradeBtn = CreatePillButton(card.transform, "BtnProfileGuestUpgrade", "Sign Up / Sign In", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -242f), new Vector2(740f, 96f), 32, () => UpgradeGuestToAccount(openRegisterTab: true));
+        CreateOutline(profileGuestUpgradeBtn.transform, new Color(0.45f, 0.94f, 0.64f, 0.65f));
+        profileGuestUpgradeBtnObj = profileGuestUpgradeBtn.gameObject;
+        profileGuestUpgradeBtnObj.SetActive(false);
+
         // Tall Red Delete Account Button with Trash Icon
         Button delBtn = CreatePillButton(card.transform, "BtnDeleteAccount", "", new Color(0.74f, 0.16f, 0.18f, 1f), new Vector2(0f, -396f), new Vector2(740f, 88f), 29, OpenDeleteAccountModal);
         CreateIcon(delBtn.transform, "TrashIco", RoatanVisualAssets.IconTrashSprite, Color.white, new Vector2(-160f, 0f), new Vector2(38f, 38f));
         TMP_Text delLbl = CreateText(delBtn.transform, "DelTxt", "Delete Account", 30, FontStyles.Bold, Color.white, new Vector2(24f, 0f), new Vector2(360f, 54f));
         delLbl.raycastTarget = false;
+        profileDeleteAccountBtnObj = delBtn.gameObject;
 
         CreatePillButton(card.transform, "BtnProfileDone", "Close", RoatanVisualAssets.InactiveSlate, new Vector2(0f, -504f), new Vector2(480f, 78f), 29, () =>
         {
@@ -6473,17 +6716,50 @@ public class RoatanOnlineController : MonoBehaviour
         deleteAccountModal.SetActive(false);
     }
 
+    private void BuildGuestGateModal(Transform safeRoot)
+    {
+        guestGateModal = CreateStretchPanel(safeRoot, "GuestGateModal", new Color(0f, 0f, 0f, 0.78f));
+        GameObject card = CreateCard(guestGateModal.transform, "GuestGateCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(880f, 610f));
+        CreateOutline(card.transform, new Color(0.95f, 0.74f, 0.24f, 0.90f));
+
+        CreateText(card.transform, "GuestGateTitle", "GUEST MODE • INCOGNITO", 36, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 224f), new Vector2(800f, 54f));
+        guestGateModalBody = CreateText(card.transform, "GuestGateBody", GuestIncognitoPromptMessage, 25, FontStyles.Normal, new Color(0.88f, 0.96f, 0.98f), new Vector2(0f, 108f), new Vector2(800f, 130f));
+
+        Button createBtn = CreatePillButton(card.transform, "BtnGuestGateCreate", "Create Account", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -26f), new Vector2(680f, 86f), 30, () => UpgradeGuestToAccount(openRegisterTab: true));
+        CreateOutline(createBtn.transform, new Color(0.45f, 0.94f, 0.64f, 0.65f));
+
+        CreatePillButton(card.transform, "BtnGuestGateSignIn", "Sign In", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -130f), new Vector2(680f, 80f), 28, () => UpgradeGuestToAccount(openRegisterTab: false));
+
+        CreatePillButton(card.transform, "BtnGuestGateDismiss", "Keep Playing as Guest", RoatanVisualAssets.InactiveSlate, new Vector2(0f, -230f), new Vector2(480f, 72f), 25, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            guestGateModal.SetActive(false);
+        });
+
+        guestGateModal.SetActive(false);
+    }
+
     // ==================== HELPERS ====================
 
     private void ShowSubView(GameObject target)
     {
         bool enteringGame = target == onlineGameView;
-        authView.SetActive(target == authView);
+        bool onAuthView = target == authView;
+        authView.SetActive(onAuthView);
         hubView.SetActive(target == hubView);
         lobbyView.SetActive(target == lobbyView);
         onlineGameView.SetActive(enteringGame);
-        if (onlineTopConnBadgeObj != null) onlineTopConnBadgeObj.SetActive(!enteringGame);
-        if (onlineEditServerBtnObj != null) onlineEditServerBtnObj.SetActive(!enteringGame);
+        if (onlineTopConnBadgeObj != null)
+        {
+            onlineTopConnBadgeObj.SetActive(!enteringGame);
+            RectTransform badgeRect = onlineTopConnBadgeObj.GetComponent<RectTransform>();
+            if (badgeRect != null)
+            {
+                badgeRect.anchoredPosition = onAuthView ? new Vector2(246f, 0f) : new Vector2(368f, 0f);
+            }
+        }
+        // Keep Online Lobby & Table Waiting Room top bar clean by hiding the Edit / Settings shortcut outside Auth & live match
+        if (onlineEditServerBtnObj != null) onlineEditServerBtnObj.SetActive(onAuthView);
         if (onlineMatchSettingsBtnObj != null) onlineMatchSettingsBtnObj.SetActive(enteringGame);
         if (onlineMatchSfxBtnObj != null) onlineMatchSfxBtnObj.SetActive(enteringGame);
         if (onlineTableTalkBtn != null) onlineTableTalkBtn.gameObject.SetActive(enteringGame && !isSpectatingMatch);
@@ -6642,6 +6918,8 @@ public class RoatanOnlineController : MonoBehaviour
                 return "You are already seated at a table.";
             case ErrorTypes.CreationLobbyFailed:
                 return "You already host an active table.";
+            case ErrorTypes.GuestActionNotAllowed:
+                return GuestIncognitoPromptMessage;
             default:
                 return fallback;
         }
@@ -6862,8 +7140,21 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void BuildNoTeamHubUI()
     {
+        bool isGuest = IsCurrentUserGuest();
+
+        if (isGuest)
+        {
+            GameObject guestNotice = CreateCard(teamsContentRoot, "GuestTeamsNoticeCard", new Color(0.11f, 0.24f, 0.30f, 0.98f), Vector2.zero, new Vector2(900f, 188f));
+            guestNotice.AddComponent<LayoutElement>().preferredHeight = 188f;
+            CreateOutline(guestNotice.transform, new Color(0.95f, 0.74f, 0.24f, 0.85f));
+            CreateText(guestNotice.transform, "GuestNoticeHdr", "GUEST MODE • TEAMS LOCKED", 24, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 58f), new Vector2(844f, 36f)).alignment = TextAlignmentOptions.MidlineLeft;
+            CreateText(guestNotice.transform, "GuestNoticeBody", GuestIncognitoPromptMessage, 21, FontStyles.Normal, new Color(0.88f, 0.96f, 0.98f), new Vector2(0f, 6f), new Vector2(844f, 54f)).alignment = TextAlignmentOptions.MidlineLeft;
+            CreatePillButton(guestNotice.transform, "BtnGuestTeamsUpgrade", "Sign Up / Sign In", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -54f), new Vector2(520f, 56f), 24, () => UpgradeGuestToAccount(openRegisterTab: true));
+            spawnedTeamSectionObjs.Add(guestNotice);
+        }
+
         // 1. Pending Team Invites Banner (Accept / Decline)
-        List<TeamInviteDto> invites = GetPendingTeamInvites();
+        List<TeamInviteDto> invites = isGuest ? new List<TeamInviteDto>() : GetPendingTeamInvites();
         if (invites.Count > 0)
         {
             GameObject invHdr = CreateCard(teamsContentRoot, "PendingInvitesHdr", new Color(0.11f, 0.30f, 0.34f, 0.96f), Vector2.zero, new Vector2(860f, 44f));
@@ -6908,55 +7199,70 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         // 2. Enlarged Create Team Form Card
-        GameObject createCard = CreateCard(teamsContentRoot, "CreateTeamCard", new Color(0.07f, 0.20f, 0.28f, 0.97f), Vector2.zero, new Vector2(900f, 404f));
+        GameObject createCard = CreateCard(teamsContentRoot, "CreateTeamCard", isGuest ? new Color(0.06f, 0.14f, 0.20f, 0.86f) : new Color(0.07f, 0.20f, 0.28f, 0.97f), Vector2.zero, new Vector2(900f, 404f));
         createCard.AddComponent<LayoutElement>().preferredHeight = 404f;
-        CreateOutline(createCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.65f));
+        CreateOutline(createCard.transform, isGuest ? new Color(0.46f, 0.54f, 0.62f, 0.45f) : new Color(0.95f, 0.74f, 0.24f, 0.65f));
 
-        CreateIcon(createCard.transform, "CreateShieldIco", RoatanVisualAssets.IconShieldSprite, RoatanVisualAssets.BrightGold, new Vector2(-410f, 166f), new Vector2(34f, 34f));
-        CreateText(createCard.transform, "CreateTeamHdr", "CREATE A TEAM / CREW", 27, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(18f, 166f), new Vector2(812f, 40f)).alignment = TextAlignmentOptions.MidlineLeft;
+        CreateIcon(createCard.transform, "CreateShieldIco", RoatanVisualAssets.IconShieldSprite, isGuest ? new Color(0.62f, 0.70f, 0.76f) : RoatanVisualAssets.BrightGold, new Vector2(-410f, 166f), new Vector2(34f, 34f));
+        CreateText(createCard.transform, "CreateTeamHdr", isGuest ? "CREATE A TEAM / CREW  [ACCOUNT REQUIRED]" : "CREATE A TEAM / CREW", 26, FontStyles.Bold, isGuest ? new Color(0.74f, 0.82f, 0.88f) : RoatanVisualAssets.BrightGold, new Vector2(18f, 166f), new Vector2(812f, 40f)).alignment = TextAlignmentOptions.MidlineLeft;
 
         TMP_InputField nameInput = CreateInputField(createCard.transform, "CreateTeamName", "Team Name (3-24 chars)", createTeamNameDraft, new Vector2(-128f, 96f), new Vector2(600f, 68f));
+        nameInput.interactable = !isGuest;
         nameInput.onValueChanged.AddListener(v => createTeamNameDraft = v);
 
         TMP_InputField tagInput = CreateInputField(createCard.transform, "CreateTeamTag", "TAG (3-4)", createTeamTagDraft, new Vector2(310f, 96f), new Vector2(246f, 68f));
         tagInput.characterLimit = 4;
+        tagInput.interactable = !isGuest;
         tagInput.onValueChanged.AddListener(v => createTeamTagDraft = v);
 
         // Enlarged Join Policy toggle pills (Open vs Approval Required)
         Color activeBlue = RoatanVisualAssets.BrightLagoon;
         Color inactiveDark = RoatanVisualAssets.InactiveSlate;
-        CreatePillButton(createCard.transform, "BtnPolicyOpen", "Open Join", createTeamJoinPolicy == TeamJoinPolicy.Open ? activeBlue : inactiveDark, new Vector2(-220f, 12f), new Vector2(420f, 64f), 25, () =>
+        Button policyOpenBtn = CreatePillButton(createCard.transform, "BtnPolicyOpen", "Open Join", (!isGuest && createTeamJoinPolicy == TeamJoinPolicy.Open) ? activeBlue : inactiveDark, new Vector2(-220f, 12f), new Vector2(420f, 64f), 25, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
+            if (isGuest) { ShowGuestUpgradePrompt(); return; }
             createTeamJoinPolicy = TeamJoinPolicy.Open;
             RefreshTeamsTabUI();
         });
-        CreatePillButton(createCard.transform, "BtnPolicyApproval", "Approval Required", createTeamJoinPolicy == TeamJoinPolicy.ApprovalRequired ? activeBlue : inactiveDark, new Vector2(220f, 12f), new Vector2(420f, 64f), 24, () =>
+        policyOpenBtn.interactable = !isGuest;
+        Button policyAppBtn = CreatePillButton(createCard.transform, "BtnPolicyApproval", "Approval Required", (!isGuest && createTeamJoinPolicy == TeamJoinPolicy.ApprovalRequired) ? activeBlue : inactiveDark, new Vector2(220f, 12f), new Vector2(420f, 64f), 24, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
+            if (isGuest) { ShowGuestUpgradePrompt(); return; }
             createTeamJoinPolicy = TeamJoinPolicy.ApprovalRequired;
             RefreshTeamsTabUI();
         });
+        policyAppBtn.interactable = !isGuest;
 
         // Enlarged Min Elo & Activity Requirement selector dropdown buttons
         int selectedMinElo = TeamMinEloOptions[Mathf.Clamp(createTeamMinEloIndex, 0, TeamMinEloOptions.Length - 1)];
-        CreatePillButton(createCard.transform, "BtnCreateMinElo", $"Min Elo: {FormatMinEloOptionLabel(selectedMinElo)}  ▾", RoatanVisualAssets.DarkTealButton, new Vector2(-220f, -66f), new Vector2(420f, 62f), 22, () =>
+        Button minEloBtn = CreatePillButton(createCard.transform, "BtnCreateMinElo", $"Min Elo: {FormatMinEloOptionLabel(selectedMinElo)}  ▾", isGuest ? inactiveDark : RoatanVisualAssets.DarkTealButton, new Vector2(-220f, -66f), new Vector2(420f, 62f), 22, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
+            if (isGuest) { ShowGuestUpgradePrompt(); return; }
             createTeamMinEloIndex = (createTeamMinEloIndex + 1) % TeamMinEloOptions.Length;
             RefreshTeamsTabUI();
         });
-        CreatePillButton(createCard.transform, "BtnCreateActivity", $"Activity: {createTeamActivityReq.GetDisplayName()}  ▾", RoatanVisualAssets.DarkTealButton, new Vector2(220f, -66f), new Vector2(420f, 62f), 22, () =>
+        minEloBtn.interactable = !isGuest;
+        Button actBtn = CreatePillButton(createCard.transform, "BtnCreateActivity", $"Activity: {createTeamActivityReq.GetDisplayName()}  ▾", isGuest ? inactiveDark : RoatanVisualAssets.DarkTealButton, new Vector2(220f, -66f), new Vector2(420f, 62f), 22, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
+            if (isGuest) { ShowGuestUpgradePrompt(); return; }
             createTeamActivityReq = (TeamActivityRequirement)(((int)createTeamActivityReq + 1) % 3);
             RefreshTeamsTabUI();
         });
+        actBtn.interactable = !isGuest;
 
-        // Full-Width Green Create Team CTA Button
-        CreatePillButton(createCard.transform, "BtnSubmitCreateTeam", "Create Team (Starts at 1000 Elo)", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -150f), new Vector2(860f, 76f), 27, () =>
+        // Full-Width Green Create Team CTA Button (gated for Guests with non-blocking upgrade prompt)
+        CreatePillButton(createCard.transform, "BtnSubmitCreateTeam", isGuest ? "Create Team (Account Required)" : "Create Team (Starts at 1000 Elo)", isGuest ? new Color(0.24f, 0.28f, 0.34f, 0.95f) : RoatanVisualAssets.VibrantGreen, new Vector2(0f, -150f), new Vector2(860f, 76f), 27, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
+            if (IsCurrentUserGuest())
+            {
+                ShowGuestUpgradePrompt();
+                return;
+            }
             if (!EnsureConnectedForRequest()) return;
             subscribedClient.AddToSendQueue(MessageFrameBuilder.CreateTeamFrame(new CreateTeamDto
             {
@@ -6996,7 +7302,7 @@ public class RoatanOnlineController : MonoBehaviour
         foreach (TeamInfoDto team in teams)
         {
             TeamInfoDto capturedTeam = team;
-            bool canJoin = team.MeetsRequirements;
+            bool canJoin = !isGuest && team.MeetsRequirements;
             float rowHeight = canJoin ? 158f : 184f;
             GameObject row = CreateCard(teamsContentRoot, $"TeamRow_{team.Id}", new Color(0.07f, 0.21f, 0.28f, 0.97f), Vector2.zero, new Vector2(900f, rowHeight));
             row.AddComponent<LayoutElement>().preferredHeight = rowHeight;
@@ -7008,25 +7314,31 @@ public class RoatanOnlineController : MonoBehaviour
             CreateText(row.transform, "TMeta", $"Capt: {team.CaptainUsername}  •  {team.MemberCount}/{team.MaxMembers}  •  W/L: {team.TeamWins}-{team.TeamLosses}  •  Avg: {team.AverageMemberElo}", 20, FontStyles.Normal, new Color(0.86f, 0.95f, 0.98f), new Vector2(-118f, topY - 40f), new Vector2(616f, 32f)).alignment = TextAlignmentOptions.MidlineLeft;
             CreateText(row.transform, "TReqs", $"{team.JoinPolicy.GetDisplayName()}  •  Min: {FormatMinEloOptionLabel(team.MinElo)}  •  {team.ActivityRequirement.GetDisplayName()}", 19, FontStyles.Italic, RoatanVisualAssets.IslandGold, new Vector2(-118f, topY - 76f), new Vector2(616f, 30f)).alignment = TextAlignmentOptions.MidlineLeft;
 
-            if (!canJoin && !string.IsNullOrWhiteSpace(team.DisqualifyReason))
+            string disqReason = isGuest ? "Account required to join Teams" : team.DisqualifyReason;
+            if (!canJoin && !string.IsNullOrWhiteSpace(disqReason))
             {
-                CreateText(row.transform, "TDisq", $"✗ {team.DisqualifyReason}", 19, FontStyles.Bold, RoatanVisualAssets.SunsetCoral, new Vector2(-118f, topY - 110f), new Vector2(616f, 32f)).alignment = TextAlignmentOptions.MidlineLeft;
+                CreateText(row.transform, "TDisq", $"✗ {disqReason}", 19, FontStyles.Bold, RoatanVisualAssets.SunsetCoral, new Vector2(-118f, topY - 110f), new Vector2(616f, 32f)).alignment = TextAlignmentOptions.MidlineLeft;
             }
 
-            string actionLabel = team.JoinPolicy == TeamJoinPolicy.ApprovalRequired ? "Request" : "Join";
+            string actionLabel = isGuest ? "Sign Up" : (team.JoinPolicy == TeamJoinPolicy.ApprovalRequired ? "Request" : "Join");
             Color btnColor = canJoin
                 ? (team.JoinPolicy == TeamJoinPolicy.ApprovalRequired ? RoatanVisualAssets.BrightLagoon : RoatanVisualAssets.VibrantGreen)
                 : new Color(0.28f, 0.24f, 0.26f, 0.90f);
             Button joinBtn = CreatePillButton(row.transform, "BtnJoinTeam", actionLabel, btnColor, new Vector2(320f, 0f), new Vector2(216f, 76f), 25, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
+                if (IsCurrentUserGuest())
+                {
+                    ShowGuestUpgradePrompt();
+                    return;
+                }
                 if (!EnsureConnectedForRequest()) return;
                 subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinOrRequestTeamFrame(new JoinOrRequestTeamDto
                 {
                     TeamId = capturedTeam.Id
                 }));
             });
-            joinBtn.interactable = canJoin;
+            joinBtn.interactable = canJoin || isGuest;
 
             spawnedTeamSectionObjs.Add(row);
         }
@@ -7615,6 +7927,21 @@ public class RoatanOnlineController : MonoBehaviour
         LeaderboardEntryDto selfEntry = latestLeaderboard?.LocalPlayerEntry;
         UserDto localUser = subscribedClient?.User;
 
+        if (IsCurrentUserGuest() && localUser != null)
+        {
+            if (leaderboardSelfRankLabel != null) leaderboardSelfRankLabel.text = "—";
+            if (leaderboardSelfNameTierLabel != null)
+            {
+                leaderboardSelfNameTierLabel.text = $"{localUser.Login} <color=#F7C948>[Guest]</color>\n<size=19><color=#9FC5D0>Incognito • Excluded from Leaderboard</color></size>";
+            }
+            if (leaderboardSelfStatsLabel != null)
+            {
+                leaderboardSelfStatsLabel.text = "<b>Unranked</b>\n<size=18><color=#F7C948>Create account to earn Elo</color></size>";
+            }
+            ApplyCircularAvatar(leaderboardSelfAvatarImg, leaderboardSelfAvatarInitials, $"lb_self_{localUser.Id}", null, localUser.Login);
+            return;
+        }
+
         if (selfEntry != null)
         {
             string tierHex = string.IsNullOrWhiteSpace(selfEntry.TierColorHex) ? selfEntry.Tier.GetBadgeColorHex() : selfEntry.TierColorHex;
@@ -7796,6 +8123,16 @@ public class RoatanOnlineController : MonoBehaviour
         if (teamLeaderboardSelfCard == null) return;
 
         TeamLeaderboardEntryDto mine = latestTeamLeaderboard?.MyTeamEntry;
+        if (IsCurrentUserGuest())
+        {
+            if (teamLeaderboardSelfRankLabel != null) teamLeaderboardSelfRankLabel.text = "—";
+            if (teamLeaderboardSelfNameTierLabel != null)
+            {
+                teamLeaderboardSelfNameTierLabel.text = "Guest Mode is incognito — Create an account to join Teams and climb the Crew Leaderboard!";
+            }
+            if (teamLeaderboardSelfStatsLabel != null) teamLeaderboardSelfStatsLabel.text = "Guest";
+            return;
+        }
         if (mine != null)
         {
             string tierHex = string.IsNullOrWhiteSpace(mine.TierColorHex) ? mine.TeamRankTier.GetBadgeColorHex() : mine.TierColorHex;
@@ -9030,7 +9367,9 @@ public class RoatanOnlineController : MonoBehaviour
         ApplyCircularAvatar(avImg, avInit, $"roster_{player.UserId}", player.AvatarBase64, player.Username);
 
         string youSuffix = player.UserId == selfId ? " (You)" : string.Empty;
-        string rosterRankBadge = RoatanRankTierHelper.FormatRichBadge(ResolveDisplayElo(player.Elo));
+        string rosterRankBadge = player.IsGuest
+            ? "<color=#F7C948>[Guest]</color>"
+            : RoatanRankTierHelper.FormatRichBadge(ResolveDisplayElo(player.Elo));
         CreateText(row.transform, "PName", $"{player.Username}{youSuffix}  <size=21>{rosterRankBadge}</size>", 25, FontStyles.Bold, player.IsOnline ? Color.white : new Color(0.72f, 0.78f, 0.82f), new Vector2(-60f, 20f), new Vector2(490f, 40f)).alignment = TextAlignmentOptions.MidlineLeft;
 
         string statusText = player.IsOnline
@@ -9358,10 +9697,13 @@ public class RoatanOnlineController : MonoBehaviour
 
             if (seat.IsOccupied && seat.Player != null)
             {
+                string guestSuffix = seat.Player.IsGuest ? " <color=#F7C948>[Guest]</color>" : string.Empty;
                 string occupantTitle = seat.IsBot
                     ? $"{seat.Player.Name}"
-                    : (seat.Player.Id == localUserId ? $"{seat.Player.Name} (You)" : seat.Player.Name);
-                string seatRankBadge = RoatanRankTierHelper.FormatRichBadge(ResolveDisplayElo(seat.Player.Elo));
+                    : (seat.Player.Id == localUserId ? $"{seat.Player.Name}{guestSuffix} (You)" : $"{seat.Player.Name}{guestSuffix}");
+                string seatRankBadge = seat.Player.IsGuest
+                    ? "<color=#F7C948>Guest</color>"
+                    : RoatanRankTierHelper.FormatRichBadge(ResolveDisplayElo(seat.Player.Elo));
                 string subLine = seat.IsBot
                     ? "Bot • Competitive • <color=#4BE38D>READY ✓</color>"
                     : (seat.IsReady ? $"{seatRankBadge} • <color=#4BE38D>READY ✓</color>" : $"{seatRankBadge} • <color=#FF9E64>NOT READY</color>");
@@ -9583,7 +9925,7 @@ public class RoatanOnlineController : MonoBehaviour
         if (registerTabLabel != null) registerTabLabel.text = RoatanLocalization.T("create_account");
         if (registerSubmitLabel != null) registerSubmitLabel.text = RoatanLocalization.T("create_account");
         if (signOutBtnLabel != null) signOutBtnLabel.text = RoatanLocalization.T("sign_out");
-        if (quickRankedLabel != null) quickRankedLabel.text = RoatanLocalization.T("quick_ranked");
+        RefreshQuickRankedButtonForAccountType();
         if (createLobbyBtnLabel != null) createLobbyBtnLabel.text = RoatanLocalization.T("create_lobby");
         if (joinCodeBtnLabel != null) joinCodeBtnLabel.text = RoatanLocalization.T("join_code");
         if (refreshLobbiesBtnLabel != null) refreshLobbiesBtnLabel.text = "Refresh";

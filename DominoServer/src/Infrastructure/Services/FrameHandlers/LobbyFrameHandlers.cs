@@ -72,10 +72,30 @@ public class LobbyFrameHandlers(
         await presenceService.BroadcastRosterAsync(excludeClientId: client.Id);
     }
 
+    private static bool IsGuestClient(IClient client)
+        => client.User is not null && (client.User.IsGuest || User.IsGuestId(client.User.Id));
+
     private async Task JoinLobbyCallback(MessageFrame frame, IClient client)
     {
         JoinLobbyDto dto = frame.GetObjectFromMessage<JoinLobbyDto>();
         Lobby? target = lobbyManager.GetLobbyById(dto.LobbyIdToJoin);
+        if (target is not null && IsGuestClient(client))
+        {
+            if (target.Ranked)
+            {
+                await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to join Ranked matches!"),
+                    frame.CommandType)));
+                return;
+            }
+            if (target.IsTeamChallenge)
+            {
+                await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to join Teams and Team Challenges!"),
+                    frame.CommandType)));
+                return;
+            }
+        }
         Lobby lobby;
         if (target is not null && target.IsTeamChallenge)
         {
@@ -96,6 +116,23 @@ public class LobbyFrameHandlers(
     {
         LobbyCodeDto dto = frame.GetObjectFromMessage<LobbyCodeDto>();
         Lobby? target = lobbyManager.GetLobbyByCode(dto.Code);
+        if (target is not null && IsGuestClient(client))
+        {
+            if (target.Ranked)
+            {
+                await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to join Ranked matches!"),
+                    frame.CommandType)));
+                return;
+            }
+            if (target.IsTeamChallenge)
+            {
+                await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to join Teams and Team Challenges!"),
+                    frame.CommandType)));
+                return;
+            }
+        }
         Lobby lobby;
         if (target is not null && target.IsTeamChallenge)
         {

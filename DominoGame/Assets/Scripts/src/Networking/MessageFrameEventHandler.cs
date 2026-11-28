@@ -43,6 +43,8 @@ public class MessageFrameEventHandler
     public event Action<ResponseObjectDto<RejoinMatchSnapshotDto>> RejoinMatchResponseEvent;
     public event Action<ResponseDto> AbandonMatchResponseEvent;
     public event Action<ResponseDto> SocialAuthResponseEvent;
+    public event Action<ResponseDto> GuestLoginResponseEvent;
+    public event Action<ResponseDto> JoinRankedResponseEvent;
     public event Action<ResponseObjectDto<PlayerRosterDto>> GetPlayerRosterResponseEvent;
     public event Action<ResponseObjectDto<LobbyDto>> SwitchTableSeatResponseEvent;
     public event Action<ResponseObjectDto<LobbyDto>> AddTableBotResponseEvent;
@@ -181,6 +183,12 @@ public class MessageFrameEventHandler
                 break;
             case FrameCommandType.SocialAuth:
                 SocialAuthResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseDto>());
+                break;
+            case FrameCommandType.GuestLogin:
+                GuestLoginResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseDto>());
+                break;
+            case FrameCommandType.JoinRanked:
+                JoinRankedResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseDto>());
                 break;
             case FrameCommandType.GetPlayerRoster:
                 GetPlayerRosterResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<PlayerRosterDto>>());

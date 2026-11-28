@@ -40,14 +40,14 @@ public class MatchAbandonmentService(
         IReadOnlyList<GamePlayer>? playersSnapshot = null,
         bool awardOpponents = true)
     {
-        if (game is null || abandoningPlayerId <= 0 || !game.IsOnlineMatch || game.IsMatchOver)
+        if (game is null || abandoningPlayerId <= 0 || User.IsGuestId(abandoningPlayerId) || !game.IsOnlineMatch || game.IsMatchOver)
         {
             return new AbandonmentPenaltyResult { Applied = false };
         }
 
         IReadOnlyList<GamePlayer> roster = playersSnapshot ?? game.Players;
         List<GamePlayer> humanPlayers = roster
-            .Where(p => p.Id > 0 && (p.IsHumanSeat || !p.IsPermanentlyBot))
+            .Where(p => p.Id > 0 && !p.IsGuest && !User.IsGuestId(p.Id) && (p.IsHumanSeat || !p.IsPermanentlyBot))
             .ToList();
 
         if (humanPlayers.Count < 2)
@@ -219,14 +219,14 @@ public class MatchAbandonmentService(
         MatchEloBreakdownDto breakdown = new()
         {
             GameId = game.Id,
-            IsRankedMatch = game.IsOnlineMatch && game.GetHumanSeats().Count >= 2,
+            IsRankedMatch = game.IsOnlineMatch && game.GetHumanSeats().Count(p => !p.IsGuest && !User.IsGuestId(p.Id)) >= 2,
             Players = []
         };
 
-        // 1. Apply abandonment penalty to all forfeiting humans who haven't been penalized yet
+        // 1. Apply abandonment penalty to all forfeiting registered humans who haven't been penalized yet
         foreach (long forfeiterId in forfeit.ForfeitingPlayerIds.Distinct())
         {
-            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == forfeiterId && p.Id > 0);
+            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == forfeiterId && p.Id > 0 && !p.IsGuest && !User.IsGuestId(p.Id));
             if (seat is null) continue;
 
             bool newlyPenalized;
@@ -291,10 +291,10 @@ public class MatchAbandonmentService(
             });
         }
 
-        // 2. Award match win, +15 Elo, and leaderboard activity once to each winning human player
+        // 2. Award match win, +15 Elo, and leaderboard activity once to each winning registered human player
         foreach (long winnerId in forfeit.WinningPlayerIds.Distinct())
         {
-            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == winnerId && p.Id > 0);
+            GamePlayer? seat = game.Players.FirstOrDefault(p => p.Id == winnerId && p.Id > 0 && !p.IsGuest && !User.IsGuestId(p.Id));
             if (seat is null) continue;
 
             bool newlyCredited;

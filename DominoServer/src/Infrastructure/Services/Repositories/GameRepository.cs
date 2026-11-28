@@ -13,7 +13,19 @@ public class GameRepository(ApplicationDbContext dbContext, IMoveRepository move
 {
     public async Task<long> Save(Game game)
     {
-        long? winnerId = game.Classement.Count > 0 && game.Classement[0].Id > 0 ? game.Classement[0].Id : null;
+        bool hasRegisteredHuman = game.Players.Any(p => p.Id > 0 && !p.IsGuest && !Domain.User.IsGuestId(p.Id) && !p.IsPermanentlyBot);
+        if (!hasRegisteredHuman)
+        {
+            // Pure guest/bot matches are strictly incognito — zero persistent match history written to DB
+            return 0;
+        }
+
+        long? winnerId = game.Classement.Count > 0 &&
+                         game.Classement[0].Id > 0 &&
+                         !game.Classement[0].IsGuest &&
+                         !Domain.User.IsGuestId(game.Classement[0].Id)
+            ? game.Classement[0].Id
+            : null;
         GameEntity entity = new()
         {
             StartTime = game.StartTime,
@@ -29,7 +41,7 @@ public class GameRepository(ApplicationDbContext dbContext, IMoveRepository move
 
         foreach (GamePlayer player in game.Players)
         {
-            if (player.Id <= 0) continue; // Skip virtual bot seats
+            if (player.Id <= 0 || player.IsGuest || Domain.User.IsGuestId(player.Id)) continue; // Skip virtual bot and incognito guest seats
             UserEntity? userEntity = await dbContext.Users.FirstOrDefaultAsync(u => u.Id == player.Id);
             if (userEntity is not null)
             {

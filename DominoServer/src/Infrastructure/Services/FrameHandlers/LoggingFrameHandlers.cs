@@ -42,6 +42,7 @@ public class LoggingFrameHandlers(
         handler.RegisterHandler(FrameCommandType.Registration, RegistrationCallback, needToBeLoggedIn: false);
         handler.RegisterHandler(FrameCommandType.Connection, ConnexionCallback, needToBeLoggedIn: false);
         handler.RegisterHandler(FrameCommandType.SocialAuth, SocialAuthCallback, needToBeLoggedIn: false);
+        handler.RegisterHandler(FrameCommandType.GuestLogin, GuestLoginCallback, needToBeLoggedIn: false);
         handler.RegisterHandler(FrameCommandType.GetPlayerRoster, GetPlayerRosterCallback);
         handler.RegisterHandler(FrameCommandType.Disconnection, DeconnexionCallback);
         handler.RegisterHandler(FrameCommandType.DeleteAccount, DeleteAccountCallback);
@@ -277,6 +278,48 @@ public class LoggingFrameHandlers(
         await SafeBroadcastRosterAsync(client.Id);
     }
 
+    private async Task GuestLoginCallback(MessageFrame frame, IClient client)
+    {
+        log.LogInformation("Guest sign-in requested: clientId={ClientId}", client.Id);
+
+        try
+        {
+            Tuple<User, Guid> userAndGuid = await dispatcher.Dispatch(new GuestLoginCommand
+            {
+                Client = client
+            });
+            ResponseObjectDto<ConnectionResponseDto> response = DtoBuilder.GetConnectionResponseDto(userAndGuid);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
+            log.LogInformation(
+                "Guest sign-in succeeded: clientId={ClientId}, guestId={GuestId}, login={Login}",
+                client.Id,
+                userAndGuid.Item1.Id,
+                userAndGuid.Item1.Login);
+        }
+        catch (BaseApplicationException ex)
+        {
+            log.LogWarning(
+                "Guest sign-in rejected: clientId={ClientId}, errorType={ErrorType}, reason={Reason}",
+                client.Id,
+                ex.ToErrorType(),
+                ex.Message);
+            await SendAuthFailureAsync(client, frame.CommandType, ex.ToErrorType(), ex.Message);
+            return;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "Guest sign-in failed unexpectedly: clientId={ClientId}", client.Id);
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.Unknown,
+                "Unable to start Guest Mode right now. Please try again.");
+            return;
+        }
+
+        await SafeBroadcastRosterAsync(client.Id);
+    }
+
     private async Task SendAuthFailureAsync(IClient client, FrameCommandType commandType, ErrorTypes errorType, string message)
     {
         try
@@ -350,6 +393,16 @@ public class LoggingFrameHandlers(
 
     private async Task DeleteAccountCallback(MessageFrame frame, IClient client)
     {
+        if (client.User is not null && (client.User.IsGuest || User.IsGuestId(client.User.Id)))
+        {
+            await SendAuthFailureAsync(
+                client,
+                frame.CommandType,
+                ErrorTypes.GuestActionNotAllowed,
+                "Guest sessions are temporary and have no saved account to delete. Tap Exit Guest to end your session.");
+            return;
+        }
+
         long userId = client.User!.Id;
         DisconnectionResult result = await dispatcher.Dispatch(new LogoutUserCommand(client));
         await userRepository.DeleteUser(userId);

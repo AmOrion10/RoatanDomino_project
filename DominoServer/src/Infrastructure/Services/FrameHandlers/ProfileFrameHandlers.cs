@@ -9,6 +9,7 @@ using Application.Messages.Queries.User;
 using Domain;
 using Domain.Game;
 
+using DominoCommon.com.domino.common.Scripts.Networking;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.User;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame;
@@ -36,9 +37,12 @@ public class ProfileFrameHandlers(
         handler.RegisterHandler(FrameCommandType.GetLeaderboard, GetLeaderboardCallback);
     }
 
+    private static bool IsGuestClient(IClient client)
+        => client.User is not null && (client.User.IsGuest || User.IsGuestId(client.User.Id));
+
     private async Task GetLeaderboardCallback(MessageFrame frame, IClient client)
     {
-        long? userId = client.User is not null && client.User.Id > 0 ? client.User.Id : null;
+        long? userId = client.User is not null && client.User.Id > 0 && !IsGuestClient(client) ? client.User.Id : null;
         LeaderboardDto leaderboard = await leaderboardService.BuildLeaderboardAsync(userId, limit: 100);
         ResponseObjectDto<LeaderboardDto> response = new()
         {
@@ -50,6 +54,12 @@ public class ProfileFrameHandlers(
 
     private async Task GetInfoProfileCallback(MessageFrame frame, IClient client)
     {
+        if (IsGuestClient(client))
+        {
+            ResponseObjectDto<InfoProfileDto> guestResponse = DtoBuilder.GetInfoProfileDto(client.User!);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(guestResponse, frame.CommandType)));
+            return;
+        }
         User user = await dispatcher.Dispatch(new GetUserInfoQuery(client));
         ResponseObjectDto<InfoProfileDto> response = DtoBuilder.GetInfoProfileDto(user);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));
@@ -57,6 +67,13 @@ public class ProfileFrameHandlers(
 
     private async Task UpdateProfileCallback(MessageFrame frame, IClient client)
     {
+        if (IsGuestClient(client))
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to save your profile!"),
+                frame.CommandType)));
+            return;
+        }
         UpdateProfileDto dto = frame.GetObjectFromMessage<UpdateProfileDto>();
         await dispatcher.Dispatch(new UpdateUserInfoCommand
         {
@@ -73,6 +90,13 @@ public class ProfileFrameHandlers(
 
     private async Task UpdateProfileAvatarCallback(MessageFrame frame, IClient client)
     {
+        if (IsGuestClient(client))
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to customize your avatar!"),
+                frame.CommandType)));
+            return;
+        }
         UpdateProfileAvatarDto dto = frame.GetObjectFromMessage<UpdateProfileAvatarDto>();
         User updated = await userRepository.UpdateAvatar(client.User!.Id, dto.AvatarBase64, dto.AvatarUrl);
         client.User = updated;
@@ -116,6 +140,13 @@ public class ProfileFrameHandlers(
 
     private async Task UpdatePasswordCallback(MessageFrame frame, IClient client)
     {
+        if (IsGuestClient(client))
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.GuestActionNotAllowed, "Guest Mode is incognito — Create an account to manage account settings!"),
+                frame.CommandType)));
+            return;
+        }
         PasswordChangeDto dto = frame.GetObjectFromMessage<PasswordChangeDto>();
         await dispatcher.Dispatch(new UpdateUserPasswordCommand
         {
@@ -136,6 +167,12 @@ public class ProfileFrameHandlers(
 
     private async Task GetAllHistoryGamesCallback(MessageFrame frame, IClient client)
     {
+        if (IsGuestClient(client))
+        {
+            ResponseObjectDto<AllHistoryGamesDto> emptyHistory = DtoBuilder.GetAllHistoryGamesDto([]);
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(emptyHistory, frame.CommandType)));
+            return;
+        }
         List<HistoryGame> historyGames = await dispatcher.Dispatch(new GetAllHistoryGamesQuery(client));
         ResponseObjectDto<AllHistoryGamesDto> response = DtoBuilder.GetAllHistoryGamesDto(historyGames);
         await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(response, frame.CommandType)));

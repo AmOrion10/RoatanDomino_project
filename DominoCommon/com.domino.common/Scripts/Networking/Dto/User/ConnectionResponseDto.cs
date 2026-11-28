@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 
 namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.User
 {
@@ -9,5 +9,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.User
 
         [JsonProperty(PropertyName = "t")]
         public string Token { get; set; }
+
+        [JsonProperty(PropertyName = "ig", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IsGuest { get; set; }
     }
 }

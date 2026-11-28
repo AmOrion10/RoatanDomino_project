@@ -1,4 +1,4 @@
-﻿using Domain.Game;
+using Domain.Game;
 using DominoCommon.com.domino.common.Scripts.Networking;
 
 namespace Infrastructure.Database.Entities;
@@ -29,6 +29,6 @@ public class MoveEntity
 
     public GameMove ToDomainEntity()
     {
-        return new GameMove(Domino.ToDomainEntity(), Row, Col, Orientation, UserId.Value);
+        return new GameMove(Domino.ToDomainEntity(), Row, Col, Orientation, UserId ?? 0);
     }
 }

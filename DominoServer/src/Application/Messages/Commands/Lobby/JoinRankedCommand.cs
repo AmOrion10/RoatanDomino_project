@@ -1,4 +1,5 @@
-﻿using Application.Common;
+using Application.Common;
+using Application.Exceptions.Connection;
 using Application.Exceptions.Player;
 using Application.Interfaces;
 using Application.Interfaces.Managers;
@@ -16,6 +17,11 @@ public class JoinRankedCommandHandler(ILobbyManager lobbyManager) : ICommandHand
 {
     public Task<Lobby> Handle(JoinRankedCommand request, CancellationToken cancellationToken)
     {
+        if (request.JoiningPlayer.User is not null && (request.JoiningPlayer.User.IsGuest || User.IsGuestId(request.JoiningPlayer.User.Id)))
+        {
+            throw new GuestActionNotAllowedException("Guest Mode is incognito — Create an account to queue for Ranked matches and earn Elo!");
+        }
+
         if (lobbyManager.PlayerIsAlreadyInALobby(request.JoiningPlayer))
         {
             throw new PlayerAlreadyInALobbyException("User is already in a lobby");
