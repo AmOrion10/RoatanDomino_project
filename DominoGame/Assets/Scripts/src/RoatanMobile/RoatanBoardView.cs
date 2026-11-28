@@ -366,21 +366,38 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     {
         ClearBoard();
         IsShuffling = true;
-
-        // Center board cleanly inside the unobstructed safe-area rectangle during shuffle
-        Vector2 safeCenter = new Vector2(
-            (boardSafeMargins.Left - boardSafeMargins.Right) * 0.5f,
-            (boardSafeMargins.Bottom - boardSafeMargins.Top) * 0.5f);
-        targetZoom = 1f;
-        currentZoom = 1f;
-        targetPan = safeCenter;
-        if (boardContent != null)
-        {
-            boardContent.localScale = Vector3.one;
-            boardContent.anchoredPosition = safeCenter;
-        }
+        CenterForShuffle();
 
         yield return PlayShuffleAndDealOnLayerCoroutine(tilesLayer, audioDurationSeconds, playerCount, shuffleTiles, onStatusUpdate);
+        IsShuffling = false;
+    }
+
+    /// <summary>
+    /// Runs a smooth, frame-rate-independent two-stage shuffle & deal presentation on this board view:
+    /// Stage 1: Shuffle & Mix (~1.8s), Stage 2: Deal Tiles (~1.2s), with zero per-frame layout or Canvas hierarchy rebuilds.
+    /// </summary>
+    public IEnumerator PlayTwoStageShuffleAndDealCoroutine(
+        float shuffleStageDurationSeconds,
+        float dealStageDurationSeconds,
+        int playerCount,
+        Action<string> onStatusUpdate = null,
+        Action onStage2DealStarted = null,
+        Action onDealTileTick = null)
+    {
+        ClearBoard();
+        IsShuffling = true;
+        CenterForShuffle();
+
+        yield return PlayTwoStageShuffleAndDealOnLayerCoroutine(
+            tilesLayer,
+            shuffleStageDurationSeconds,
+            dealStageDurationSeconds,
+            playerCount,
+            shuffleTiles,
+            onStatusUpdate,
+            onStage2DealStarted,
+            onDealTileTick);
+
         IsShuffling = false;
     }
 
@@ -396,6 +413,34 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         Action<string> onStatusUpdate = null,
         float minDurationSeconds = 4.0f)
     {
+        float clampedMin = Mathf.Clamp(minDurationSeconds, 1.0f, 4.0f);
+        float clampedTotal = Mathf.Clamp(audioDurationSeconds > 0.1f ? audioDurationSeconds : 5.0f, clampedMin, 6.5f);
+        float dealDur = clampedTotal < 2.5f ? 0.72f : 1.15f;
+        float shuffleDur = Mathf.Max(0.95f, clampedTotal - dealDur);
+
+        yield return PlayTwoStageShuffleAndDealOnLayerCoroutine(
+            targetLayer,
+            shuffleDur,
+            dealDur,
+            playerCount,
+            spawnedTracker,
+            onStatusUpdate);
+    }
+
+    /// <summary>
+    /// Smooth, frame-rate-independent two-stage 28-tile wash and deal animation.
+    /// Avoids per-frame sibling reordering and layout rebuilds so mobile frame pacing stays silky smooth.
+    /// </summary>
+    public static IEnumerator PlayTwoStageShuffleAndDealOnLayerCoroutine(
+        RectTransform targetLayer,
+        float shuffleStageDurationSeconds,
+        float dealStageDurationSeconds,
+        int playerCount,
+        List<GameObject> spawnedTracker,
+        Action<string> onStatusUpdate = null,
+        Action onStage2DealStarted = null,
+        Action onDealTileTick = null)
+    {
         if (targetLayer == null) yield break;
 
         if (spawnedTracker != null)
@@ -408,15 +453,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
 
         const int totalTiles = 28;
-        float clampedMin = Mathf.Clamp(minDurationSeconds, 1.0f, 4.0f);
-        float clampedTotal = Mathf.Clamp(audioDurationSeconds > 0.1f ? audioDurationSeconds : 5.0f, clampedMin, 6.5f);
-        float scatterDur = clampedTotal < 2.5f ? 0.22f : 0.35f;
-        float dealDur = clampedTotal < 2.5f ? 0.58f : 0.85f;
-        float mixDur = Mathf.Max(clampedTotal < 2.5f ? 0.85f : 2.4f, clampedTotal - scatterDur - dealDur);
+        float stage1Dur = Mathf.Clamp(shuffleStageDurationSeconds > 0.05f ? shuffleStageDurationSeconds : 1.8f, 0.50f, 5.5f);
+        float stage2Dur = Mathf.Clamp(dealStageDurationSeconds > 0.05f ? dealStageDurationSeconds : 1.2f, 0.35f, 2.5f);
+        float scatterDur = Mathf.Clamp(stage1Dur * 0.16f, 0.14f, 0.30f);
+        float mixDur = Mathf.Max(0.32f, stage1Dur - scatterDur);
 
         RectTransform[] rects = new RectTransform[totalTiles];
-        Image[] faceImgs = new Image[totalTiles];
-        Image[] shadowImgs = new Image[totalTiles];
+        CanvasGroup[] groups = new CanvasGroup[totalTiles];
         Vector2[] startOffsets = new Vector2[totalTiles];
         float[] radiusX = new float[totalTiles];
         float[] radiusY = new float[totalTiles];
@@ -427,6 +470,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         float[] spinSpeed = new float[totalTiles];
 
         System.Random rng = new System.Random(System.Environment.TickCount ^ 9731);
+        Sprite backSprite = RoatanVisualAssets.DominoBackSprite;
+        Color shadowColor = new Color(0f, 0f, 0f, 0.32f);
 
         for (int i = 0; i < totalTiles; i++)
         {
@@ -434,6 +479,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             tileObj.transform.SetParent(targetLayer, false);
             RectTransform rt = tileObj.AddComponent<RectTransform>();
             rt.sizeDelta = new Vector2(54f, 108f);
+
+            CanvasGroup cg = tileObj.AddComponent<CanvasGroup>();
+            cg.alpha = 1f;
+            cg.interactable = false;
+            cg.blocksRaycasts = false;
 
             GameObject shObj = new GameObject("Shadow");
             shObj.transform.SetParent(tileObj.transform, false);
@@ -443,8 +493,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             shRt.offsetMin = new Vector2(4f, -6f);
             shRt.offsetMax = new Vector2(4f, -6f);
             Image shImg = shObj.AddComponent<Image>();
-            shImg.sprite = RoatanVisualAssets.DominoBackSprite;
-            shImg.color = new Color(0f, 0f, 0f, 0.32f);
+            shImg.sprite = backSprite;
+            shImg.color = shadowColor;
             shImg.raycastTarget = false;
 
             GameObject faceObj = new GameObject("Back");
@@ -455,70 +505,70 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             fRt.offsetMin = Vector2.zero;
             fRt.offsetMax = Vector2.zero;
             Image fImg = faceObj.AddComponent<Image>();
-            fImg.sprite = RoatanVisualAssets.DominoBackSprite;
+            fImg.sprite = backSprite;
             fImg.color = Color.white;
             fImg.raycastTarget = false;
 
             float angle = (i / (float)totalTiles) * Mathf.PI * 2f + (float)(rng.NextDouble() - 0.5) * 0.45f;
-            float ringDist = 45f + (float)rng.NextDouble() * 145f;
+            float ringDist = 48f + (float)rng.NextDouble() * 140f;
             startOffsets[i] = new Vector2(Mathf.Cos(angle) * ringDist * 1.12f, Mathf.Sin(angle) * ringDist * 0.85f);
 
-            radiusX[i] = 85f + (float)rng.NextDouble() * 145f;
-            radiusY[i] = 65f + (float)rng.NextDouble() * 120f;
-            freqX[i] = 1.6f + (float)rng.NextDouble() * 1.35f;
-            freqY[i] = 2.1f + (float)rng.NextDouble() * 1.45f;
+            radiusX[i] = 86f + (float)rng.NextDouble() * 142f;
+            radiusY[i] = 66f + (float)rng.NextDouble() * 118f;
+            freqX[i] = 1.65f + (float)rng.NextDouble() * 1.30f;
+            freqY[i] = 2.15f + (float)rng.NextDouble() * 1.40f;
             phase[i] = (float)(rng.NextDouble() * Mathf.PI * 2.0);
             baseAngles[i] = (float)(rng.NextDouble() * 360.0);
-            spinSpeed[i] = ((rng.Next(2) == 0 ? 1f : -1f) * (55f + (float)rng.NextDouble() * 125f));
+            spinSpeed[i] = (rng.Next(2) == 0 ? 1f : -1f) * (55f + (float)rng.NextDouble() * 120f);
 
-            rt.anchoredPosition = startOffsets[i] * 0.25f;
+            rt.anchoredPosition = startOffsets[i] * 0.24f;
             rt.localRotation = Quaternion.Euler(0f, 0f, baseAngles[i]);
-            rt.localScale = Vector3.one * 0.65f;
+            rt.localScale = new Vector3(0.66f, 0.66f, 1f);
 
             rects[i] = rt;
-            faceImgs[i] = fImg;
-            shadowImgs[i] = shImg;
+            groups[i] = cg;
             spawnedTracker?.Add(tileObj);
         }
 
-        onStatusUpdate?.Invoke("Shuffling & Mixing Tiles...");
+        // ==================== STAGE 1: SHUFFLE & MIX ====================
+        onStatusUpdate?.Invoke("Shuffling tiles...");
 
-        // Phase 1: Scatter 28 face-down tiles into a loose center cluster
+        // 1a. Scatter 28 face-down tiles into a loose center cluster
         float t = 0f;
         while (t < scatterDur)
         {
-            t += Time.deltaTime;
+            t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
             float p = Mathf.Clamp01(t / scatterDur);
-            float ease = 1f - (1f - p) * (1f - p);
+            float inv = 1f - p;
+            float ease = 1f - inv * inv * inv;
+            float sc = Mathf.Lerp(0.66f, 1.0f, ease);
+            Vector3 scaleVec = new Vector3(sc, sc, 1f);
 
             for (int i = 0; i < totalTiles; i++)
             {
                 if (rects[i] == null) yield break;
-                rects[i].anchoredPosition = Vector2.Lerp(startOffsets[i] * 0.25f, startOffsets[i], ease);
-                rects[i].localScale = Vector3.one * Mathf.Lerp(0.65f, 1.0f, ease);
+                rects[i].anchoredPosition = Vector2.LerpUnclamped(startOffsets[i] * 0.24f, startOffsets[i], ease);
+                rects[i].localScale = scaleVec;
             }
             yield return null;
         }
 
-        // Phase 2: "Washing the dominoes" — circular figure-eight & jostling mixing motion
+        // 1b. "Washing the dominoes" — circular figure-eight & jostling mixing motion (no SetAsLastSibling churn)
         t = 0f;
-        float siblingSwapTimer = 0f;
         Vector2[] lastMixPos = new Vector2[totalTiles];
         float[] lastMixRot = new float[totalTiles];
 
         while (t < mixDur)
         {
-            float dt = Time.deltaTime;
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
             t += dt;
-            siblingSwapTimer += dt;
 
-            float norm = Mathf.Clamp01(t / mixDur);
-            // Smooth ramp-in and gentle ease-out at end of wash
-            float rampIn = Mathf.Clamp01(t / 0.30f);
-            float rampOut = Mathf.Clamp01((mixDur - t) / 0.35f);
-            float swirlAmp = rampIn * (0.28f + 0.72f * rampOut);
+            float rampIn = Mathf.Clamp01(t / 0.28f);
+            rampIn = rampIn * rampIn * (3f - 2f * rampIn);
+            float rampOut = Mathf.Clamp01((mixDur - t) / 0.34f);
+            rampOut = rampOut * rampOut * (3f - 2f * rampOut);
+            float swirlAmp = rampIn * (0.30f + 0.70f * rampOut);
 
-            // Global hand-wash figure-eight sweep
             float globalSwirlX = Mathf.Sin(t * 2.6f) * 38f * swirlAmp;
             float globalSwirlY = Mathf.Sin(t * 5.2f) * 24f * swirlAmp;
 
@@ -526,10 +576,9 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             {
                 if (rects[i] == null) yield break;
 
-                // Blend individual figure-eight orbital path + micro jostle
                 float lx = Mathf.Sin(t * freqX[i] + phase[i]) * radiusX[i];
                 float ly = Mathf.Sin(t * freqY[i] + phase[i] * 1.37f) * radiusY[i];
-                float orbitAngle = t * (i % 2 == 0 ? 1.85f : -1.65f) + phase[i];
+                float orbitAngle = t * ((i & 1) == 0 ? 1.85f : -1.65f) + phase[i];
                 float ox = Mathf.Cos(orbitAngle) * 42f;
                 float oy = Mathf.Sin(orbitAngle) * 34f;
 
@@ -537,86 +586,107 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                     (lx * 0.72f + ox) * swirlAmp + globalSwirlX,
                     (ly * 0.72f + oy) * swirlAmp + globalSwirlY);
 
-                // Smoothly blend from initial scatter into wash motion
-                Vector2 blended = Vector2.Lerp(startOffsets[i], targetPos, rampIn);
+                Vector2 blended = Vector2.LerpUnclamped(startOffsets[i], targetPos, rampIn);
                 rects[i].anchoredPosition = blended;
                 lastMixPos[i] = blended;
 
                 float rot = baseAngles[i] + t * spinSpeed[i] * (0.45f + 0.55f * rampOut)
-                          + Mathf.Sin(t * 11f + phase[i]) * 8f * swirlAmp;
+                          + Mathf.Sin(t * 10.5f + phase[i]) * 7f * swirlAmp;
                 rects[i].localRotation = Quaternion.Euler(0f, 0f, rot);
                 lastMixRot[i] = rot;
-            }
-
-            // Periodically shuffle sibling draw order so tiles naturally slide over/under one another
-            if (siblingSwapTimer >= 0.14f)
-            {
-                siblingSwapTimer = 0f;
-                int a = rng.Next(totalTiles);
-                if (rects[a] != null) rects[a].SetAsLastSibling();
             }
 
             yield return null;
         }
 
-        // Phase 3: Gather briefly, then smoothly deal tiles out to each player's seat
-        onStatusUpdate?.Invoke("Dealing tiles to players...");
+        // ==================== STAGE 2: DEAL TILES ====================
+        onStatusUpdate?.Invoke("Dealing hands...");
+        onStage2DealStarted?.Invoke();
 
         Vector2[] seatTargets;
-        if (playerCount <= 2)
+        if (playerCount == 2)
         {
             seatTargets = new[] { new Vector2(0f, -520f), new Vector2(0f, 440f) };
         }
         else if (playerCount == 3)
         {
-            seatTargets = new[] { new Vector2(0f, -520f), new Vector2(-390f, 320f), new Vector2(390f, 320f) };
+            seatTargets = new[] { new Vector2(0f, -520f), new Vector2(-400f, 240f), new Vector2(400f, 240f) };
         }
         else
         {
-            seatTargets = new[] { new Vector2(0f, -520f), new Vector2(-390f, 320f), new Vector2(0f, 440f), new Vector2(390f, 320f) };
+            seatTargets = new[] { new Vector2(0f, -520f), new Vector2(-410f, 140f), new Vector2(0f, 440f), new Vector2(410f, 140f) };
         }
 
         Vector2[] gatherPos = new Vector2[totalTiles];
+        float[] gatherRot = new float[totalTiles];
         for (int i = 0; i < totalTiles; i++)
         {
-            gatherPos[i] = lastMixPos[i] * 0.42f;
+            gatherPos[i] = lastMixPos[i] * 0.36f;
+            gatherRot[i] = Mathf.LerpAngle(lastMixRot[i], 0f, 0.45f);
         }
 
+        // 2a. Brief smooth gather into a center stack
+        float gatherDur = Mathf.Clamp(stage2Dur * 0.20f, 0.14f, 0.24f);
         t = 0f;
-        const float gatherDur = 0.24f;
         while (t < gatherDur)
         {
-            t += Time.deltaTime;
+            t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
             float p = Mathf.Clamp01(t / gatherDur);
             float ease = p * p * (3f - 2f * p);
             for (int i = 0; i < totalTiles; i++)
             {
                 if (rects[i] == null) yield break;
-                rects[i].anchoredPosition = Vector2.Lerp(lastMixPos[i], gatherPos[i], ease);
+                rects[i].anchoredPosition = Vector2.LerpUnclamped(lastMixPos[i], gatherPos[i], ease);
+                rects[i].localRotation = Quaternion.Euler(0f, 0f, Mathf.LerpAngle(lastMixRot[i], gatherRot[i], ease));
             }
             yield return null;
         }
 
-        float flyDur = Mathf.Max(0.45f, dealDur - gatherDur);
+        // 2b. Smooth curved staggered deal out to every seat
+        float flyDur = Mathf.Max(0.24f, stage2Dur - gatherDur);
+        float staggerSpan = flyDur * 0.48f;
+        float tileFlightDur = Mathf.Max(0.16f, flyDur - staggerSpan);
+        float tickInterval = Mathf.Max(0.14f, staggerSpan / 4.5f);
+        float nextDealTickTime = 0.06f;
+        int dealTicksFired = 0;
+
         t = 0f;
         while (t < flyDur)
         {
-            t += Time.deltaTime;
+            t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+
+            if (onDealTileTick != null && dealTicksFired < 5 && t >= nextDealTickTime)
+            {
+                dealTicksFired++;
+                nextDealTickTime += tickInterval;
+                onDealTileTick.Invoke();
+            }
+
             for (int i = 0; i < totalTiles; i++)
             {
                 if (rects[i] == null) yield break;
-                float delay = (i / (float)totalTiles) * (flyDur * 0.42f);
-                float localP = Mathf.Clamp01((t - delay) / (flyDur * 0.58f));
-                float ease = localP * localP;
+                float delay = (i / (float)totalTiles) * staggerSpan;
+                float localP = Mathf.Clamp01((t - delay) / tileFlightDur);
+                if (localP <= 0f) continue;
 
+                float inv = 1f - localP;
+                float ease = 1f - inv * inv * inv;
+
+                Vector2 start = gatherPos[i];
                 Vector2 dest = seatTargets[i % seatTargets.Length];
-                rects[i].anchoredPosition = Vector2.Lerp(gatherPos[i], dest, ease);
-                rects[i].localScale = Vector3.one * Mathf.Lerp(1.0f, 0.45f, ease);
-                rects[i].localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(lastMixRot[i], 0f, ease));
+                Vector2 delta = dest - start;
+                Vector2 perp = new Vector2(-delta.y, delta.x).normalized;
+                float arcHeight = ((i & 1) == 0 ? 1f : -1f) * 34f * Mathf.Sin(localP * Mathf.PI);
 
-                float alpha = 1f - Mathf.Clamp01((localP - 0.55f) / 0.45f);
-                if (faceImgs[i] != null) faceImgs[i].color = new Color(1f, 1f, 1f, alpha);
-                if (shadowImgs[i] != null) shadowImgs[i].color = new Color(0f, 0f, 0f, 0.32f * alpha);
+                rects[i].anchoredPosition = Vector2.LerpUnclamped(start, dest, ease) + perp * arcHeight;
+                float sc = Mathf.Lerp(1.0f, 0.48f, ease);
+                rects[i].localScale = new Vector3(sc, sc, 1f);
+                rects[i].localRotation = Quaternion.Euler(0f, 0f, Mathf.LerpAngle(gatherRot[i], 0f, ease));
+
+                if (groups[i] != null)
+                {
+                    groups[i].alpha = 1f - Mathf.Clamp01((localP - 0.62f) / 0.38f);
+                }
             }
             yield return null;
         }

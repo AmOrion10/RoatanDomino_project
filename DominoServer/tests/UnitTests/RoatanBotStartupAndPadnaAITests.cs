@@ -151,7 +151,18 @@ public class RoatanBotStartupAndPadnaAITests
         Assert.Equal(botPoser.Id, game.PlayerPlaying.Id);
         Assert.Equal(MatchPhase.AWAITING_POSE, game.Phase);
         Assert.Empty(game.MoveHistory.MoveHistory);
-        Assert.False(game.PlayerTurnTimer.HasStarted); // Deliberately NOT started yet to verify updater auto-arms it!
+        Assert.False(game.PlayerTurnTimer.HasStarted); // Deliberately NOT started yet during presentation window!
+        Assert.True(game.IsInOpeningPresentationWindow);
+        Assert.True(game.RoundStartTimestampUtc.HasValue);
+
+        // Verify round-start DTOs expose the opening presentation window for clients
+        HandDto handDto = DtoBuilder.GetHandDto(game, game.Players[0]);
+        RejoinMatchSnapshotDto initialSnap = DtoBuilder.GetMatchStateSnapshotDto(game, game.Players[0], Guid.Empty);
+        Assert.Equal(Game.OpeningPresentationDelayMs, handDto.PresentationDelayMs);
+        Assert.True(handDto.DealPresentationRemainingMs > 3000 && handDto.DealPresentationRemainingMs <= Game.OpeningPresentationDelayMs);
+        Assert.Equal(Game.OpeningPresentationDelayMs, initialSnap.PresentationDelayMs);
+        Assert.True(initialSnap.DealPresentationRemainingMs > 3000 && initialSnap.DealPresentationRemainingMs <= Game.OpeningPresentationDelayMs);
+        Assert.NotNull(initialSnap.RoundStartTimestampUtc);
 
         // Expected next player after Seat 1 in CounterClockwise turn order is Seat 0 (HumanA)
         long expectedNextPlayerId = game.PeekNextPlayer().Id;
@@ -160,16 +171,26 @@ public class RoatanBotStartupAndPadnaAITests
         humanA.SentFrames.Clear();
         humanB.SentFrames.Clear();
 
-        // Step 1: Tiny tick (0.1s) should arm PlayerTurnTimer for Bot1 without firing prematurely
+        // Step 1: Throughout the 3.5s Opening Presentation Window, GameServerUpdater MUST hold Bot1's opening pose
+        // and MUST NOT start the turn countdown prematurely!
         await updater.UpdateAsync(TimeSpan.FromSeconds(0.1));
-        Assert.True(game.PlayerTurnTimer.HasStarted);
+        Assert.True(game.IsInOpeningPresentationWindow);
+        Assert.False(game.PlayerTurnTimer.HasStarted);
         Assert.Equal(botPoser.Id, game.PlayerPlaying.Id);
         Assert.Empty(game.MoveHistory.MoveHistory);
 
-        // Step 2: Advance beyond BotSpeedMode max delay -> GameServerUpdater MUST execute Bot1's [6|6] opening pose automatically!
-        MatchTimingConfig.GetBotDelayBounds(speedMode, out _, out double maxDelay);
-        await updater.UpdateAsync(TimeSpan.FromSeconds(maxDelay + 0.25));
+        await updater.UpdateAsync(TimeSpan.FromSeconds(3.3)); // Total 3.4s < 3.5s presentation window
+        Assert.True(game.IsInOpeningPresentationWindow);
+        Assert.Equal(MatchPhase.AWAITING_POSE, game.Phase);
+        Assert.Empty(game.MoveHistory.MoveHistory);
+        Assert.False(game.PlayerTurnTimer.HasStarted);
+        Assert.InRange(game.GetDealPresentationRemainingMs(), 50, 150);
 
+        // Step 2: Once the 3.5s presentation window elapses, GameServerUpdater MUST execute Bot1's [6|6] opening pose IMMEDIATELY!
+        await updater.UpdateAsync(TimeSpan.FromSeconds(0.15));
+
+        Assert.False(game.IsInOpeningPresentationWindow);
+        Assert.Equal(0, game.GetDealPresentationRemainingMs());
         Assert.Equal(MatchPhase.PLAYING, game.Phase);
         Assert.Single(game.MoveHistory.MoveHistory);
         GameMove openingMove = game.LastGameMove;
@@ -193,6 +214,71 @@ public class RoatanBotStartupAndPadnaAITests
             f.GetObjectFromMessage<PlayerTurnDto>().IdUserPlaying == expectedNextPlayerId);
         Assert.Contains(humanA.SentFrames, f => f.CommandType == FrameCommandType.PossibleMoves);
         Assert.Contains(humanB.SentFrames, f => f.CommandType == FrameCommandType.PlayerPlays);
+    }
+
+    [Fact]
+    public async Task OpeningPresentationWindow_HoldsHumanTurnCountdown_ReportsRemainingMsToLateClients_AndReArmsOnNextRound()
+    {
+        using ServiceProvider sp = BuildLiveServerProvider(nameof(OpeningPresentationWindow_HoldsHumanTurnCountdown_ReportsRemainingMsToLateClients_AndReArmsOnNextRound));
+        using IServiceScope scope = sp.CreateScope();
+
+        IClientManager clientManager = sp.GetRequiredService<IClientManager>();
+        ILobbyManager lobbyManager = sp.GetRequiredService<ILobbyManager>();
+        IGameManager gameManager = sp.GetRequiredService<IGameManager>();
+        IMessageDispatcher dispatcher = scope.ServiceProvider.GetRequiredService<IMessageDispatcher>();
+        GameServerUpdater updater = sp.GetRequiredService<GameServerUpdater>();
+
+        RecordingClient humanA = new(31, 4001, "HumanAlpha");
+        RecordingClient humanB = new(32, 4002, "HumanBeta");
+        clientManager.HandleNewClient(humanA);
+        clientManager.HandleNewClient(humanB);
+
+        Lobby lobby = lobbyManager.CreateLobby(
+            humanA,
+            maxNumberOfPlayer: 2,
+            lobbyPublic: true,
+            name: "Presentation Window Test",
+            tableStyle: TableStyle.BLOCK,
+            matchFormat: MatchFormat.TWO_BEST,
+            turnTimerSeconds: 10);
+        lobbyManager.AddPlayerToLobby(humanB, lobby.Id);
+        gameManager.CreateGameFromLobby(lobby, seed: 55);
+        Game game = gameManager.GetById(lobby.Id)!;
+        lobbyManager.DeleteLobby(lobby.Id);
+
+        game.DistributeDominoes();
+        gameManager.StartTimerPlayerTurn(game.Id);
+        int initialDuration = game.PlayerTurnTimer.Duration;
+        Assert.Equal(10, initialDuration);
+        Assert.True(game.IsInOpeningPresentationWindow);
+
+        // Turn timer MUST NOT tick down while presentation window is still active
+        List<int> expiredDuringPresentation = await dispatcher.Dispatch(new UpdatePlayerTurnGameTimerCommand(3));
+        Assert.Empty(expiredDuringPresentation);
+        Assert.Equal(initialDuration, game.PlayerTurnTimer.Duration);
+
+        // Advance 2.0s into the 3.5s window -> late-arriving client snapshot MUST see ~1500ms remaining (not 3500ms, not 0ms)
+        await updater.UpdateAsync(TimeSpan.FromSeconds(2.0));
+        Assert.True(game.IsInOpeningPresentationWindow);
+        RejoinMatchSnapshotDto lateSnap = DtoBuilder.GetMatchStateSnapshotDto(game, game.Players[0], Guid.Empty);
+        Assert.Equal(Game.OpeningPresentationDelayMs, lateSnap.PresentationDelayMs);
+        Assert.InRange(lateSnap.DealPresentationRemainingMs, 1400, 1550);
+        Assert.Equal(initialDuration, game.PlayerTurnTimer.Duration);
+
+        // Advance past the remaining 1.5s -> window expires and human turn countdown now ticks normally
+        await updater.UpdateAsync(TimeSpan.FromSeconds(1.6));
+        Assert.False(game.IsInOpeningPresentationWindow);
+        Assert.Equal(0, DtoBuilder.GetMatchStateSnapshotDto(game, game.Players[0], Guid.Empty).DealPresentationRemainingMs);
+
+        await dispatcher.Dispatch(new UpdatePlayerTurnGameTimerCommand(2));
+        Assert.Equal(initialDuration - 2, game.PlayerTurnTimer.Duration);
+
+        // Starting a new round via PrepareNextHand() MUST re-arm the full 3.5s opening presentation window
+        game.PrepareNextHand(seed: 56);
+        Assert.True(game.IsInOpeningPresentationWindow);
+        RejoinMatchSnapshotDto nextRoundSnap = DtoBuilder.GetMatchStateSnapshotDto(game, game.Players[0], Guid.Empty);
+        Assert.Equal(2, nextRoundSnap.HandNumber);
+        Assert.InRange(nextRoundSnap.DealPresentationRemainingMs, 3300, Game.OpeningPresentationDelayMs);
     }
 
     [Theory]
@@ -243,6 +329,25 @@ public class RoatanBotStartupAndPadnaAITests
         Assert.Equal(MatchPhase.PLAYING, game.Phase);
         Assert.Single(game.MoveHistory.MoveHistory);
         Assert.True(game.PlayerTurnTimer.HasStarted);
+        Assert.True(game.IsInOpeningPresentationWindow);
+
+        // Verify initial SyncMatchStatePush and DominoDistribution carry the 3.5s opening presentation window
+        RejoinMatchSnapshotDto startSnap = humanA.SentFrames
+            .Last(f => f.CommandType == FrameCommandType.SyncMatchState)
+            .GetObjectFromMessage<RejoinMatchSnapshotDto>();
+        Assert.Equal(Game.OpeningPresentationDelayMs, startSnap.PresentationDelayMs);
+        Assert.True(startSnap.DealPresentationRemainingMs > 2500);
+        Assert.NotNull(startSnap.RoundStartTimestampUtc);
+
+        // Hold any follow-up bot turn while the 3.5s presentation window is still active
+        long initialTurnPlayerId = game.PlayerPlaying.Id;
+        await updater.UpdateAsync(TimeSpan.FromSeconds(1.0));
+        Assert.True(game.IsInOpeningPresentationWindow);
+        Assert.Equal(initialTurnPlayerId, game.PlayerPlaying.Id);
+
+        // Finish the presentation window cleanly
+        await updater.UpdateAsync(TimeSpan.FromSeconds(Game.OpeningPresentationDelaySeconds));
+        Assert.False(game.IsInOpeningPresentationWindow);
 
         // If the turn immediately following the opening pose belongs to a bot, GameServerUpdater MUST advance it without any human input!
         int safetySteps = 0;

@@ -18,6 +18,8 @@ public class Game
     public const int BotTakeoverStrikeLimit = 3;
     public const double BotTakeoverDelaySeconds = 1.2;
     public const double DisconnectGraceWindowSeconds = 60.0;
+    public const double OpeningPresentationDelaySeconds = 3.5;
+    public const int OpeningPresentationDelayMs = 3500;
 
     public int Id { get; }
     public int LobbyId { get; set; }
@@ -84,6 +86,9 @@ public class Game
     public string? TeamBName { get; set; }
     public string? TeamBTag { get; set; }
     public DateTime CurrentTurnStartedUtc { get; private set; } = DateTime.UtcNow;
+    public DateTime? RoundStartTimestampUtc { get; private set; }
+    public double OpeningPresentationRemainingSeconds { get; private set; }
+    public bool IsInOpeningPresentationWindow => !IsLegacyDrawAdvance && OpeningPresentationRemainingSeconds > 0.0;
     public bool EloAppliedForCurrentMatch { get; set; }
     public bool TeamChallengeAbandonmentApplied { get; set; }
     public HashSet<long> PenalizedAbandonerIds { get; } = [];
@@ -370,7 +375,63 @@ public class Game
         // Immediately align CurrentPlayer / PlayerTurn to the resolved opening poser ([6|6] / highest double / highest tile)
         // so whether a human or bot opens, PlayerPlaying and turn timers target the exact poser right after dealing.
         SyncOpeningPoserToCurrentPlayer();
+        BeginOpeningPresentationWindow();
         BumpStateVersion();
+    }
+
+    public void BeginOpeningPresentationWindow(double? delaySeconds = null)
+    {
+        if (IsLegacyDrawAdvance)
+        {
+            RoundStartTimestampUtc = null;
+            OpeningPresentationRemainingSeconds = 0.0;
+            return;
+        }
+
+        double duration = Math.Max(0.0, delaySeconds ?? OpeningPresentationDelaySeconds);
+        RoundStartTimestampUtc = DateTime.UtcNow;
+        OpeningPresentationRemainingSeconds = duration;
+    }
+
+    public bool TickOpeningPresentationWindow(double deltaSeconds)
+    {
+        if (!IsInOpeningPresentationWindow)
+        {
+            return false;
+        }
+
+        double step = Math.Max(0.0, deltaSeconds);
+        OpeningPresentationRemainingSeconds = Math.Max(0.0, OpeningPresentationRemainingSeconds - step);
+        if (OpeningPresentationRemainingSeconds <= 0.0)
+        {
+            CurrentTurnStartedUtc = DateTime.UtcNow;
+            return true;
+        }
+
+        return false;
+    }
+
+    public void ClearOpeningPresentationWindow()
+    {
+        OpeningPresentationRemainingSeconds = 0.0;
+    }
+
+    public int GetDealPresentationRemainingMs(DateTime? utcNow = null)
+    {
+        if (!IsInOpeningPresentationWindow)
+        {
+            return 0;
+        }
+
+        double remainingSeconds = OpeningPresentationRemainingSeconds;
+        if (RoundStartTimestampUtc.HasValue)
+        {
+            DateTime now = utcNow ?? DateTime.UtcNow;
+            double wallClockRemaining = Math.Max(0.0, OpeningPresentationDelaySeconds - Math.Max(0.0, (now - RoundStartTimestampUtc.Value).TotalSeconds));
+            remainingSeconds = Math.Min(remainingSeconds, wallClockRemaining);
+        }
+
+        return Math.Max(0, (int)Math.Round(remainingSeconds * 1000.0, MidpointRounding.AwayFromZero));
     }
 
     /// <summary>
@@ -480,6 +541,7 @@ public class Game
         }
 
         ApplyOpeningDomino(poser, inHand);
+        ClearOpeningPresentationWindow();
         poser.RecordManualAction();
         return true;
     }
@@ -604,6 +666,7 @@ public class Game
 
                 if (!isAutomated)
                 {
+                    ClearOpeningPresentationWindow();
                     PlayerPlaying.RecordManualAction();
                 }
                 BumpStateVersion();
@@ -702,6 +765,7 @@ public class Game
                 BotMemory.RecordDraw(idUser, openEndsBeforeDraw);
                 if (!isAutomated)
                 {
+                    ClearOpeningPresentationWindow();
                     PlayerPlaying.RecordManualAction();
                 }
                 BumpStateVersion();
@@ -1477,6 +1541,7 @@ public class Game
         }
         currentHandScored = true;
         LastHandResolution = finalResolution;
+        ClearOpeningPresentationWindow();
         EndTime = DateTime.Now;
         return true;
     }

@@ -36,8 +36,8 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         await CheckForTimerBeforeStart();
         await CheckForGeneralTimerInGames();
-        await CheckForPreciseBotAndInstantSkipTurns(deltaTime);
         await CheckForPlayerTurnTimer();
+        await CheckForPreciseBotAndInstantSkipTurns(deltaTime);
         await CheckForDisconnectGraceTimers();
     }
 
@@ -63,10 +63,40 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             bool hasDealtTiles = game.Players.Any(p => p.Hand.Count > 0);
             if (!hasDealtTiles) continue;
 
-            if (game.Phase == DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.AWAITING_POSE &&
-                game.MoveHistory.MoveHistory.Count == 0)
+            bool isAwaitingOpeningPose =
+                game.Phase == DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.AWAITING_POSE &&
+                game.MoveHistory.MoveHistory.Count == 0;
+
+            if (isAwaitingOpeningPose)
             {
                 game.SyncOpeningPoserToCurrentPlayer();
+            }
+
+            // Hold opening turn countdowns & bot actions until the round's opening presentation window (shuffle & deal) elapses
+            if (game.IsInOpeningPresentationWindow)
+            {
+                bool justElapsed = game.TickOpeningPresentationWindow(dt);
+                if (!justElapsed)
+                {
+                    continue;
+                }
+
+                // Presentation window just elapsed: execute an opening bot's [6|6] pose immediately
+                if (isAwaitingOpeningPose && game.PlayerPlaying.IsBotControlled)
+                {
+                    game.PlayerTurnTimer.HasStarted = false;
+                    game.PlayerTurnTimer.Duration = 0;
+                    game.BotTurnDelayRemainingSeconds = 0.0;
+                    readyToExecute.Add(game);
+                    continue;
+                }
+
+                // Otherwise arm the active player's turn timer cleanly now that dealing has completed
+                if (!game.PlayerTurnTimer.HasStarted)
+                {
+                    gameManager.StartTimerPlayerTurn(game.Id);
+                }
+                continue;
             }
 
             if (game.PlayerPlaying.IsBotControlled)

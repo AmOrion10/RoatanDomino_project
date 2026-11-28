@@ -261,14 +261,16 @@ public class RoatanMatchTimingConfigTests
         gameManager.CreateGameFromLobby(relaxedLobby, seed: 77);
         Game relaxedGame = gameManager.GetById(relaxedLobby.Id)!;
 
-        // Deal and advance until a bot is active in both games
+        // Deal and advance until a bot is active in both games (clear opening presentation window to isolate mid-game bot speed)
         fastGame.DistributeDominoes();
         fastGame.PlaceFirstDomino();
+        fastGame.ClearOpeningPresentationWindow();
         while (!fastGame.PlayerPlaying.IsBotControlled) fastGame.NextTurn();
         gameManager.StartTimerPlayerTurn(fastGame.Id);
 
         relaxedGame.DistributeDominoes();
         relaxedGame.PlaceFirstDomino();
+        relaxedGame.ClearOpeningPresentationWindow();
         while (!relaxedGame.PlayerPlaying.IsBotControlled) relaxedGame.NextTurn();
         gameManager.StartTimerPlayerTurn(relaxedGame.Id);
 

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 using DominoCommon.com.domino.common.Scripts.Enums;
@@ -93,5 +94,14 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "sc", NullValueHandling = NullValueHandling.Ignore)]
         public int SpectatorCount { get; set; }
+
+        [JsonProperty(PropertyName = "dpr", NullValueHandling = NullValueHandling.Ignore)]
+        public int DealPresentationRemainingMs { get; set; }
+
+        [JsonProperty(PropertyName = "pd", NullValueHandling = NullValueHandling.Ignore)]
+        public int PresentationDelayMs { get; set; }
+
+        [JsonProperty(PropertyName = "rst", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? RoundStartTimestampUtc { get; set; }
     }
 }

@@ -497,6 +497,10 @@ public static class DtoBuilder
             dto.LobbyId = game.LobbyId > 0 ? game.LobbyId : game.Id;
             dto.ReconnectToken = player.ReconnectToken;
             dto.StateVersion = game.StateVersion;
+            dto.HandNumber = game.HandNumber;
+            dto.DealPresentationRemainingMs = game.GetDealPresentationRemainingMs();
+            dto.PresentationDelayMs = Game.OpeningPresentationDelayMs;
+            dto.RoundStartTimestampUtc = game.RoundStartTimestampUtc;
         }
         return dto;
     }
@@ -572,7 +576,10 @@ public static class DtoBuilder
             StateVersion = game.StateVersion,
             OpenEndLeft = openEnds?.Left,
             OpenEndRight = openEnds?.Right,
-            SpectatorCount = game.SpectatorCount
+            SpectatorCount = game.SpectatorCount,
+            DealPresentationRemainingMs = game.GetDealPresentationRemainingMs(),
+            PresentationDelayMs = game.IsLegacyDrawAdvance ? 0 : Game.OpeningPresentationDelayMs,
+            RoundStartTimestampUtc = game.IsLegacyDrawAdvance ? null : game.RoundStartTimestampUtc
         };
     }
 
