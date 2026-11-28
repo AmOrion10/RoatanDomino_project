@@ -57,6 +57,13 @@ public static class RoatanVisualAssets
     public static Sprite IconFacebookSprite { get; private set; }
     public static Sprite IconDownloadUpdateSprite { get; private set; }
     public static Sprite IconGearSprite { get; private set; }
+    public static Sprite IconUndoSprite { get; private set; }
+    public static Sprite IconRedoSprite { get; private set; }
+    public static Sprite IconRecenterSprite { get; private set; }
+    public static Sprite IconGridLinesSprite { get; private set; }
+    public static Sprite IconLabelAaSprite { get; private set; }
+    public static Sprite IconRotateCwSprite { get; private set; }
+    public static Sprite SandboxGridTileSprite { get; private set; }
 
     public static RoatanThemeDefinition ActiveTheme { get; private set; } = RoatanThemeCatalog.ClassicRoatan;
     public static event Action<RoatanThemeDefinition> ThemeApplied;
@@ -87,7 +94,7 @@ public static class RoatanVisualAssets
 
     public static void EnsureInitialized()
     {
-        if (initialized && RoundedCardSprite != null && IconPlaySprite != null && OrientationCardFrameSprite != null) return;
+        if (initialized && RoundedCardSprite != null && IconPlaySprite != null && OrientationCardFrameSprite != null && IconUndoSprite != null) return;
         initialized = true;
 
         RoundedCardSprite = CreateRoundedRectSprite(96, 96, 22, Color.white, new Color(0.90f, 0.90f, 0.90f, 1f), 22);
@@ -140,6 +147,13 @@ public static class RoatanVisualAssets
         IconFacebookSprite = CreateFacebookIconSprite(96);
         IconDownloadUpdateSprite = CreateDownloadUpdateIconSprite(96);
         IconGearSprite = CreateGearIconSprite(96);
+        IconUndoSprite = CreateUndoRedoIconSprite(96, mirrorHorizontal: false);
+        IconRedoSprite = CreateUndoRedoIconSprite(96, mirrorHorizontal: true);
+        IconRecenterSprite = CreateRecenterIconSprite(96);
+        IconGridLinesSprite = CreateGridLinesIconSprite(96);
+        IconLabelAaSprite = CreateLabelAaIconSprite(96);
+        IconRotateCwSprite = CreateRotateCwIconSprite(96);
+        SandboxGridTileSprite = CreateSandboxGridTileSprite(64);
         ActiveTheme = RoatanThemeCatalog.GetUnlockedOrDefault(RoatanGameSettings.SelectedThemeId);
     }
 
@@ -1649,6 +1663,150 @@ public static class RoatanVisualAssets
             float hole = AaMask(dist - 0.145f, aa);
             return Mathf.Clamp01(wheel * (1f - hole));
         });
+    }
+
+    private static Sprite CreateUndoRedoIconSprite(int size, bool mirrorHorizontal)
+    {
+        return BuildMonochromeIcon(size, (rawP, aa) =>
+        {
+            Vector2 p = mirrorHorizontal ? new Vector2(1f - rawP.x, rawP.y) : rawP;
+            // Curved return shaft: top bar going left + semicircular right loop + lower return bar
+            float stroke = 0.052f;
+            float dTopBar = SdSegment(p, new Vector2(0.32f, 0.66f), new Vector2(0.58f, 0.66f)) - stroke;
+            float dBotBar = SdSegment(p, new Vector2(0.36f, 0.28f), new Vector2(0.58f, 0.28f)) - stroke;
+
+            // Semicircular right-side arc centered at (0.58, 0.47) with radius 0.19
+            Vector2 arcCenter = new Vector2(0.58f, 0.47f);
+            float dArc = p.x >= 0.56f
+                ? Mathf.Abs(Vector2.Distance(p, arcCenter) - 0.19f) - stroke
+                : 1f;
+
+            // Left-pointing arrowhead at (0.16, 0.66)
+            float dHead = SdTriangle(
+                p,
+                new Vector2(0.14f, 0.66f),
+                new Vector2(0.38f, 0.84f),
+                new Vector2(0.38f, 0.48f));
+
+            float d = Mathf.Min(dTopBar, Mathf.Min(dBotBar, Mathf.Min(dArc, dHead)));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateRecenterIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            float s = 0.044f;
+            // Four crisp framing corner brackets
+            float tl = Mathf.Min(
+                SdSegment(p, new Vector2(0.18f, 0.82f), new Vector2(0.38f, 0.82f)) - s,
+                SdSegment(p, new Vector2(0.18f, 0.82f), new Vector2(0.18f, 0.62f)) - s);
+            float tr = Mathf.Min(
+                SdSegment(p, new Vector2(0.82f, 0.82f), new Vector2(0.62f, 0.82f)) - s,
+                SdSegment(p, new Vector2(0.82f, 0.82f), new Vector2(0.82f, 0.62f)) - s);
+            float bl = Mathf.Min(
+                SdSegment(p, new Vector2(0.18f, 0.18f), new Vector2(0.38f, 0.18f)) - s,
+                SdSegment(p, new Vector2(0.18f, 0.18f), new Vector2(0.18f, 0.38f)) - s);
+            float br = Mathf.Min(
+                SdSegment(p, new Vector2(0.82f, 0.18f), new Vector2(0.62f, 0.18f)) - s,
+                SdSegment(p, new Vector2(0.82f, 0.18f), new Vector2(0.82f, 0.38f)) - s);
+
+            // Center target ring + center dot
+            float distCenter = Vector2.Distance(p, new Vector2(0.50f, 0.50f));
+            float ring = Mathf.Abs(distCenter - 0.17f) - 0.036f;
+            float dot = distCenter - 0.068f;
+
+            float d = Mathf.Min(tl, Mathf.Min(tr, Mathf.Min(bl, Mathf.Min(br, Mathf.Min(ring, dot)))));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateGridLinesIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            float stroke = 0.034f;
+            float outerStroke = 0.040f;
+            // Outer rounded frame
+            float outerBox = Mathf.Abs(SdRoundedBox(p - new Vector2(0.50f, 0.50f), new Vector2(0.34f, 0.34f), 0.06f)) - outerStroke;
+            // Two interior vertical lines & two interior horizontal lines (3x3 alignment grid)
+            float v1 = SdSegment(p, new Vector2(0.39f, 0.18f), new Vector2(0.39f, 0.82f)) - stroke;
+            float v2 = SdSegment(p, new Vector2(0.61f, 0.18f), new Vector2(0.61f, 0.82f)) - stroke;
+            float h1 = SdSegment(p, new Vector2(0.18f, 0.39f), new Vector2(0.82f, 0.39f)) - stroke;
+            float h2 = SdSegment(p, new Vector2(0.18f, 0.61f), new Vector2(0.82f, 0.61f)) - stroke;
+
+            float d = Mathf.Min(outerBox, Mathf.Min(v1, Mathf.Min(v2, Mathf.Min(h1, h2))));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateLabelAaIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            float s = 0.042f;
+            // Capital 'A' on left
+            float aLeft = SdSegment(p, new Vector2(0.14f, 0.24f), new Vector2(0.32f, 0.78f)) - s;
+            float aRight = SdSegment(p, new Vector2(0.32f, 0.78f), new Vector2(0.50f, 0.24f)) - s;
+            float aBar = SdSegment(p, new Vector2(0.21f, 0.42f), new Vector2(0.43f, 0.42f)) - 0.036f;
+
+            // Lowercase 'a' on right (bowl + right stem + top arch)
+            float stem = SdSegment(p, new Vector2(0.82f, 0.24f), new Vector2(0.82f, 0.54f)) - 0.040f;
+            float topArch = p.y >= 0.50f
+                ? Mathf.Abs(Vector2.Distance(p, new Vector2(0.71f, 0.50f)) - 0.11f) - 0.038f
+                : 1f;
+            float bowlCenterDist = Vector2.Distance(new Vector2((p.x - 0.70f) * 0.92f, p.y - 0.34f), Vector2.zero);
+            float bowl = Mathf.Abs(bowlCenterDist - 0.11f) - 0.036f;
+
+            float d = Mathf.Min(aLeft, Mathf.Min(aRight, Mathf.Min(aBar, Mathf.Min(stem, Mathf.Min(topArch, bowl)))));
+            return AaMask(d, aa);
+        });
+    }
+
+    private static Sprite CreateRotateCwIconSprite(int size)
+    {
+        return BuildMonochromeIcon(size, (p, aa) =>
+        {
+            Vector2 c = p - new Vector2(0.50f, 0.50f);
+            float dist = c.magnitude;
+            float angle = Mathf.Atan2(c.y, c.x) * Mathf.Rad2Deg;
+            if (angle < 0f) angle += 360f;
+
+            // 270-degree circular arc leaving a gap near upper-right (15..90 deg)
+            bool inArc = angle >= 65f || angle <= 15f;
+            float ring = inArc ? Mathf.Abs(dist - 0.29f) - 0.048f : 1f;
+            // Clockwise arrowhead pointing down-right at top-right of arc
+            float head = SdTriangle(
+                p,
+                new Vector2(0.84f, 0.52f),
+                new Vector2(0.64f, 0.74f),
+                new Vector2(0.58f, 0.48f));
+            return AaMask(Mathf.Min(ring, head), aa);
+        });
+    }
+
+    private static Sprite CreateSandboxGridTileSprite(int size)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        tex.wrapMode = TextureWrapMode.Repeat;
+        Color[] pixels = new Color[size * size];
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                bool isMajorEdge = x < 2 || y < 2;
+                bool isCrossTick = (x < 6 && y < 6);
+                float alpha = isCrossTick ? 0.55f : (isMajorEdge ? 0.28f : 0f);
+                pixels[y * size + x] = alpha > 0f ? new Color(1f, 1f, 1f, alpha) : Color.clear;
+            }
+        }
+
+        tex.SetPixels(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 }
 
