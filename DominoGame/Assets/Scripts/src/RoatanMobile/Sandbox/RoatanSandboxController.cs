@@ -10,7 +10,8 @@ using UnityEngine.UI;
 /// Completely isolated from RoatanMatchEngine, offline save slots, and RoatanOnlineController.
 /// Provides an icon-first HUD with PlayerPrefs-persisted Aa label toggle, Dynamic/Static table modes,
 /// pan/pinch/scroll camera with double-tap recenter, collapsible 28-tile tray (Unique Deck / Infinite Spawner),
-/// free 1-finger tile dragging, and a 64-step reversible command stack.
+/// free 1-finger tile dragging, a screen-clamped Contextual Tile Inspector with interactive Radial Rotation Wheel,
+/// per-tile scaling, flip, duplicate, lock/unlock, Z-order layering, and a 64-step reversible command stack.
 /// </summary>
 public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 {
@@ -24,6 +25,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private const float TapCancelDragDistancePx = 22f;
     private const float TrayHeaderHeight = 68f;
     private const float TrayBodyExpandedHeight = 304f;
+    private const float InspectorWidth = 776f;
+    private const float WheelDialDiameter = 204f;
+    private const float WheelKnobOrbitRadius = 81f;
+
+    private static readonly float[] SnapIncrementPresets = { 1f, 5f, 15f, 45f, 90f, 180f };
 
     private static readonly Color NavyBg = RoatanVisualAssets.OrientationCardNavy; // #0D2238
     private static readonly Color GoldAccent = RoatanVisualAssets.OrientationGold; // #E8B931
@@ -32,6 +38,13 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private static readonly Color ActiveGoldFill = new Color(232f / 255f, 185f / 255f, 49f / 255f, 0.24f);
     private static readonly Color SubtleGoldBorder = new Color(232f / 255f, 185f / 255f, 49f / 255f, 0.55f);
     private static readonly Color MutedTextCol = new Color(0.76f, 0.85f, 0.92f, 1f);
+
+    private enum InspectorSubPanel
+    {
+        None = 0,
+        Rotate = 1,
+        Scale = 2
+    }
 
     public bool IsOpen => sandboxRoot != null && sandboxRoot.activeSelf;
     public SandboxTableConfig CurrentConfig => config;
@@ -96,10 +109,51 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private bool suppressSliderCallback;
     private SandboxTableConfig sliderDragStartConfig;
 
-    // Selected Tile Micro Action Bar
-    private GameObject tileActionBarObj;
-    private RectTransform tileActionBarRect;
-    private TMP_Text tileActionTitleLabel;
+    // Contextual Tile Inspector Popover & Sub-Panels
+    private GameObject tileInspectorObj;
+    private RectTransform tileInspectorRect;
+    private TMP_Text inspectorHeaderLabel;
+    private RectTransform inspectorActionRowRect;
+    private readonly List<ToolbarButtonRef> inspectorButtons = new List<ToolbarButtonRef>();
+    private ToolbarButtonRef inspRotateBtnRef;
+    private ToolbarButtonRef inspScaleBtnRef;
+    private ToolbarButtonRef inspFlipBtnRef;
+    private ToolbarButtonRef inspDuplicateBtnRef;
+    private ToolbarButtonRef inspLockBtnRef;
+    private ToolbarButtonRef inspFrontBtnRef;
+    private ToolbarButtonRef inspBackBtnRef;
+    private ToolbarButtonRef inspDeleteBtnRef;
+    private InspectorSubPanel activeInspectorSubPanel = InspectorSubPanel.None;
+
+    // Per-Tile Scale Sub-Panel UI
+    private GameObject tileScaleSubPanelObj;
+    private RectTransform tileScaleSubPanelRect;
+    private Slider tileScaleSlider;
+    private TMP_Text tileScaleValueLabel;
+    private Button tileScaleResetBtn;
+    private bool suppressTileScaleSliderCallback;
+    private float tileScaleDragStartValue = 1f;
+    private string tileScaleDragTileId;
+
+    // Interactive Radial Rotation Wheel Sub-Panel UI
+    private GameObject rotationWheelSubPanelObj;
+    private RectTransform rotationWheelSubPanelRect;
+    private RectTransform rotationDialRect;
+    private RectTransform rotationKnobRect;
+    private TMP_Text rotationAngleReadoutLabel;
+    private TMP_Text rotationStepMinusLabel;
+    private TMP_Text rotationStepPlusLabel;
+    private readonly List<SnapPresetButtonRef> snapPresetButtons = new List<SnapPresetButtonRef>();
+    private TMP_Text customSnapValueLabel;
+    private bool isDraggingRotationWheel;
+    private float wheelDragStartAngle;
+    private float lastSnappedWheelAngle;
+
+    // Subtle non-blocking Toast Banner (e.g. Unique Deck duplicate notice)
+    private GameObject toastObj;
+    private CanvasGroup toastCanvasGroup;
+    private TMP_Text toastLabel;
+    private float toastTimer;
 
     // Collapsible 28-Tile Bottom Tray UI
     private RectTransform trayPanelRect;
@@ -132,6 +186,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         public Image ShadowImg;
         public Image FaceImg;
         public Image SelectionOutlineImg;
+        public GameObject LockBadgeObj;
         public SandboxTileInputHandler InputHandler;
     }
 
@@ -151,6 +206,14 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private class StaticPresetButtonRef
     {
         public Vector2 SizeUnits;
+        public Image Background;
+        public Image Outline;
+        public TMP_Text Label;
+    }
+
+    private class SnapPresetButtonRef
+    {
+        public float Degrees;
         public Image Background;
         public Image Outline;
         public TMP_Text Label;
@@ -189,7 +252,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshUndoRedoVisuals();
         RefreshClearButtonVisuals();
         RefreshTrayAvailability();
-        UpdateSelectedTileActionBar();
+        RefreshTileInspector();
 
         sandboxRoot.SetActive(false);
     }
@@ -222,7 +285,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (sandboxRoot == null) return;
         EndTrayGhostDrag();
         CloseSettingsPopover();
+        SelectTile(null);
         isDraggingTile = false;
+        isDraggingRotationWheel = false;
         isPinching = false;
         sandboxRoot.SetActive(false);
     }
@@ -242,8 +307,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         BuildTableViewport();
         BuildTopToolbar();
         BuildTableSettingsPopover();
-        BuildSelectedTileActionBar();
         BuildBottomTileTray();
+        BuildContextualTileInspector();
+        BuildToastBanner();
         BuildDragGhostLayer();
     }
 
@@ -302,7 +368,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         staticTableFrameRect.pivot = new Vector2(0.5f, 0.5f);
         staticTableFrameRect.anchoredPosition = Vector2.zero;
 
-        // Subtle inner felt highlight to distinguish fixed portrait table bounds
         Image fillImg = staticTableFrameObj.AddComponent<Image>();
         fillImg.color = new Color(0.05f, 0.34f, 0.38f, 0.24f);
         fillImg.raycastTarget = false;
@@ -314,14 +379,12 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         CreateStaticRail(staticTableFrameObj.transform, "RailLeft", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(railThickness, 0f), GoldAccent);
         CreateStaticRail(staticTableFrameObj.transform, "RailRight", new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-railThickness, 0f), Vector2.zero, GoldAccent);
 
-        // Subtle inner gold pinstripe 14px inside the outer rails
         Color innerGold = new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.38f);
         CreateStaticRail(staticTableFrameObj.transform, "InnerTop", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(14f, -16f), new Vector2(-14f, -14f), innerGold);
         CreateStaticRail(staticTableFrameObj.transform, "InnerBottom", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(14f, 14f), new Vector2(-14f, 16f), innerGold);
         CreateStaticRail(staticTableFrameObj.transform, "InnerLeft", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(14f, 14f), new Vector2(16f, -14f), innerGold);
         CreateStaticRail(staticTableFrameObj.transform, "InnerRight", new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-16f, 14f), new Vector2(-14f, -14f), innerGold);
 
-        // Corner dimension badge inside top-left of static table rail
         GameObject badgeObj = CreateRoundedCard(staticTableFrameObj.transform, "StaticSizeBadge", new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.90f), Vector2.zero, new Vector2(210f, 40f));
         RectTransform badgeRect = badgeObj.GetComponent<RectTransform>();
         badgeRect.anchorMin = new Vector2(0f, 1f);
@@ -364,7 +427,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         gridOverlayImage = gridOverlayObj.AddComponent<Image>();
         gridOverlayImage.sprite = RoatanVisualAssets.SandboxGridTileSprite;
         gridOverlayImage.type = Image.Type.Tiled;
-        // Sprite is 64px @ 100 PPU -> tile size 64 units; multiplier = 64 / 62 ~= 1.0322f aligns grid to BaseTileW (62px)
         gridOverlayImage.pixelsPerUnitMultiplier = 64f / BaseTileW;
         gridOverlayImage.color = new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.24f);
         gridOverlayImage.raycastTarget = false;
@@ -398,26 +460,19 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         hlg.childForceExpandWidth = true;
         hlg.childForceExpandHeight = true;
 
-        // 1. Exit / Back
-        CreateToolbarButton(barObj.transform, "BtnExit", RoatanVisualAssets.IconBackChevronSprite, "Exit", GoldAccent, OnExitClicked);
-        // 2. Undo
-        undoBtnRef = CreateToolbarButton(barObj.transform, "BtnUndo", RoatanVisualAssets.IconUndoSprite, "Undo", Color.white, OnUndoClicked);
-        // 3. Redo
-        redoBtnRef = CreateToolbarButton(barObj.transform, "BtnRedo", RoatanVisualAssets.IconRedoSprite, "Redo", Color.white, OnRedoClicked);
-        // 4. Table Settings
-        settingsBtnRef = CreateToolbarButton(barObj.transform, "BtnSettings", RoatanVisualAssets.IconSlidersSprite, "Table", GoldAccent, ToggleSettingsPopover);
-        // 5. Grid Toggle
-        gridBtnRef = CreateToolbarButton(barObj.transform, "BtnGrid", RoatanVisualAssets.IconGridLinesSprite, "Grid", Color.white, OnGridToggleClicked);
-        // 6. Recenter Camera
-        CreateToolbarButton(barObj.transform, "BtnRecenter", RoatanVisualAssets.IconRecenterSprite, "Fit", Color.white, () => RecenterCamera(playSound: true, immediate: false));
-        // 7. Clear Table (reversible ClearTableCommand)
-        clearBtnRef = CreateToolbarButton(barObj.transform, "BtnClear", RoatanVisualAssets.IconTrashSprite, "Clear", RoatanVisualAssets.SunsetCoral, OnClearTableClicked);
-        // 8. Aa Label Toggle (Icon-Only vs Icon + Text Label, saved in PlayerPrefs)
-        labelToggleBtnRef = CreateToolbarButton(barObj.transform, "BtnAaToggle", RoatanVisualAssets.IconLabelAaSprite, "Labels", GoldAccent, OnToggleIconLabelsClicked);
+        CreateToolbarButton(barObj.transform, toolbarButtons, "BtnExit", RoatanVisualAssets.IconBackChevronSprite, "Exit", GoldAccent, OnExitClicked);
+        undoBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnUndo", RoatanVisualAssets.IconUndoSprite, "Undo", Color.white, OnUndoClicked);
+        redoBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnRedo", RoatanVisualAssets.IconRedoSprite, "Redo", Color.white, OnRedoClicked);
+        settingsBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnSettings", RoatanVisualAssets.IconSlidersSprite, "Table", GoldAccent, ToggleSettingsPopover);
+        gridBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnGrid", RoatanVisualAssets.IconGridLinesSprite, "Grid", Color.white, OnGridToggleClicked);
+        CreateToolbarButton(barObj.transform, toolbarButtons, "BtnRecenter", RoatanVisualAssets.IconRecenterSprite, "Fit", Color.white, () => RecenterCamera(playSound: true, immediate: false));
+        clearBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnClear", RoatanVisualAssets.IconTrashSprite, "Clear", RoatanVisualAssets.SunsetCoral, OnClearTableClicked);
+        labelToggleBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnAaToggle", RoatanVisualAssets.IconLabelAaSprite, "Labels", GoldAccent, OnToggleIconLabelsClicked);
     }
 
     private ToolbarButtonRef CreateToolbarButton(
         Transform parent,
+        List<ToolbarButtonRef> registry,
         string name,
         Sprite iconSprite,
         string labelText,
@@ -455,7 +510,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         iconRect.anchorMax = new Vector2(0.5f, 0.5f);
         iconRect.pivot = new Vector2(0.5f, 0.5f);
         iconRect.anchoredPosition = Vector2.zero;
-        iconRect.sizeDelta = new Vector2(38f, 38f);
+        iconRect.sizeDelta = new Vector2(36f, 36f);
         Image iconImg = iconObj.AddComponent<Image>();
         iconImg.sprite = iconSprite;
         iconImg.preserveAspect = true;
@@ -468,20 +523,20 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         lblRect.anchorMin = new Vector2(0f, 0f);
         lblRect.anchorMax = new Vector2(1f, 0f);
         lblRect.pivot = new Vector2(0.5f, 0f);
-        lblRect.anchoredPosition = new Vector2(0f, 6f);
-        lblRect.sizeDelta = new Vector2(-6f, 26f);
+        lblRect.anchoredPosition = new Vector2(0f, 5f);
+        lblRect.sizeDelta = new Vector2(-4f, 24f);
 
         TextMeshProUGUI tmp = lblObj.AddComponent<TextMeshProUGUI>();
         if (uiFont != null) tmp.font = uiFont;
         tmp.text = labelText;
-        tmp.fontSize = 18f;
+        tmp.fontSize = 16f;
         tmp.fontStyle = FontStyles.Bold;
         tmp.color = Color.white;
         tmp.alignment = TextAlignmentOptions.Center;
         tmp.enableWordWrapping = false;
         tmp.enableAutoSizing = true;
-        tmp.fontSizeMin = 13f;
-        tmp.fontSizeMax = 18f;
+        tmp.fontSizeMin = 12f;
+        tmp.fontSizeMax = 17f;
         tmp.raycastTarget = false;
 
         ToolbarButtonRef bRef = new ToolbarButtonRef
@@ -496,7 +551,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             LabelText = tmp,
             LabelObj = lblObj
         };
-        toolbarButtons.Add(bRef);
+        registry?.Add(bRef);
         return bRef;
     }
 
@@ -517,7 +572,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         cardBg.color = Color.white;
         cardBg.raycastTarget = true;
 
-        // Title + Close
         CreateText(settingsPopoverObj.transform, "PopoverTitle", "TABLE SETTINGS", 28, FontStyles.Bold, GoldAccent, new Vector2(-30f, 186f), new Vector2(520f, 44f));
 
         Button closeBtn = CreatePillButton(settingsPopoverObj.transform, "BtnClosePopover", "X", NavyButtonFill, new Vector2(332f, 186f), new Vector2(56f, 52f), 24, () =>
@@ -527,7 +581,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         });
         CreateOutline(closeBtn.transform, SubtleGoldBorder);
 
-        // 1. Table Mode: Dynamic vs Static
         CreateText(settingsPopoverObj.transform, "ModeLbl", "TABLE MODE", 21, FontStyles.Bold, MutedTextCol, new Vector2(-240f, 118f), new Vector2(220f, 34f))
             .alignment = TextAlignmentOptions.MidlineLeft;
 
@@ -541,7 +594,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         staticModeBtnOutline = CreateOutline(staBtn.transform, SubtleGoldBorder);
         staticModeBtnText = staBtn.GetComponentInChildren<TMP_Text>();
 
-        // 2. Static Table Presets: 6x10 / 8x14 / 10x16
         CreateText(settingsPopoverObj.transform, "PresetLbl", "STATIC TABLE PRESETS (PORTRAIT)", 21, FontStyles.Bold, MutedTextCol, new Vector2(-140f, -6f), new Vector2(440f, 34f))
             .alignment = TextAlignmentOptions.MidlineLeft;
 
@@ -563,7 +615,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             });
         }
 
-        // 3. Global Tile Size Slider (0.5x - 2.0x)
         CreateText(settingsPopoverObj.transform, "ScaleLbl", "GLOBAL TILE SIZE", 21, FontStyles.Bold, MutedTextCol, new Vector2(-216f, -124f), new Vector2(280f, 34f))
             .alignment = TextAlignmentOptions.MidlineLeft;
 
@@ -576,10 +627,272 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         SandboxSliderCommitHook commitHook = globalScaleSlider.gameObject.AddComponent<SandboxSliderCommitHook>();
         commitHook.Bind(OnGlobalScaleSliderDragStart, OnGlobalScaleSliderDragEnd);
 
-        // Summary caption
         settingsModeSummaryLabel = CreateText(settingsPopoverObj.transform, "ModeSummary", "Dynamic Mode • Auto-frames placed tiles", 19, FontStyles.Italic, MutedTextCol, new Vector2(0f, -206f), new Vector2(700f, 30f));
 
         settingsPopoverObj.SetActive(false);
+    }
+
+    // ==================== CONTEXTUAL TILE INSPECTOR & RADIAL WHEEL ====================
+
+    private void BuildContextualTileInspector()
+    {
+        tileInspectorObj = new GameObject("ContextualTileInspector");
+        tileInspectorObj.transform.SetParent(sandboxRoot.transform, false);
+        tileInspectorRect = tileInspectorObj.AddComponent<RectTransform>();
+        tileInspectorRect.anchorMin = new Vector2(0.5f, 0.5f);
+        tileInspectorRect.anchorMax = new Vector2(0.5f, 0.5f);
+        tileInspectorRect.pivot = new Vector2(0.5f, 0.5f);
+        tileInspectorRect.anchoredPosition = Vector2.zero;
+        tileInspectorRect.sizeDelta = new Vector2(InspectorWidth, 140f);
+
+        Image bg = tileInspectorObj.AddComponent<Image>();
+        bg.sprite = RoatanVisualAssets.OrientationCardFrameSprite;
+        bg.type = Image.Type.Sliced;
+        bg.color = Color.white;
+        bg.raycastTarget = true;
+
+        // Top compact header strip
+        GameObject hdrObj = new GameObject("InspectorHeader");
+        hdrObj.transform.SetParent(tileInspectorObj.transform, false);
+        RectTransform hdrRect = hdrObj.AddComponent<RectTransform>();
+        hdrRect.anchorMin = new Vector2(0f, 1f);
+        hdrRect.anchorMax = new Vector2(1f, 1f);
+        hdrRect.pivot = new Vector2(0.5f, 1f);
+        hdrRect.anchoredPosition = new Vector2(0f, -8f);
+        hdrRect.sizeDelta = new Vector2(-24f, 38f);
+
+        inspectorHeaderLabel = CreateText(hdrObj.transform, "HeaderText", "[6|6] • 0° • 1.00×", 22, FontStyles.Bold, GoldAccent, Vector2.zero, Vector2.zero);
+        RectTransform hdrLblRect = inspectorHeaderLabel.GetComponent<RectTransform>();
+        hdrLblRect.anchorMin = new Vector2(0f, 0f);
+        hdrLblRect.anchorMax = new Vector2(1f, 1f);
+        hdrLblRect.offsetMin = new Vector2(6f, 0f);
+        hdrLblRect.offsetMax = new Vector2(-46f, 0f);
+        inspectorHeaderLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        inspectorHeaderLabel.raycastTarget = false;
+
+        Button dismissBtn = CreatePillButton(hdrObj.transform, "BtnDismissInspector", "X", NavyButtonFill, Vector2.zero, new Vector2(40f, 36f), 20, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            SelectTile(null);
+        });
+        RectTransform dismissRect = dismissBtn.GetComponent<RectTransform>();
+        dismissRect.anchorMin = new Vector2(1f, 0.5f);
+        dismissRect.anchorMax = new Vector2(1f, 0.5f);
+        dismissRect.pivot = new Vector2(1f, 0.5f);
+        dismissRect.anchoredPosition = Vector2.zero;
+        CreateOutline(dismissBtn.transform, SubtleGoldBorder);
+
+        // Icon-First Action Row (8 buttons; responds to Aa label toggle)
+        GameObject rowObj = new GameObject("InspectorActionRow");
+        rowObj.transform.SetParent(tileInspectorObj.transform, false);
+        inspectorActionRowRect = rowObj.AddComponent<RectTransform>();
+        inspectorActionRowRect.anchorMin = new Vector2(0f, 1f);
+        inspectorActionRowRect.anchorMax = new Vector2(1f, 1f);
+        inspectorActionRowRect.pivot = new Vector2(0.5f, 1f);
+        inspectorActionRowRect.anchoredPosition = new Vector2(0f, -50f);
+        inspectorActionRowRect.sizeDelta = new Vector2(-20f, 74f);
+
+        HorizontalLayoutGroup rowHlg = rowObj.AddComponent<HorizontalLayoutGroup>();
+        rowHlg.padding = new RectOffset(4, 4, 2, 2);
+        rowHlg.spacing = 7f;
+        rowHlg.childAlignment = TextAnchor.MiddleCenter;
+        rowHlg.childControlWidth = true;
+        rowHlg.childControlHeight = true;
+        rowHlg.childForceExpandWidth = true;
+        rowHlg.childForceExpandHeight = true;
+
+        inspectorButtons.Clear();
+        inspRotateBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspRotate", RoatanVisualAssets.IconRotateCwSprite, "Rotate", GoldAccent, OnInspectorRotateClicked);
+        inspScaleBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspScale", RoatanVisualAssets.IconScaleSprite, "Size", Color.white, OnInspectorScaleClicked);
+        inspFlipBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspFlip", RoatanVisualAssets.IconFlipSprite, "Flip", Color.white, OnInspectorFlipClicked);
+        inspDuplicateBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspDuplicate", RoatanVisualAssets.IconDuplicateSprite, "Copy", Color.white, OnInspectorDuplicateClicked);
+        inspLockBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspLock", RoatanVisualAssets.IconLockSprite, "Lock", GoldAccent, OnInspectorLockToggleClicked);
+        inspFrontBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspFront", RoatanVisualAssets.IconBringFrontSprite, "Front", Color.white, OnInspectorBringFrontClicked);
+        inspBackBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspBack", RoatanVisualAssets.IconSendBackSprite, "Back", Color.white, OnInspectorSendBackClicked);
+        inspDeleteBtnRef = CreateToolbarButton(rowObj.transform, inspectorButtons, "BtnInspDelete", RoatanVisualAssets.IconTrashSprite, "Delete", RoatanVisualAssets.SunsetCoral, OnInspectorDeleteClicked);
+
+        BuildTileScaleSubPanel(tileInspectorObj.transform);
+        BuildRadialRotationWheelSubPanel(tileInspectorObj.transform);
+
+        tileInspectorObj.SetActive(false);
+    }
+
+    private void BuildTileScaleSubPanel(Transform parent)
+    {
+        tileScaleSubPanelObj = CreateRoundedCard(parent, "TileScaleSubPanel", NavyPanelDark, Vector2.zero, new Vector2(InspectorWidth - 28f, 114f));
+        tileScaleSubPanelRect = tileScaleSubPanelObj.GetComponent<RectTransform>();
+        tileScaleSubPanelRect.anchorMin = new Vector2(0.5f, 0f);
+        tileScaleSubPanelRect.anchorMax = new Vector2(0.5f, 0f);
+        tileScaleSubPanelRect.pivot = new Vector2(0.5f, 0f);
+        tileScaleSubPanelRect.anchoredPosition = new Vector2(0f, 12f);
+        CreateOutline(tileScaleSubPanelObj.transform, SubtleGoldBorder);
+
+        CreateText(tileScaleSubPanelObj.transform, "TileScaleTitle", "TILE SIZE", 20, FontStyles.Bold, MutedTextCol, new Vector2(-264f, 30f), new Vector2(180f, 32f))
+            .alignment = TextAlignmentOptions.MidlineLeft;
+
+        GameObject pill = CreateRoundedCard(tileScaleSubPanelObj.transform, "TileScaleReadoutPill", NavyBg, new Vector2(166f, 30f), new Vector2(118f, 36f));
+        CreateOutline(pill.transform, GoldAccent);
+        tileScaleValueLabel = CreateText(pill.transform, "ValTxt", "1.00×", 21, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(108f, 32f));
+
+        tileScaleResetBtn = CreatePillButton(tileScaleSubPanelObj.transform, "BtnResetTileScale", "1×", NavyButtonFill, new Vector2(292f, 30f), new Vector2(96f, 38f), 21, OnTileScaleResetClicked);
+        CreateOutline(tileScaleResetBtn.transform, GoldAccent);
+        TMP_Text resetLbl = tileScaleResetBtn.GetComponentInChildren<TMP_Text>();
+        if (resetLbl != null) resetLbl.color = GoldAccent;
+
+        tileScaleSlider = BuildStyledSlider(tileScaleSubPanelObj.transform, "TileScaleSlider", new Vector2(0f, -22f), new Vector2(692f, 44f), SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale, 1f);
+        tileScaleSlider.onValueChanged.AddListener(OnTileScaleSliderChanged);
+        SandboxSliderCommitHook hook = tileScaleSlider.gameObject.AddComponent<SandboxSliderCommitHook>();
+        hook.Bind(OnTileScaleSliderDragStart, OnTileScaleSliderDragEnd);
+
+        tileScaleSubPanelObj.SetActive(false);
+    }
+
+    private void BuildRadialRotationWheelSubPanel(Transform parent)
+    {
+        rotationWheelSubPanelObj = CreateRoundedCard(parent, "RadialRotationWheelPanel", NavyPanelDark, Vector2.zero, new Vector2(InspectorWidth - 28f, 376f));
+        rotationWheelSubPanelRect = rotationWheelSubPanelObj.GetComponent<RectTransform>();
+        rotationWheelSubPanelRect.anchorMin = new Vector2(0.5f, 0f);
+        rotationWheelSubPanelRect.anchorMax = new Vector2(0.5f, 0f);
+        rotationWheelSubPanelRect.pivot = new Vector2(0.5f, 0f);
+        rotationWheelSubPanelRect.anchoredPosition = new Vector2(0f, 12f);
+        CreateOutline(rotationWheelSubPanelObj.transform, SubtleGoldBorder);
+
+        // Tactile circular dial centered in upper region of sub-panel
+        GameObject dialObj = new GameObject("RotationWheelDial");
+        dialObj.transform.SetParent(rotationWheelSubPanelObj.transform, false);
+        rotationDialRect = dialObj.AddComponent<RectTransform>();
+        rotationDialRect.anchoredPosition = new Vector2(0f, 74f);
+        rotationDialRect.sizeDelta = new Vector2(WheelDialDiameter, WheelDialDiameter);
+
+        Image dialImg = dialObj.AddComponent<Image>();
+        dialImg.sprite = RoatanVisualAssets.RotationWheelDialSprite;
+        dialImg.color = Color.white;
+        dialImg.raycastTarget = true;
+
+        SandboxRotationWheelHandler wheelHandler = dialObj.AddComponent<SandboxRotationWheelHandler>();
+        wheelHandler.Bind(this, rotationDialRect);
+
+        // Orbiting gold pointer knob along the dial ring
+        GameObject knobObj = new GameObject("WheelPointerKnob");
+        knobObj.transform.SetParent(dialObj.transform, false);
+        rotationKnobRect = knobObj.AddComponent<RectTransform>();
+        rotationKnobRect.anchorMin = new Vector2(0.5f, 0.5f);
+        rotationKnobRect.anchorMax = new Vector2(0.5f, 0.5f);
+        rotationKnobRect.pivot = new Vector2(0.5f, 0.5f);
+        rotationKnobRect.anchoredPosition = new Vector2(0f, WheelKnobOrbitRadius);
+        rotationKnobRect.sizeDelta = new Vector2(28f, 28f);
+
+        Image knobImg = knobObj.AddComponent<Image>();
+        knobImg.sprite = RoatanVisualAssets.CircleSprite;
+        knobImg.color = GoldAccent;
+        knobImg.raycastTarget = false;
+
+        GameObject knobRing = new GameObject("Ring");
+        knobRing.transform.SetParent(knobObj.transform, false);
+        RectTransform krRt = knobRing.AddComponent<RectTransform>();
+        krRt.anchorMin = Vector2.zero;
+        krRt.anchorMax = Vector2.one;
+        krRt.offsetMin = Vector2.zero;
+        krRt.offsetMax = Vector2.zero;
+        Image krImg = knobRing.AddComponent<Image>();
+        krImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        krImg.color = Color.white;
+        krImg.raycastTarget = false;
+
+        // Bold gold live angle readout in center of the wheel
+        rotationAngleReadoutLabel = CreateText(dialObj.transform, "AngleReadout", "0°", 36, FontStyles.Bold, GoldAccent, new Vector2(0f, 8f), new Vector2(124f, 48f));
+        rotationAngleReadoutLabel.raycastTarget = false;
+        TMP_Text dragHint = CreateText(dialObj.transform, "DialHint", "DRAG DIAL", 14, FontStyles.Bold, MutedTextCol, new Vector2(0f, -26f), new Vector2(116f, 24f));
+        dragHint.raycastTarget = false;
+
+        // Quick '-' and '+' single-increment nudge buttons flanking the circular dial
+        Button minusBtn = CreatePillButton(rotationWheelSubPanelObj.transform, "BtnWheelMinus", "-5°", NavyButtonFill, new Vector2(-214f, 74f), new Vector2(142f, 68f), 26, () => NudgeSelectedTileRotation(-1));
+        CreateOutline(minusBtn.transform, GoldAccent);
+        rotationStepMinusLabel = minusBtn.GetComponentInChildren<TMP_Text>();
+        if (rotationStepMinusLabel != null) rotationStepMinusLabel.color = GoldAccent;
+
+        Button plusBtn = CreatePillButton(rotationWheelSubPanelObj.transform, "BtnWheelPlus", "+5°", NavyButtonFill, new Vector2(214f, 74f), new Vector2(142f, 68f), 26, () => NudgeSelectedTileRotation(1));
+        CreateOutline(plusBtn.transform, GoldAccent);
+        rotationStepPlusLabel = plusBtn.GetComponentInChildren<TMP_Text>();
+        if (rotationStepPlusLabel != null) rotationStepPlusLabel.color = GoldAccent;
+
+        // Quick-select Snap Increment pills: 1°, 5°, 15°, 45°, 90°, 180°
+        GameObject snapRowObj = new GameObject("SnapPresetsRow");
+        snapRowObj.transform.SetParent(rotationWheelSubPanelObj.transform, false);
+        RectTransform snapRowRect = snapRowObj.AddComponent<RectTransform>();
+        snapRowRect.anchoredPosition = new Vector2(0f, -66f);
+        snapRowRect.sizeDelta = new Vector2(714f, 52f);
+
+        HorizontalLayoutGroup snapHlg = snapRowObj.AddComponent<HorizontalLayoutGroup>();
+        snapHlg.spacing = 8f;
+        snapHlg.childAlignment = TextAnchor.MiddleCenter;
+        snapHlg.childControlWidth = true;
+        snapHlg.childControlHeight = true;
+        snapHlg.childForceExpandWidth = true;
+        snapHlg.childForceExpandHeight = true;
+
+        snapPresetButtons.Clear();
+        for (int i = 0; i < SnapIncrementPresets.Length; i++)
+        {
+            float presetDeg = SnapIncrementPresets[i];
+            Button sBtn = CreatePillButton(snapRowObj.transform, $"BtnSnap_{presetDeg}", $"{presetDeg:0}°", NavyButtonFill, Vector2.zero, new Vector2(108f, 48f), 22, () => SetRotationSnapDegrees(presetDeg));
+            Image sOutline = CreateOutline(sBtn.transform, SubtleGoldBorder);
+            snapPresetButtons.Add(new SnapPresetButtonRef
+            {
+                Degrees = presetDeg,
+                Background = sBtn.GetComponent<Image>(),
+                Outline = sOutline,
+                Label = sBtn.GetComponentInChildren<TMP_Text>()
+            });
+        }
+
+        // Custom numeric step adjuster (- / + from 1° to 180°)
+        CreateText(rotationWheelSubPanelObj.transform, "CustomStepLbl", "CUSTOM SNAP STEP (1°–180°)", 19, FontStyles.Bold, MutedTextCol, new Vector2(-176f, -138f), new Vector2(340f, 36f))
+            .alignment = TextAlignmentOptions.MidlineLeft;
+
+        Button customMinus = CreatePillButton(rotationWheelSubPanelObj.transform, "BtnCustomStepMinus", "−", NavyButtonFill, new Vector2(88f, -138f), new Vector2(68f, 48f), 28, () => AdjustCustomSnapStep(-1f));
+        CreateOutline(customMinus.transform, SubtleGoldBorder);
+
+        GameObject customValPill = CreateRoundedCard(rotationWheelSubPanelObj.transform, "CustomStepValuePill", NavyBg, new Vector2(198f, -138f), new Vector2(124f, 48f));
+        CreateOutline(customValPill.transform, GoldAccent);
+        customSnapValueLabel = CreateText(customValPill.transform, "CustomStepVal", "5°", 23, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(114f, 40f));
+
+        Button customPlus = CreatePillButton(rotationWheelSubPanelObj.transform, "BtnCustomStepPlus", "+", NavyButtonFill, new Vector2(308f, -138f), new Vector2(68f, 48f), 28, () => AdjustCustomSnapStep(1f));
+        CreateOutline(customPlus.transform, SubtleGoldBorder);
+
+        rotationWheelSubPanelObj.SetActive(false);
+    }
+
+    private void BuildToastBanner()
+    {
+        toastObj = CreateRoundedCard(sandboxRoot.transform, "SandboxToastBanner", NavyBg, Vector2.zero, new Vector2(580f, 52f));
+        RectTransform rt = toastObj.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 1f);
+        rt.anchorMax = new Vector2(0.5f, 1f);
+        rt.pivot = new Vector2(0.5f, 1f);
+        rt.anchoredPosition = new Vector2(0f, -134f);
+
+        Image bg = toastObj.GetComponent<Image>();
+        bg.raycastTarget = false;
+        CreateOutline(toastObj.transform, GoldAccent);
+
+        toastCanvasGroup = toastObj.AddComponent<CanvasGroup>();
+        toastCanvasGroup.blocksRaycasts = false;
+        toastCanvasGroup.interactable = false;
+
+        toastLabel = CreateText(toastObj.transform, "ToastText", "", 21, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(548f, 40f));
+        toastLabel.raycastTarget = false;
+        toastObj.SetActive(false);
+    }
+
+    private void ShowToast(string message, float duration = 2.1f)
+    {
+        if (toastObj == null || toastLabel == null) return;
+        toastLabel.text = message;
+        toastTimer = duration;
+        toastCanvasGroup.alpha = 1f;
+        toastObj.transform.SetAsLastSibling();
+        toastObj.SetActive(true);
     }
 
     private Slider BuildStyledSlider(Transform parent, string name, Vector2 pos, Vector2 size, float minVal, float maxVal, float initialVal)
@@ -590,7 +903,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         sRect.anchoredPosition = pos;
         sRect.sizeDelta = size;
 
-        // Track background
         GameObject bgObj = new GameObject("Background");
         bgObj.transform.SetParent(sliderObj.transform, false);
         RectTransform bgRect = bgObj.AddComponent<RectTransform>();
@@ -603,7 +915,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         bgImg.type = Image.Type.Sliced;
         bgImg.color = new Color(0.06f, 0.14f, 0.22f, 1f);
 
-        // Fill area
         GameObject fillArea = new GameObject("FillArea");
         fillArea.transform.SetParent(sliderObj.transform, false);
         RectTransform faRect = fillArea.AddComponent<RectTransform>();
@@ -623,7 +934,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         fillImg.type = Image.Type.Sliced;
         fillImg.color = GoldAccent;
 
-        // Handle slide area
         GameObject handleArea = new GameObject("HandleSlideArea");
         handleArea.transform.SetParent(sliderObj.transform, false);
         RectTransform haRect = handleArea.AddComponent<RectTransform>();
@@ -664,41 +974,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         return slider;
     }
 
-    private void BuildSelectedTileActionBar()
-    {
-        tileActionBarObj = new GameObject("SelectedTileActionBar");
-        tileActionBarObj.transform.SetParent(sandboxRoot.transform, false);
-        tileActionBarRect = tileActionBarObj.AddComponent<RectTransform>();
-        tileActionBarRect.anchorMin = new Vector2(0.5f, 0f);
-        tileActionBarRect.anchorMax = new Vector2(0.5f, 0f);
-        tileActionBarRect.pivot = new Vector2(0.5f, 0f);
-        tileActionBarRect.anchoredPosition = new Vector2(0f, TrayHeaderHeight + TrayBodyExpandedHeight + 18f);
-        tileActionBarRect.sizeDelta = new Vector2(540f, 68f);
-
-        Image bg = tileActionBarObj.AddComponent<Image>();
-        bg.sprite = RoatanVisualAssets.OrientationPillSprite;
-        bg.type = Image.Type.Sliced;
-        bg.color = Color.white;
-
-        tileActionTitleLabel = CreateText(tileActionBarObj.transform, "SelTitle", "[6|6]", 24, FontStyles.Bold, GoldAccent, new Vector2(-194f, 0f), new Vector2(118f, 44f));
-
-        Button rotBtn = CreatePillButton(tileActionBarObj.transform, "BtnSelRotate", "", NavyButtonFill, new Vector2(-62f, 0f), new Vector2(124f, 48f), 20, RotateSelectedTile90);
-        CreateOutline(rotBtn.transform, SubtleGoldBorder);
-        CreateIcon(rotBtn.transform, "RotIco", RoatanVisualAssets.IconRotateCwSprite, GoldAccent, new Vector2(-34f, 0f), new Vector2(26f, 26f));
-        CreateText(rotBtn.transform, "RotTxt", "90°", 21, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(64f, 34f)).raycastTarget = false;
-
-        Button flipBtn = CreatePillButton(tileActionBarObj.transform, "BtnSelFlip", "", NavyButtonFill, new Vector2(72f, 0f), new Vector2(124f, 48f), 20, FlipSelectedTile);
-        CreateOutline(flipBtn.transform, SubtleGoldBorder);
-        CreateIcon(flipBtn.transform, "FlipIco", RoatanVisualAssets.IconEyeSprite, Color.white, new Vector2(-34f, 0f), new Vector2(26f, 26f));
-        CreateText(flipBtn.transform, "FlipTxt", "Flip", 20, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(64f, 34f)).raycastTarget = false;
-
-        Button delBtn = CreatePillButton(tileActionBarObj.transform, "BtnSelDelete", "", new Color(0.42f, 0.14f, 0.16f, 0.96f), new Vector2(196f, 0f), new Vector2(102f, 48f), 20, DeleteSelectedTile);
-        CreateOutline(delBtn.transform, new Color(RoatanVisualAssets.SunsetCoral.r, RoatanVisualAssets.SunsetCoral.g, RoatanVisualAssets.SunsetCoral.b, 0.85f));
-        CreateIcon(delBtn.transform, "DelIco", RoatanVisualAssets.IconTrashSprite, Color.white, Vector2.zero, new Vector2(28f, 28f));
-
-        tileActionBarObj.SetActive(false);
-    }
-
     private void BuildBottomTileTray()
     {
         GameObject trayObj = new GameObject("SandboxTileTray");
@@ -716,7 +991,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         trayBg.color = Color.white;
         trayBg.raycastTarget = true;
 
-        // Tray Header Bar (always visible)
         GameObject headerObj = new GameObject("TrayHeader");
         headerObj.transform.SetParent(trayObj.transform, false);
         RectTransform headerRect = headerObj.AddComponent<RectTransform>();
@@ -726,7 +1000,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         headerRect.anchoredPosition = Vector2.zero;
         headerRect.sizeDelta = new Vector2(0f, TrayHeaderHeight);
 
-        // Collapse / Expand Button (left half of header)
         Button collapseBtn = CreatePillButton(headerObj.transform, "BtnToggleTray", "", NavyButtonFill, Vector2.zero, Vector2.zero, 22, ToggleTrayExpanded);
         RectTransform cbRect = collapseBtn.GetComponent<RectTransform>();
         cbRect.anchorMin = new Vector2(0f, 0.5f);
@@ -747,7 +1020,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         trayCountBadgeLabel = CreateText(countPill.transform, "CountTxt", "28 left", 19, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(124f, 30f));
         trayCountBadgeLabel.raycastTarget = false;
 
-        // Spawner Mode Toggle Button (right side of header: Unique Deck <-> Infinite Spawner)
         Button spawnerBtn = CreatePillButton(headerObj.transform, "BtnSpawnerMode", "", NavyButtonFill, Vector2.zero, Vector2.zero, 21, OnToggleSpawnerModeClicked);
         RectTransform sbRect = spawnerBtn.GetComponent<RectTransform>();
         sbRect.anchorMin = new Vector2(1f, 0.5f);
@@ -760,7 +1032,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         spawnerModePillLabel = CreateText(spawnerBtn.transform, "SpawnerTxt", "Deck: UNIQUE (28)", 21, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(340f, 38f));
         spawnerModePillLabel.raycastTarget = false;
 
-        // Tray Scroll Body (2 rows x 14 columns = complete 28-tile double-six set)
         trayBodyObj = new GameObject("TrayScrollBody");
         trayBodyObj.transform.SetParent(trayObj.transform, false);
         RectTransform bodyRect = trayBodyObj.AddComponent<RectTransform>();
@@ -774,7 +1045,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         bodyBg.type = Image.Type.Sliced;
         bodyBg.color = NavyPanelDark;
 
-        // Viewport inside ScrollRect
         GameObject viewportObj = new GameObject("TrayViewport");
         viewportObj.transform.SetParent(trayBodyObj.transform, false);
         RectTransform vpRect = viewportObj.AddComponent<RectTransform>();
@@ -786,7 +1056,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         Image vpHit = viewportObj.AddComponent<Image>();
         vpHit.color = Color.clear;
 
-        // Content Grid (Fixed 2 rows, horizontal scroll)
         GameObject contentObj = new GameObject("TrayGridContent");
         contentObj.transform.SetParent(viewportObj.transform, false);
         RectTransform contentRect = contentObj.AddComponent<RectTransform>();
@@ -820,7 +1089,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         trayScrollRect.decelerationRate = 0.12f;
         trayScrollRect.scrollSensitivity = 30f;
 
-        // Populate all 28 double-six domino tiles: [0|0] through [6|6]
         traySlots.Clear();
         for (int a = 0; a <= 6; a++)
         {
@@ -845,7 +1113,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         slotBg.type = Image.Type.Sliced;
         slotBg.color = new Color(0.08f, 0.17f, 0.27f, 0.88f);
 
-        // Domino sprite rendered with existing RoatanVisualAssets pip sprite
         GameObject tileObj = new GameObject("DominoFace");
         tileObj.transform.SetParent(slotObj.transform, false);
         RectTransform tileRect = tileObj.AddComponent<RectTransform>();
@@ -861,7 +1128,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         tileImg.color = Color.white;
         tileImg.raycastTarget = false;
 
-        // Count badge (visible in Infinite Spawner when >= 1 placed)
         GameObject badgeObj = CreateRoundedCard(slotObj.transform, "CountBadge", NavyBg, Vector2.zero, new Vector2(36f, 24f));
         RectTransform bRect = badgeObj.GetComponent<RectTransform>();
         bRect.anchorMin = new Vector2(1f, 1f);
@@ -965,6 +1231,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         settingsPopoverObj.SetActive(willOpen);
         if (willOpen)
         {
+            SelectTile(null);
             settingsPopoverObj.transform.SetAsLastSibling();
             SyncSettingsPopoverUI();
         }
@@ -1002,10 +1269,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         config.ShowIconLabels = !config.ShowIconLabels;
         SandboxTableConfig.SaveShowIconLabelsPref(config.ShowIconLabels);
         ApplyToolbarLabelMode(config.ShowIconLabels);
-        if (config.Mode == SandboxTableMode.Dynamic || config.Mode == SandboxTableMode.Static)
-        {
-            PositionSettingsPopover();
-        }
+        RefreshTileInspector();
     }
 
     private void SetTableMode(SandboxTableMode mode)
@@ -1077,17 +1341,251 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             trayCollapseChevronLabel.text = trayExpanded ? "▼" : "▲";
         }
-        UpdateSelectedTileActionBar();
-        if (config.Mode == SandboxTableMode.Dynamic || config.Mode == SandboxTableMode.Static)
-        {
-            RecenterCamera(playSound: false, immediate: false);
-        }
+        PositionTileInspector();
+        RecenterCamera(playSound: false, immediate: false);
     }
 
     private void CommitTableConfigChange(SandboxTableConfig before, SandboxTableConfig after)
     {
         if (before.ValueEquals(after)) return;
         commandStack.ExecuteCommand(new UpdateTableConfigCommand(this, before, after));
+    }
+
+    // ==================== CONTEXTUAL INSPECTOR & WHEEL ACTIONS ====================
+
+    private void OnInspectorRotateClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        activeInspectorSubPanel = activeInspectorSubPanel == InspectorSubPanel.Rotate
+            ? InspectorSubPanel.None
+            : InspectorSubPanel.Rotate;
+        RefreshTileInspector();
+    }
+
+    private void OnInspectorScaleClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        activeInspectorSubPanel = activeInspectorSubPanel == InspectorSubPanel.Scale
+            ? InspectorSubPanel.None
+            : InspectorSubPanel.Scale;
+        RefreshTileInspector();
+    }
+
+    private void OnInspectorFlipClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        commandStack.ExecuteCommand(new FlipTileCommand(this, tile.Id, tile.IsFaceDown, !tile.IsFaceDown));
+    }
+
+    private void OnInspectorDuplicateClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile)) return;
+        RoatanSoundFX.Instance?.PlayTilePlace();
+
+        SandboxTileData clone = tile.Clone();
+        clone.Id = Guid.NewGuid().ToString("N");
+        clone.Position = tile.Position + new Vector2(36f, -36f);
+        clone.IsLocked = false;
+        clone.ZOrder = ++nextZOrder;
+
+        commandStack.ExecuteCommand(new DuplicateTileCommand(this, clone));
+        SelectTile(clone.Id);
+
+        if (!config.InfiniteSpawner)
+        {
+            ShowToast($"Cloned [{clone.PipA}|{clone.PipB}] • Extra copy in Unique Deck");
+        }
+    }
+
+    private void OnInspectorLockToggleClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile)) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        commandStack.ExecuteCommand(new LockTileCommand(this, tile.Id, tile.IsLocked, !tile.IsLocked));
+    }
+
+    private void OnInspectorBringFrontClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile)) return;
+        int maxOtherZ = int.MinValue;
+        foreach (SandboxTileData other in tilesById.Values)
+        {
+            if (other.Id != tile.Id && other.ZOrder > maxOtherZ)
+            {
+                maxOtherZ = other.ZOrder;
+            }
+        }
+        if (maxOtherZ == int.MinValue || tile.ZOrder > maxOtherZ)
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            return;
+        }
+        RoatanSoundFX.Instance?.PlayTap();
+        int newZ = Mathf.Max(maxOtherZ + 1, ++nextZOrder);
+        commandStack.ExecuteCommand(new ReorderTileCommand(this, tile.Id, tile.ZOrder, newZ));
+    }
+
+    private void OnInspectorSendBackClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile)) return;
+        int minOtherZ = int.MaxValue;
+        foreach (SandboxTileData other in tilesById.Values)
+        {
+            if (other.Id != tile.Id && other.ZOrder < minOtherZ)
+            {
+                minOtherZ = other.ZOrder;
+            }
+        }
+        if (minOtherZ == int.MaxValue || tile.ZOrder < minOtherZ)
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            return;
+        }
+        RoatanSoundFX.Instance?.PlayTap();
+        int newZ = minOtherZ - 1;
+        commandStack.ExecuteCommand(new ReorderTileCommand(this, tile.Id, tile.ZOrder, newZ));
+    }
+
+    private void OnInspectorDeleteClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        commandStack.ExecuteCommand(new DeleteTileCommand(this, tile));
+    }
+
+    // --- Per-Tile Scale Slider Handlers ---
+
+    private void OnTileScaleSliderDragStart()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked)
+        {
+            tileScaleDragTileId = null;
+            return;
+        }
+        tileScaleDragTileId = tile.Id;
+        tileScaleDragStartValue = tile.Scale;
+    }
+
+    private void OnTileScaleSliderChanged(float value)
+    {
+        if (suppressTileScaleSliderCallback) return;
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+
+        float clamped = Mathf.Clamp(Mathf.Round(value * 20f) / 20f, SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale);
+        tile.Scale = clamped;
+        CreateOrUpdateTileVisual(tile);
+        SyncTileScaleSubPanelUI(tile);
+        SyncInspectorHeaderText(tile);
+    }
+
+    private void OnTileScaleSliderDragEnd()
+    {
+        if (string.IsNullOrEmpty(tileScaleDragTileId)) return;
+        string id = tileScaleDragTileId;
+        float startScale = tileScaleDragStartValue;
+        tileScaleDragTileId = null;
+
+        if (!tilesById.TryGetValue(id, out SandboxTileData tile) || tile.IsLocked) return;
+        float finalScale = tile.Scale;
+        if (!Mathf.Approximately(startScale, finalScale))
+        {
+            commandStack.ExecuteCommand(new ScaleTileCommand(this, id, startScale, finalScale));
+        }
+    }
+
+    private void OnTileScaleResetClicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        if (Mathf.Approximately(tile.Scale, 1f)) return;
+        commandStack.ExecuteCommand(new ScaleTileCommand(this, tile.Id, tile.Scale, 1f));
+    }
+
+    // --- Radial Rotation Wheel Handlers ---
+
+    private void SetRotationSnapDegrees(float degrees)
+    {
+        float clamped = Mathf.Clamp(Mathf.Round(degrees), SandboxTableConfig.MinRotationSnapDegrees, SandboxTableConfig.MaxRotationSnapDegrees);
+        RoatanSoundFX.Instance?.PlayTap();
+        config.RotationSnapDegrees = clamped;
+        SandboxTableConfig.SaveRotationSnapDegreesPref(clamped);
+        SyncRotationWheelSnapUI();
+    }
+
+    private void AdjustCustomSnapStep(float delta)
+    {
+        float next = Mathf.Clamp(Mathf.Round(config.RotationSnapDegrees + delta), SandboxTableConfig.MinRotationSnapDegrees, SandboxTableConfig.MaxRotationSnapDegrees);
+        if (Mathf.Approximately(next, config.RotationSnapDegrees)) return;
+        RoatanSoundFX.Instance?.PlayPipTick();
+        config.RotationSnapDegrees = next;
+        SandboxTableConfig.SaveRotationSnapDegreesPref(next);
+        SyncRotationWheelSnapUI();
+    }
+
+    private void NudgeSelectedTileRotation(int direction)
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        float step = Mathf.Clamp(config.RotationSnapDegrees, SandboxTableConfig.MinRotationSnapDegrees, SandboxTableConfig.MaxRotationSnapDegrees);
+        float oldAngle = tile.AngleDegrees;
+        float newAngle = SandboxTileData.NormalizeAngle(oldAngle + direction * step);
+        if (newAngle >= 359.99f) newAngle = 0f;
+
+        RoatanGameSettings.TriggerHapticFeedback(heavy: false);
+        RoatanSoundFX.Instance?.PlayPipTick();
+        commandStack.ExecuteCommand(new RotateTileCommand(this, tile.Id, oldAngle, newAngle));
+    }
+
+    internal bool BeginRotationWheelDrag(Vector2 localDialPoint)
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return false;
+        isDraggingRotationWheel = true;
+        wheelDragStartAngle = tile.AngleDegrees;
+        lastSnappedWheelAngle = tile.AngleDegrees;
+        UpdateRotationWheelDrag(localDialPoint);
+        return true;
+    }
+
+    internal void UpdateRotationWheelDrag(Vector2 localDialPoint)
+    {
+        if (!isDraggingRotationWheel || !TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        if (localDialPoint.sqrMagnitude < 16f) return; // Ignore tiny deadzone at exact center
+
+        float rawCompassDeg = Mathf.Atan2(localDialPoint.x, localDialPoint.y) * Mathf.Rad2Deg;
+        if (rawCompassDeg < 0f) rawCompassDeg += 360f;
+
+        float step = Mathf.Clamp(config.RotationSnapDegrees, SandboxTableConfig.MinRotationSnapDegrees, SandboxTableConfig.MaxRotationSnapDegrees);
+        float snapped = Mathf.Round(rawCompassDeg / step) * step;
+        snapped = SandboxTileData.NormalizeAngle(snapped);
+        if (snapped >= 359.99f) snapped = 0f;
+
+        if (!Mathf.Approximately(snapped, lastSnappedWheelAngle))
+        {
+            lastSnappedWheelAngle = snapped;
+            tile.AngleDegrees = snapped;
+            CreateOrUpdateTileVisual(tile);
+            SyncRotationWheelAngleVisuals(snapped);
+            SyncInspectorHeaderText(tile);
+            RoatanGameSettings.TriggerHapticFeedback(heavy: false);
+            RoatanSoundFX.Instance?.PlayPipTick();
+        }
+    }
+
+    internal void EndRotationWheelDrag()
+    {
+        if (!isDraggingRotationWheel) return;
+        isDraggingRotationWheel = false;
+
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        float finalAngle = SandboxTileData.NormalizeAngle(tile.AngleDegrees);
+        if (finalAngle >= 359.99f) finalAngle = 0f;
+
+        if (!Mathf.Approximately(wheelDragStartAngle, finalAngle))
+        {
+            commandStack.ExecuteCommand(new RotateTileCommand(this, tile.Id, wheelDragStartAngle, finalAngle));
+        }
     }
 
     // ==================== ISandboxStateTarget (COMMAND EXECUTION) ====================
@@ -1151,11 +1649,73 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         CreateOrUpdateTileVisual(data);
         SortTileSiblingsByZOrder();
+        if (selectedTileId == tileId) RefreshTileInspector();
 
         if (config.Mode == SandboxTableMode.Dynamic)
         {
             ReframeForDynamicMode(immediate: false);
         }
+    }
+
+    public void ApplyRotateTile(string tileId, float angleDegrees)
+    {
+        if (string.IsNullOrEmpty(tileId) || !tilesById.TryGetValue(tileId, out SandboxTileData data)) return;
+        data.AngleDegrees = SandboxTileData.NormalizeAngle(angleDegrees);
+        if (data.AngleDegrees >= 359.99f) data.AngleDegrees = 0f;
+
+        CreateOrUpdateTileVisual(data);
+        if (selectedTileId == tileId) RefreshTileInspector();
+
+        if (config.Mode == SandboxTableMode.Dynamic)
+        {
+            ReframeForDynamicMode(immediate: false);
+        }
+    }
+
+    public void ApplyScaleTile(string tileId, float scale)
+    {
+        if (string.IsNullOrEmpty(tileId) || !tilesById.TryGetValue(tileId, out SandboxTileData data)) return;
+        data.Scale = Mathf.Clamp(scale, SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale);
+
+        CreateOrUpdateTileVisual(data);
+        if (selectedTileId == tileId) RefreshTileInspector();
+
+        if (config.Mode == SandboxTableMode.Dynamic)
+        {
+            ReframeForDynamicMode(immediate: false);
+        }
+    }
+
+    public void ApplyFlipTile(string tileId, bool isFaceDown)
+    {
+        if (string.IsNullOrEmpty(tileId) || !tilesById.TryGetValue(tileId, out SandboxTileData data)) return;
+        data.IsFaceDown = isFaceDown;
+
+        CreateOrUpdateTileVisual(data);
+        if (selectedTileId == tileId) RefreshTileInspector();
+    }
+
+    public void ApplyLockTile(string tileId, bool isLocked)
+    {
+        if (string.IsNullOrEmpty(tileId) || !tilesById.TryGetValue(tileId, out SandboxTileData data)) return;
+        data.IsLocked = isLocked;
+        if (isLocked && selectedTileId == tileId)
+        {
+            activeInspectorSubPanel = InspectorSubPanel.None;
+        }
+
+        CreateOrUpdateTileVisual(data);
+        if (selectedTileId == tileId) RefreshTileInspector();
+    }
+
+    public void ApplyReorderTile(string tileId, int zOrder)
+    {
+        if (string.IsNullOrEmpty(tileId) || !tilesById.TryGetValue(tileId, out SandboxTileData data)) return;
+        data.ZOrder = zOrder;
+        if (zOrder >= nextZOrder) nextZOrder = zOrder + 1;
+
+        SortTileSiblingsByZOrder();
+        if (selectedTileId == tileId) RefreshTileInspector();
     }
 
     public void ApplyClearTable()
@@ -1208,15 +1768,23 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                                  !Mathf.Approximately(config.StaticSizeTileUnits.x, newConfig.StaticSizeTileUnits.x) ||
                                  !Mathf.Approximately(config.StaticSizeTileUnits.y, newConfig.StaticSizeTileUnits.y);
 
-        // Preserve ShowIconLabels user preference independently from table undo/redo
+        // Preserve user UI preferences independently from table config Undo/Redo
         bool currentLabelPref = config.ShowIconLabels;
+        float currentSnapPref = config.RotationSnapDegrees;
         config = newConfig.Clone();
         config.ShowIconLabels = currentLabelPref;
+        config.RotationSnapDegrees = currentSnapPref;
 
         ApplyTableConfigVisuals(reframeCamera: modeOrSizeChanged || config.Mode == SandboxTableMode.Dynamic);
     }
 
     // ==================== TILE VISUALS & SELECTION ====================
+
+    private bool TryGetSelectedTile(out SandboxTileData data)
+    {
+        data = null;
+        return !string.IsNullOrEmpty(selectedTileId) && tilesById.TryGetValue(selectedTileId, out data);
+    }
 
     private void CreateOrUpdateTileVisual(SandboxTileData data)
     {
@@ -1253,20 +1821,50 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             fImg.color = Color.white;
             fImg.raycastTarget = true;
 
-            // Gold selection outline
+            // Crisp #E8B931 gold selection outline
             GameObject selObj = new GameObject("SelectionOutline");
             selObj.transform.SetParent(tileObj.transform, false);
             RectTransform selRt = selObj.AddComponent<RectTransform>();
             selRt.anchorMin = Vector2.zero;
             selRt.anchorMax = Vector2.one;
-            selRt.offsetMin = new Vector2(-6f, -6f);
-            selRt.offsetMax = new Vector2(6f, 6f);
+            selRt.offsetMin = new Vector2(-7f, -7f);
+            selRt.offsetMax = new Vector2(7f, 7f);
             Image selImg = selObj.AddComponent<Image>();
             selImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
             selImg.type = Image.Type.Sliced;
             selImg.color = GoldAccent;
             selImg.raycastTarget = false;
             selObj.SetActive(false);
+
+            // Small corner gold Lock Badge (shown only when tile is locked)
+            GameObject lockBadgeObj = new GameObject("LockBadge");
+            lockBadgeObj.transform.SetParent(tileObj.transform, false);
+            RectTransform lbRt = lockBadgeObj.AddComponent<RectTransform>();
+            lbRt.anchorMin = new Vector2(1f, 1f);
+            lbRt.anchorMax = new Vector2(1f, 1f);
+            lbRt.pivot = new Vector2(0.5f, 0.5f);
+            lbRt.anchoredPosition = new Vector2(-4f, -4f);
+            lbRt.sizeDelta = new Vector2(26f, 26f);
+
+            Image lbDisc = lockBadgeObj.AddComponent<Image>();
+            lbDisc.sprite = RoatanVisualAssets.CircleSprite;
+            lbDisc.color = NavyBg;
+            lbDisc.raycastTarget = false;
+
+            GameObject lbRingObj = new GameObject("Ring");
+            lbRingObj.transform.SetParent(lockBadgeObj.transform, false);
+            RectTransform lbrRt = lbRingObj.AddComponent<RectTransform>();
+            lbrRt.anchorMin = Vector2.zero;
+            lbrRt.anchorMax = Vector2.one;
+            lbrRt.offsetMin = Vector2.zero;
+            lbrRt.offsetMax = Vector2.zero;
+            Image lbrImg = lbRingObj.AddComponent<Image>();
+            lbrImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+            lbrImg.color = GoldAccent;
+            lbrImg.raycastTarget = false;
+
+            CreateIcon(lockBadgeObj.transform, "LockIco", RoatanVisualAssets.IconLockSprite, GoldAccent, Vector2.zero, new Vector2(15f, 15f));
+            lockBadgeObj.SetActive(false);
 
             SandboxTileInputHandler input = tileObj.AddComponent<SandboxTileInputHandler>();
             input.Bind(this, data.Id);
@@ -1279,6 +1877,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 ShadowImg = shImg,
                 FaceImg = fImg,
                 SelectionOutlineImg = selImg,
+                LockBadgeObj = lockBadgeObj,
                 InputHandler = input
             };
             tileViewsById[data.Id] = view;
@@ -1294,13 +1893,18 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float effectiveScale = Mathf.Max(0.2f, data.Scale * config.GlobalTileScale);
         view.Rect.sizeDelta = new Vector2(BaseTileW * effectiveScale, BaseTileH * effectiveScale);
         view.Rect.anchoredPosition = data.Position;
-        view.Rect.localRotation = Quaternion.Euler(0f, 0f, data.AngleDegrees);
+        // Clockwise compass angle matches the Radial Rotation Wheel (0° up, 90° right, 180° down, 270° left)
+        view.Rect.localRotation = Quaternion.Euler(0f, 0f, -data.AngleDegrees);
         view.Rect.localScale = Vector3.one;
 
         bool isSelected = data.Id == selectedTileId;
         if (view.SelectionOutlineImg != null)
         {
             view.SelectionOutlineImg.gameObject.SetActive(isSelected);
+        }
+        if (view.LockBadgeObj != null)
+        {
+            view.LockBadgeObj.SetActive(data.IsLocked);
         }
     }
 
@@ -1327,14 +1931,20 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     private void SelectTile(string tileId)
     {
-        if (!string.IsNullOrEmpty(selectedTileId) &&
-            tileViewsById.TryGetValue(selectedTileId, out TileVisualRef prevView) &&
+        string prevId = selectedTileId;
+        if (!string.IsNullOrEmpty(prevId) &&
+            tileViewsById.TryGetValue(prevId, out TileVisualRef prevView) &&
             prevView.SelectionOutlineImg != null)
         {
             prevView.SelectionOutlineImg.gameObject.SetActive(false);
         }
 
         selectedTileId = (!string.IsNullOrEmpty(tileId) && tilesById.ContainsKey(tileId)) ? tileId : null;
+        if (selectedTileId != prevId)
+        {
+            activeInspectorSubPanel = InspectorSubPanel.None;
+            isDraggingRotationWheel = false;
+        }
 
         if (!string.IsNullOrEmpty(selectedTileId) &&
             tileViewsById.TryGetValue(selectedTileId, out TileVisualRef nextView) &&
@@ -1343,55 +1953,183 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             nextView.SelectionOutlineImg.gameObject.SetActive(true);
         }
 
-        UpdateSelectedTileActionBar();
+        RefreshTileInspector();
     }
 
-    private void UpdateSelectedTileActionBar()
+    private void RefreshTileInspector()
     {
-        if (tileActionBarObj == null) return;
-        bool show = !string.IsNullOrEmpty(selectedTileId) && tilesById.TryGetValue(selectedTileId, out SandboxTileData data);
-        tileActionBarObj.SetActive(show);
-        if (!show) return;
+        if (tileInspectorObj == null) return;
 
-        if (tilesById.TryGetValue(selectedTileId, out SandboxTileData sel))
+        SandboxTileData tile = null;
+        bool show = !isDraggingTile && TryGetSelectedTile(out tile);
+        tileInspectorObj.SetActive(show);
+        if (!show || tile == null) return;
+
+        if (tile.IsLocked && activeInspectorSubPanel != InspectorSubPanel.None)
         {
-            tileActionTitleLabel.text = $"[{sel.PipA}|{sel.PipB}]";
+            activeInspectorSubPanel = InspectorSubPanel.None;
         }
-        float trayH = trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight;
-        tileActionBarRect.anchoredPosition = new Vector2(0f, trayH + 16f);
-        tileActionBarObj.transform.SetAsLastSibling();
+
+        SyncInspectorHeaderText(tile);
+        ApplyInspectorLabelMode(config.ShowIconLabels);
+
+        // Update Lock / Unlock button appearance
+        if (inspLockBtnRef != null)
+        {
+            inspLockBtnRef.IconImage.sprite = tile.IsLocked ? RoatanVisualAssets.IconUnlockSprite : RoatanVisualAssets.IconLockSprite;
+            inspLockBtnRef.LabelText.text = tile.IsLocked ? "Unlock" : "Lock";
+            ApplyToggleHighlight(inspLockBtnRef, tile.IsLocked);
+        }
+
+        // Disable & dim Rotate, Size, Flip, Delete while locked
+        SetInspectorButtonEnabled(inspRotateBtnRef, !tile.IsLocked);
+        SetInspectorButtonEnabled(inspScaleBtnRef, !tile.IsLocked);
+        SetInspectorButtonEnabled(inspFlipBtnRef, !tile.IsLocked);
+        SetInspectorButtonEnabled(inspDeleteBtnRef, !tile.IsLocked);
+
+        // Active highlights for expanded sub-panels & face-down state
+        if (!tile.IsLocked)
+        {
+            ApplyToggleHighlight(inspRotateBtnRef, activeInspectorSubPanel == InspectorSubPanel.Rotate);
+            ApplyToggleHighlight(inspScaleBtnRef, activeInspectorSubPanel == InspectorSubPanel.Scale);
+            ApplyToggleHighlight(inspFlipBtnRef, tile.IsFaceDown);
+        }
+
+        bool showScale = activeInspectorSubPanel == InspectorSubPanel.Scale && !tile.IsLocked;
+        bool showWheel = activeInspectorSubPanel == InspectorSubPanel.Rotate && !tile.IsLocked;
+
+        if (tileScaleSubPanelObj != null) tileScaleSubPanelObj.SetActive(showScale);
+        if (rotationWheelSubPanelObj != null) rotationWheelSubPanelObj.SetActive(showWheel);
+
+        float rowHeight = config.ShowIconLabels ? 92f : 72f;
+        if (inspectorActionRowRect != null)
+        {
+            inspectorActionRowRect.sizeDelta = new Vector2(-20f, rowHeight);
+        }
+
+        float totalHeight = 56f + rowHeight + 14f;
+        if (showScale) totalHeight += 126f;
+        else if (showWheel) totalHeight += 388f;
+
+        tileInspectorRect.sizeDelta = new Vector2(InspectorWidth, totalHeight);
+
+        if (showScale) SyncTileScaleSubPanelUI(tile);
+        if (showWheel)
+        {
+            SyncRotationWheelAngleVisuals(tile.AngleDegrees);
+            SyncRotationWheelSnapUI();
+        }
+
+        tileInspectorObj.transform.SetAsLastSibling();
+        if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
+        PositionTileInspector();
     }
 
-    private void RotateSelectedTile90()
+    private void SyncInspectorHeaderText(SandboxTileData tile)
     {
-        if (string.IsNullOrEmpty(selectedTileId) || !tilesById.TryGetValue(selectedTileId, out SandboxTileData data)) return;
-        if (data.IsLocked) return;
-        RoatanSoundFX.Instance?.PlayTap();
-        float newAngle = SandboxTileData.NormalizeAngle(data.AngleDegrees - 90f);
-        commandStack.ExecuteCommand(new MoveTileCommand(
-            this,
-            data.Id,
-            data.Position,
-            data.AngleDegrees,
-            data.ZOrder,
-            data.Position,
-            newAngle,
-            data.ZOrder));
+        if (inspectorHeaderLabel == null || tile == null) return;
+        string stateTag = tile.IsLocked ? " • LOCKED" : (tile.IsFaceDown ? " • FACE-DOWN" : "");
+        inspectorHeaderLabel.text = $"[{tile.PipA}|{tile.PipB}]  •  {Mathf.RoundToInt(tile.AngleDegrees)}°  •  {tile.Scale:0.00}×{stateTag}";
     }
 
-    private void FlipSelectedTile()
+    private void SyncTileScaleSubPanelUI(SandboxTileData tile)
     {
-        if (string.IsNullOrEmpty(selectedTileId) || !tilesById.TryGetValue(selectedTileId, out SandboxTileData data)) return;
-        RoatanSoundFX.Instance?.PlayTap();
-        data.IsFaceDown = !data.IsFaceDown;
-        CreateOrUpdateTileVisual(data);
+        if (tile == null) return;
+        if (tileScaleSlider != null)
+        {
+            suppressTileScaleSliderCallback = true;
+            tileScaleSlider.value = Mathf.Clamp(tile.Scale, SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale);
+            suppressTileScaleSliderCallback = false;
+        }
+        if (tileScaleValueLabel != null)
+        {
+            tileScaleValueLabel.text = $"{tile.Scale:0.00}×";
+        }
     }
 
-    private void DeleteSelectedTile()
+    private void SyncRotationWheelAngleVisuals(float angleDegrees)
     {
-        if (string.IsNullOrEmpty(selectedTileId) || !tilesById.TryGetValue(selectedTileId, out SandboxTileData data)) return;
-        RoatanSoundFX.Instance?.PlayTap();
-        commandStack.ExecuteCommand(new DeleteTileCommand(this, data));
+        float normalized = SandboxTileData.NormalizeAngle(angleDegrees);
+        if (normalized >= 359.99f) normalized = 0f;
+
+        if (rotationAngleReadoutLabel != null)
+        {
+            rotationAngleReadoutLabel.text = $"{Mathf.RoundToInt(normalized)}°";
+        }
+        if (rotationKnobRect != null)
+        {
+            float rad = normalized * Mathf.Deg2Rad;
+            rotationKnobRect.anchoredPosition = new Vector2(Mathf.Sin(rad), Mathf.Cos(rad)) * WheelKnobOrbitRadius;
+        }
+    }
+
+    private void SyncRotationWheelSnapUI()
+    {
+        float snap = Mathf.Clamp(Mathf.Round(config.RotationSnapDegrees), SandboxTableConfig.MinRotationSnapDegrees, SandboxTableConfig.MaxRotationSnapDegrees);
+        if (rotationStepMinusLabel != null) rotationStepMinusLabel.text = $"−{snap:0}°";
+        if (rotationStepPlusLabel != null) rotationStepPlusLabel.text = $"+{snap:0}°";
+        if (customSnapValueLabel != null) customSnapValueLabel.text = $"{snap:0}°";
+
+        for (int i = 0; i < snapPresetButtons.Count; i++)
+        {
+            SnapPresetButtonRef p = snapPresetButtons[i];
+            bool active = Mathf.Approximately(p.Degrees, snap);
+            p.Background.color = active ? GoldAccent : NavyButtonFill;
+            p.Outline.color = active ? Color.white : SubtleGoldBorder;
+            p.Label.color = active ? NavyBg : Color.white;
+        }
+    }
+
+    private static void SetInspectorButtonEnabled(ToolbarButtonRef btnRef, bool enabled)
+    {
+        if (btnRef == null) return;
+        btnRef.Button.interactable = enabled;
+        btnRef.CanvasGroup.alpha = enabled ? 1f : 0.30f;
+    }
+
+    private void PositionTileInspector()
+    {
+        if (tileInspectorObj == null || !tileInspectorObj.activeSelf || tableViewport == null) return;
+        if (!TryGetSelectedTile(out SandboxTileData tile)) return;
+
+        Rect vp = tableViewport.rect;
+        if (vp.width <= 10f || vp.height <= 10f) return;
+
+        float topBarH = (config.ShowIconLabels ? 114f : 86f) + 18f;
+        float bottomTrayH = (trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight) + 18f;
+
+        float inspHalfW = tileInspectorRect.sizeDelta.x * 0.5f;
+        float inspHalfH = tileInspectorRect.sizeDelta.y * 0.5f;
+
+        float minX = vp.xMin + 12f + inspHalfW;
+        float maxX = vp.xMax - 12f - inspHalfW;
+        float minY = vp.yMin + bottomTrayH + inspHalfH;
+        float maxY = vp.yMax - topBarH - inspHalfH;
+
+        Vector2 tileVp = currentPan + tile.Position * currentZoom;
+        float tileVisualHalfH = (BaseTileH * tile.Scale * config.GlobalTileScale * 0.5f) * currentZoom + 26f;
+
+        float aboveY = tileVp.y + tileVisualHalfH + inspHalfH;
+        float belowY = tileVp.y - tileVisualHalfH - inspHalfH;
+
+        float desiredY;
+        if (aboveY <= maxY)
+        {
+            desiredY = aboveY;
+        }
+        else if (belowY >= minY)
+        {
+            desiredY = belowY;
+        }
+        else
+        {
+            // When an expanded wheel is tall, place on whichever side has more headroom and clamp strictly inside safe bounds
+            desiredY = (maxY - tileVp.y) >= (tileVp.y - minY) ? maxY : minY;
+        }
+
+        float clampedX = minX <= maxX ? Mathf.Clamp(tileVp.x, minX, maxX) : 0f;
+        float clampedY = minY <= maxY ? Mathf.Clamp(desiredY, minY, maxY) : (minY + maxY) * 0.5f;
+        tileInspectorRect.anchoredPosition = new Vector2(clampedX, clampedY);
     }
 
     // ==================== TRAY SPAWNING & DRAG-ONTO-FELT ====================
@@ -1485,7 +2223,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         EndTrayGhostDrag();
         if (!wasDragging || !CanSpawnTileFromTray(pipA, pipB)) return;
 
-        // If released back inside the tray bounds, cancel the spawn gracefully
         if (trayPanelRect != null && RectTransformUtility.RectangleContainsScreenPoint(trayPanelRect, eventData.position, eventData.pressEventCamera))
         {
             return;
@@ -1556,6 +2293,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         dragZ = ++nextZOrder;
 
         SelectTile(tileId);
+        RefreshTileInspector(); // Temporarily hide inspector while actively dragging tile
 
         if (tileViewsById.TryGetValue(tileId, out TileVisualRef view) && view.Root != null)
         {
@@ -1598,10 +2336,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
         else
         {
-            // Restore exact original position & sibling order if no real movement occurred
             view.Rect.anchoredPosition = startTilePos;
             SortTileSiblingsByZOrder();
         }
+
+        RefreshTileInspector();
     }
 
     // ==================== CAMERA, PAN, PINCH-ZOOM & RECENTER ====================
@@ -1609,6 +2348,20 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private void Update()
     {
         if (!IsOpen || boardContent == null || tableViewport == null) return;
+
+        // Toast auto-fade
+        if (toastObj != null && toastObj.activeSelf)
+        {
+            toastTimer -= Time.unscaledDeltaTime;
+            if (toastTimer <= 0f)
+            {
+                toastObj.SetActive(false);
+            }
+            else if (toastTimer < 0.45f)
+            {
+                toastCanvasGroup.alpha = Mathf.Clamp01(toastTimer / 0.45f);
+            }
+        }
 
         // Re-center if viewport rect size settled after first layout pass
         Vector2 vpSize = tableViewport.rect.size;
@@ -1620,7 +2373,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
 
         // 2-finger pinch zoom (mobile touch)
-        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingFromTray)
+        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingFromTray && !isDraggingRotationWheel)
         {
             Touch t0 = Input.GetTouch(0);
             Touch t1 = Input.GetTouch(1);
@@ -1668,6 +2421,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         boardContent.localScale = Vector3.one * currentZoom;
         boardContent.anchoredPosition = currentPan;
+
+        if (tileInspectorObj != null && tileInspectorObj.activeSelf)
+        {
+            PositionTileInspector();
+        }
     }
 
     private void ApplyZoomAroundViewportPoint(float newZoom, Vector2 vpPoint)
@@ -1675,7 +2433,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float clampedZoom = Mathf.Clamp(newZoom, MinZoom, MaxZoom);
         if (Mathf.Approximately(clampedZoom, targetZoom)) return;
 
-        // Keep the board point underneath vpPoint anchored while zooming
         Vector2 boardPointUnderCursor = (vpPoint - targetPan) / Mathf.Max(0.05f, targetZoom);
         targetZoom = clampedZoom;
         targetPan = vpPoint - boardPointUnderCursor * targetZoom;
@@ -1684,7 +2441,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     internal void PanCameraByScreenDelta(Vector2 screenDelta)
     {
-        if (isPinching || isDraggingTile || isDraggingFromTray || tableViewport == null) return;
+        if (isPinching || isDraggingTile || isDraggingFromTray || isDraggingRotationWheel || tableViewport == null) return;
         float canvasScale = tableViewport.lossyScale.x > 0.001f ? tableViewport.lossyScale.x : 1f;
         targetPan += screenDelta / canvasScale;
         ClampTargetPan();
@@ -1751,6 +2508,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             currentPan = targetPan;
             boardContent.localScale = Vector3.one * currentZoom;
             boardContent.anchoredPosition = currentPan;
+            PositionTileInspector();
         }
     }
 
@@ -1833,6 +2591,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (settingsPopoverObj != null && settingsPopoverObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(settingsPopoverRect, screenPos, null))
             return true;
+        if (tileInspectorObj != null && tileInspectorObj.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(tileInspectorRect, screenPos, null))
+            return true;
         return false;
     }
 
@@ -1884,20 +2645,32 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             topToolbarRect.sizeDelta = new Vector2(-12f, showLabels ? 114f : 86f);
         }
 
-        for (int i = 0; i < toolbarButtons.Count; i++)
+        ApplyButtonListLabelMode(toolbarButtons, showLabels, 38f, 34f, 15f);
+        ApplyInspectorLabelMode(showLabels);
+
+        PositionSettingsPopover();
+        RefreshToolbarActiveHighlights();
+    }
+
+    private void ApplyInspectorLabelMode(bool showLabels)
+    {
+        ApplyButtonListLabelMode(inspectorButtons, showLabels, 34f, 30f, 13f);
+    }
+
+    private static void ApplyButtonListLabelMode(List<ToolbarButtonRef> list, bool showLabels, float iconOnlySize, float iconLabeledSize, float iconShiftY)
+    {
+        for (int i = 0; i < list.Count; i++)
         {
-            ToolbarButtonRef b = toolbarButtons[i];
+            ToolbarButtonRef b = list[i];
             if (b == null) continue;
             if (b.LabelObj != null) b.LabelObj.SetActive(showLabels);
             if (b.IconRect != null)
             {
-                b.IconRect.anchoredPosition = showLabels ? new Vector2(0f, 15f) : Vector2.zero;
-                b.IconRect.sizeDelta = showLabels ? new Vector2(34f, 34f) : new Vector2(38f, 38f);
+                b.IconRect.anchoredPosition = showLabels ? new Vector2(0f, iconShiftY) : Vector2.zero;
+                float sz = showLabels ? iconLabeledSize : iconOnlySize;
+                b.IconRect.sizeDelta = new Vector2(sz, sz);
             }
         }
-
-        PositionSettingsPopover();
-        RefreshToolbarActiveHighlights();
     }
 
     private void PositionSettingsPopover()
@@ -2042,7 +2815,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 slot.TileImg.color = available ? Color.white : new Color(0.70f, 0.75f, 0.80f, 1f);
                 if (slot.CountBadgeObj != null)
                 {
-                    slot.CountBadgeObj.SetActive(false);
+                    slot.CountBadgeObj.SetActive(placedCount > 1);
+                    if (placedCount > 1 && slot.CountBadgeLabel != null)
+                    {
+                        slot.CountBadgeLabel.text = $"×{placedCount}";
+                    }
                 }
             }
         }
@@ -2285,6 +3062,62 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
     }
 
+    private sealed class SandboxRotationWheelHandler : MonoBehaviour, IPointerDownHandler, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerUpHandler
+    {
+        private RoatanSandboxController owner;
+        private RectTransform dialRect;
+        private bool activeDrag;
+
+        public void Bind(RoatanSandboxController controller, RectTransform dial)
+        {
+            owner = controller;
+            dialRect = dial;
+        }
+
+        public void OnPointerDown(PointerEventData eventData)
+        {
+            if (owner == null || dialRect == null) return;
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(dialRect, eventData.position, eventData.pressEventCamera, out Vector2 localPt))
+            {
+                activeDrag = owner.BeginRotationWheelDrag(localPt);
+            }
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            if (!activeDrag)
+            {
+                OnPointerDown(eventData);
+            }
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (!activeDrag || owner == null || dialRect == null) return;
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(dialRect, eventData.position, eventData.pressEventCamera, out Vector2 localPt))
+            {
+                owner.UpdateRotationWheelDrag(localPt);
+            }
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+            FinishDrag();
+        }
+
+        public void OnPointerUp(PointerEventData eventData)
+        {
+            FinishDrag();
+        }
+
+        private void FinishDrag()
+        {
+            if (!activeDrag) return;
+            activeDrag = false;
+            owner?.EndRotationWheelDrag();
+        }
+    }
+
     private sealed class SandboxTrayTileHandler : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
     {
         private RoatanSandboxController owner;
@@ -2337,7 +3170,6 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             if (owner == null) return;
 
-            // Allow switching smoothly from horizontal scroll to drag-to-felt if pointer lifts above the tray
             if (forwardingToScroll &&
                 owner.CanSpawnTileFromTray(pipA, pipB) &&
                 owner.trayPanelRect != null &&

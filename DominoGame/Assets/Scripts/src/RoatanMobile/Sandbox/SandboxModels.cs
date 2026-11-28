@@ -101,8 +101,12 @@ public class SandboxTileData
 public class SandboxTableConfig
 {
     public const string PrefShowIconLabelsKey = "RoatanSandbox_ShowIconLabels";
+    public const string PrefRotationSnapDegreesKey = "RoatanSandbox_RotationSnapDegrees";
     public const float MinGlobalTileScale = 0.5f;
     public const float MaxGlobalTileScale = 2.0f;
+    public const float DefaultRotationSnapDegrees = 5f;
+    public const float MinRotationSnapDegrees = 1f;
+    public const float MaxRotationSnapDegrees = 180f;
 
     public static readonly Vector2 PresetSmall = new Vector2(6f, 10f);
     public static readonly Vector2 PresetMedium = new Vector2(8f, 14f);
@@ -114,6 +118,7 @@ public class SandboxTableConfig
     public bool ShowGrid = false;
     public bool ShowIconLabels = false;
     public bool InfiniteSpawner = false;
+    public float RotationSnapDegrees = DefaultRotationSnapDegrees;
 
     public SandboxTableConfig()
     {
@@ -123,6 +128,7 @@ public class SandboxTableConfig
         ShowGrid = false;
         ShowIconLabels = false;
         InfiniteSpawner = false;
+        RotationSnapDegrees = DefaultRotationSnapDegrees;
     }
 
     public static SandboxTableConfig CreateDefaultWithPrefs()
@@ -134,7 +140,8 @@ public class SandboxTableConfig
             GlobalTileScale = 1f,
             ShowGrid = false,
             ShowIconLabels = LoadShowIconLabelsPref(),
-            InfiniteSpawner = false
+            InfiniteSpawner = false,
+            RotationSnapDegrees = LoadRotationSnapDegreesPref()
         };
     }
 
@@ -149,6 +156,19 @@ public class SandboxTableConfig
         PlayerPrefs.Save();
     }
 
+    public static float LoadRotationSnapDegreesPref()
+    {
+        float saved = PlayerPrefs.GetFloat(PrefRotationSnapDegreesKey, DefaultRotationSnapDegrees);
+        return Mathf.Clamp(Mathf.Round(saved), MinRotationSnapDegrees, MaxRotationSnapDegrees);
+    }
+
+    public static void SaveRotationSnapDegreesPref(float degrees)
+    {
+        float clamped = Mathf.Clamp(Mathf.Round(degrees), MinRotationSnapDegrees, MaxRotationSnapDegrees);
+        PlayerPrefs.SetFloat(PrefRotationSnapDegreesKey, clamped);
+        PlayerPrefs.Save();
+    }
+
     public SandboxTableConfig Clone()
     {
         return new SandboxTableConfig
@@ -158,7 +178,8 @@ public class SandboxTableConfig
             GlobalTileScale = Mathf.Clamp(GlobalTileScale, MinGlobalTileScale, MaxGlobalTileScale),
             ShowGrid = ShowGrid,
             ShowIconLabels = ShowIconLabels,
-            InfiniteSpawner = InfiniteSpawner
+            InfiniteSpawner = InfiniteSpawner,
+            RotationSnapDegrees = Mathf.Clamp(RotationSnapDegrees, MinRotationSnapDegrees, MaxRotationSnapDegrees)
         };
     }
 
@@ -171,7 +192,8 @@ public class SandboxTableConfig
                Mathf.Approximately(GlobalTileScale, other.GlobalTileScale) &&
                ShowGrid == other.ShowGrid &&
                ShowIconLabels == other.ShowIconLabels &&
-               InfiniteSpawner == other.InfiniteSpawner;
+               InfiniteSpawner == other.InfiniteSpawner &&
+               Mathf.Approximately(RotationSnapDegrees, other.RotationSnapDegrees);
     }
 }
 
@@ -184,6 +206,11 @@ public interface ISandboxStateTarget
     void ApplyPlaceTile(SandboxTileData tile);
     void ApplyRemoveTile(string tileId);
     void ApplyMoveTile(string tileId, Vector2 position, float angleDegrees, int zOrder);
+    void ApplyRotateTile(string tileId, float angleDegrees);
+    void ApplyScaleTile(string tileId, float scale);
+    void ApplyFlipTile(string tileId, bool isFaceDown);
+    void ApplyLockTile(string tileId, bool isLocked);
+    void ApplyReorderTile(string tileId, int zOrder);
     void ApplyClearTable();
     void ApplyRestoreTiles(List<SandboxTileData> tiles);
     void ApplyTableConfig(SandboxTableConfig config);

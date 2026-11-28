@@ -282,3 +282,185 @@ public sealed class UpdateTableConfigCommand : ISandboxCommand
         target.ApplyTableConfig(previousConfig.Clone());
     }
 }
+
+/// <summary>
+/// Reversible single-tile rotation command (committed once on wheel release or step nudge).
+/// </summary>
+public sealed class RotateTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string tileId;
+    private readonly float oldAngle;
+    private readonly float newAngle;
+
+    public string Description => $"Rotate Tile {tileId} ({oldAngle:0}° -> {newAngle:0}°)";
+
+    public RotateTileCommand(ISandboxStateTarget target, string tileId, float oldAngle, float newAngle)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.tileId = tileId;
+        this.oldAngle = SandboxTileData.NormalizeAngle(oldAngle);
+        this.newAngle = SandboxTileData.NormalizeAngle(newAngle);
+    }
+
+    public void Execute()
+    {
+        target.ApplyRotateTile(tileId, newAngle);
+    }
+
+    public void Undo()
+    {
+        target.ApplyRotateTile(tileId, oldAngle);
+    }
+}
+
+/// <summary>
+/// Reversible per-tile scale command (committed once on slider release or 1x reset).
+/// </summary>
+public sealed class ScaleTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string tileId;
+    private readonly float oldScale;
+    private readonly float newScale;
+
+    public string Description => $"Scale Tile {tileId} ({oldScale:0.00}x -> {newScale:0.00}x)";
+
+    public ScaleTileCommand(ISandboxStateTarget target, string tileId, float oldScale, float newScale)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.tileId = tileId;
+        this.oldScale = Mathf.Clamp(oldScale, SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale);
+        this.newScale = Mathf.Clamp(newScale, SandboxTableConfig.MinGlobalTileScale, SandboxTableConfig.MaxGlobalTileScale);
+    }
+
+    public void Execute()
+    {
+        target.ApplyScaleTile(tileId, newScale);
+    }
+
+    public void Undo()
+    {
+        target.ApplyScaleTile(tileId, oldScale);
+    }
+}
+
+/// <summary>
+/// Reversible face-up / face-down flip command for a placed tile.
+/// </summary>
+public sealed class FlipTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string tileId;
+    private readonly bool oldFaceDown;
+    private readonly bool newFaceDown;
+
+    public string Description => $"Flip Tile {tileId}";
+
+    public FlipTileCommand(ISandboxStateTarget target, string tileId, bool oldFaceDown, bool newFaceDown)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.tileId = tileId;
+        this.oldFaceDown = oldFaceDown;
+        this.newFaceDown = newFaceDown;
+    }
+
+    public void Execute()
+    {
+        target.ApplyFlipTile(tileId, newFaceDown);
+    }
+
+    public void Undo()
+    {
+        target.ApplyFlipTile(tileId, oldFaceDown);
+    }
+}
+
+/// <summary>
+/// Reversible lock / unlock toggle command for a placed tile.
+/// </summary>
+public sealed class LockTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string tileId;
+    private readonly bool oldLocked;
+    private readonly bool newLocked;
+
+    public string Description => newLocked ? $"Lock Tile {tileId}" : $"Unlock Tile {tileId}";
+
+    public LockTileCommand(ISandboxStateTarget target, string tileId, bool oldLocked, bool newLocked)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.tileId = tileId;
+        this.oldLocked = oldLocked;
+        this.newLocked = newLocked;
+    }
+
+    public void Execute()
+    {
+        target.ApplyLockTile(tileId, newLocked);
+    }
+
+    public void Undo()
+    {
+        target.ApplyLockTile(tileId, oldLocked);
+    }
+}
+
+/// <summary>
+/// Reversible Z-order layering command (Bring to Front / Send to Back).
+/// </summary>
+public sealed class ReorderTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string tileId;
+    private readonly int oldZOrder;
+    private readonly int newZOrder;
+
+    public string Description => $"Reorder Tile {tileId} (Z {oldZOrder} -> {newZOrder})";
+
+    public ReorderTileCommand(ISandboxStateTarget target, string tileId, int oldZOrder, int newZOrder)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.tileId = tileId;
+        this.oldZOrder = oldZOrder;
+        this.newZOrder = newZOrder;
+    }
+
+    public void Execute()
+    {
+        target.ApplyReorderTile(tileId, newZOrder);
+    }
+
+    public void Undo()
+    {
+        target.ApplyReorderTile(tileId, oldZOrder);
+    }
+}
+
+/// <summary>
+/// Reversible tile duplication command: Execute places the cloned tile; Undo removes it by Id.
+/// </summary>
+public sealed class DuplicateTileCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly SandboxTileData clonedTile;
+
+    public string Description => $"Duplicate [{clonedTile.PipA}|{clonedTile.PipB}]";
+
+    public DuplicateTileCommand(ISandboxStateTarget target, SandboxTileData clonedTile)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.clonedTile = (clonedTile ?? throw new ArgumentNullException(nameof(clonedTile))).Clone();
+    }
+
+    public void Execute()
+    {
+        target.ApplyPlaceTile(clonedTile.Clone());
+    }
+
+    public void Undo()
+    {
+        target.ApplyRemoveTile(clonedTile.Id);
+    }
+}
