@@ -6,8 +6,8 @@ namespace DominoCommon.com.domino.common.Scripts
     /// </summary>
     public static class RoatanBuildConstants
     {
-        public const string ClientVersion = "1.1.0";
-        public const int ClientVersionCode = 2;
+        public const string ClientVersion = "1.2.0";
+        public const int ClientVersionCode = 3;
         public const int DefaultMinSupportedVersionCode = 1;
         public const string DefaultAndroidStoreUrl = "https://apkpure.com/p/com.roatandomino.game";
         public const string DefaultIosStoreUrl = "https://apps.apple.com/app/com.roatandomino.game";

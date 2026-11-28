@@ -32,9 +32,9 @@ public class RoatanAppVersionTests
 
         AppVersionInfo? payload = await response.Content.ReadFromJsonAsync<AppVersionInfo>();
         Check.That(payload).IsNotNull();
-        Check.That(payload!.LatestVersion).IsEqualTo("1.1.0");
+        Check.That(payload!.LatestVersion).IsEqualTo("1.2.0");
         Check.That(payload.LatestVersionCode).IsEqualTo(RoatanBuildConstants.ClientVersionCode);
-        Check.That(payload.LatestVersionCode).IsEqualTo(2);
+        Check.That(payload.LatestVersionCode).IsEqualTo(3);
         Check.That(payload.MinSupportedVersionCode).IsEqualTo(1);
         Check.That(payload.AndroidStoreUrl).IsEqualTo("https://apkpure.com/p/com.roatandomino.game");
         Check.That(payload.IosStoreUrl).IsEqualTo("https://apps.apple.com/app/com.roatandomino.game");
@@ -78,8 +78,8 @@ public class RoatanAppVersionTests
         IConfiguration config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["AppVersion:LatestVersion"] = "1.1.0",
-                ["AppVersion:LatestVersionCode"] = "2",
+                ["AppVersion:LatestVersion"] = "1.2.0",
+                ["AppVersion:LatestVersionCode"] = "3",
                 ["APP_LATEST_VERSION"] = "2.0.0",
                 ["APP_LATEST_VERSION_CODE"] = "10",
                 ["APP_MIN_SUPPORTED_VERSION_CODE"] = "4",

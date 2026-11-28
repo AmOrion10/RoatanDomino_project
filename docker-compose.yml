@@ -16,8 +16,8 @@ services:
       # Set MYSQL_CONNECTION_STRING in .env on your VPS to persist accounts/history in MySQL.
       MysqlConnectionString: ${MYSQL_CONNECTION_STRING:-}
       # App Version & Store Redirect Manifest (served by GET /api/app-version; override via .env or shell without rebuilding)
-      APP_LATEST_VERSION: "${APP_LATEST_VERSION:-1.1.0}"
-      APP_LATEST_VERSION_CODE: "${APP_LATEST_VERSION_CODE:-2}"
+      APP_LATEST_VERSION: "${APP_LATEST_VERSION:-1.2.0}"
+      APP_LATEST_VERSION_CODE: "${APP_LATEST_VERSION_CODE:-3}"
       APP_MIN_SUPPORTED_VERSION_CODE: "${APP_MIN_SUPPORTED_VERSION_CODE:-1}"
       APP_ANDROID_STORE_URL: "${APP_ANDROID_STORE_URL:-https://apkpure.com/p/com.roatandomino.game}"
       APP_IOS_STORE_URL: "${APP_IOS_STORE_URL:-https://apps.apple.com/app/com.roatandomino.game}"
