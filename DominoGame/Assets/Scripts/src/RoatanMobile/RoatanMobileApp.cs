@@ -59,6 +59,7 @@ public class RoatanMobileApp : MonoBehaviour
     private int lastAppliedTurnTimerSeconds;
     private int lastAppliedAutoSkipSeconds;
     private RoatanOnlineController onlineController;
+    private RoatanSandboxController sandboxController;
     private RoatanAppUpdateService appUpdateService;
 
     // Settings Modal UI refs
@@ -290,6 +291,9 @@ public class RoatanMobileApp : MonoBehaviour
         onlineController = gameObject.AddComponent<RoatanOnlineController>();
         onlineController.Initialize(safeAreaRoot, uiFont, ShowHomeScreen, OnOnlineMatchRejoined);
 
+        sandboxController = gameObject.AddComponent<RoatanSandboxController>();
+        sandboxController.Initialize(safeAreaRoot, uiFont, OnSandboxStudioExited);
+
         RoatanLocalization.LanguageChanged += OnLanguageChanged;
         RoatanGameSettings.SettingsChanged += OnGameSettingsChanged;
         SceneManager.activeSceneChanged += OnSceneChanged;
@@ -318,6 +322,7 @@ public class RoatanMobileApp : MonoBehaviour
         CloseOfflineMatchMenu();
         StopMatchRoutine();
         homeScreen.SetActive(false);
+        sandboxController?.HideSandbox();
         if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
         if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
         matchScreen.SetActive(false);
@@ -485,6 +490,7 @@ public class RoatanMobileApp : MonoBehaviour
         pipRevealOverlay?.HideImmediate();
         rootCanvas.gameObject.SetActive(true);
         onlineController?.HideOnline();
+        sandboxController?.HideSandbox();
         homeScreen.SetActive(true);
         if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
         if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
@@ -526,6 +532,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         onlineController?.HideOnline();
         homeScreen.SetActive(false);
+        sandboxController?.HideSandbox();
         if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
         if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
         howToPlayModal.SetActive(false);
@@ -628,12 +635,37 @@ public class RoatanMobileApp : MonoBehaviour
         tableTalkUI?.ClearAllBubbles();
         tableTalkUI?.HideAllOverlays();
         homeScreen.SetActive(false);
+        sandboxController?.HideSandbox();
         if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
         if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
         matchScreen.SetActive(false);
         howToPlayModal.SetActive(false);
         roundSummaryOverlay.SetActive(false);
         onlineController.ShowOnline();
+    }
+
+    private void OpenSandboxStudio()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (sandboxController == null) return;
+        // Isolated navigation: never touches RoatanMatchEngine, offline save slots, or online WebSocket sessions.
+        if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
+        if (utilityDrawerOverlay != null) utilityDrawerOverlay.SetActive(false);
+        if (howToPlayModal != null) howToPlayModal.SetActive(false);
+        if (homeScreen != null) homeScreen.SetActive(false);
+        sandboxController.ShowSandbox();
+    }
+
+    private void OnSandboxStudioExited()
+    {
+        sandboxController?.HideSandbox();
+        if (homeScreen != null)
+        {
+            homeScreen.SetActive(true);
+        }
+        RefreshStaticLabels();
+        RefreshHomeSelections();
+        RefreshSoundLabels();
     }
 
     // ==================== GAMEPLAY LOOP ====================
@@ -2467,7 +2499,13 @@ public class RoatanMobileApp : MonoBehaviour
         onlineModeBtnLabel = CreateText(playOnlineBtn.transform, "OnlineLabel", "PLAY ONLINE", 44, FontStyles.Bold, new Color(0.06f, 0.10f, 0.15f, 1f), new Vector2(24f, 0f), new Vector2(680f, 86f));
         onlineModeBtnLabel.raycastTarget = false;
 
-        CreateText(homeScreen.transform, "HomeFooterTip", "Tap CUSTOM MATCH to switch Six-Lov, Two-Best, Cut-Throat, or 1-1 Playoff", 24, FontStyles.Italic, new Color(0.84f, 0.94f, 0.96f, 0.90f), new Vector2(0f, -496f), new Vector2(920f, 54f));
+        Button sandboxHomeBtn = CreatePillButton(homeScreen.transform, "BtnSandboxStudio", "", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -502f), new Vector2(880f, 114f), 36, OpenSandboxStudio);
+        CreateOutline(sandboxHomeBtn.transform, RoatanVisualAssets.OrientationGold);
+        CreateIcon(sandboxHomeBtn.transform, "SandboxDominoIcon", RoatanVisualAssets.IconDominoMiniSprite, RoatanVisualAssets.OrientationGold, new Vector2(-334f, 0f), new Vector2(48f, 48f));
+        TMP_Text sandboxHomeLbl = CreateText(sandboxHomeBtn.transform, "SandboxLabel", "SANDBOX STUDIO", 38, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(24f, 0f), new Vector2(680f, 72f));
+        sandboxHomeLbl.raycastTarget = false;
+
+        CreateText(homeScreen.transform, "HomeFooterTip", "Tap CUSTOM MATCH to switch Six-Lov, Two-Best, Cut-Throat, or 1-1 Playoff", 24, FontStyles.Italic, new Color(0.84f, 0.94f, 0.96f, 0.90f), new Vector2(0f, -616f), new Vector2(920f, 54f));
     }
 
     private static void SpawnBannerPalm(Transform parent, string name, Vector2 pos, Vector2 size, float rotZ, bool flipX, Color tint)
@@ -2796,6 +2834,13 @@ public class RoatanMobileApp : MonoBehaviour
         RoatanOnlineController.ServerEndpointChanged -= SyncDrawerServerEndpointFromPrefs;
         RoatanOnlineController.ServerEndpointChanged += SyncDrawerServerEndpointFromPrefs;
         SyncDrawerServerEndpointFromPrefs();
+
+        // 8. Isolated Sandbox Studio entry inside ROATAN MENU drawer
+        Button drawerSandboxBtn = CreatePillButton(drawer.transform, "BtnDrawerSandboxStudio", "", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -606f), new Vector2(624f, 92f), 31, OpenSandboxStudio);
+        CreateOutline(drawerSandboxBtn.transform, RoatanVisualAssets.OrientationGold);
+        CreateIcon(drawerSandboxBtn.transform, "DrawerSandboxIcon", RoatanVisualAssets.IconDominoMiniSprite, RoatanVisualAssets.OrientationGold, new Vector2(-246f, 0f), new Vector2(44f, 44f));
+        TMP_Text drawerSandboxTxt = CreateText(drawerSandboxBtn.transform, "SandboxDrawerLabel", "SANDBOX STUDIO", 31, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(24f, 0f), new Vector2(470f, 56f));
+        drawerSandboxTxt.raycastTarget = false;
 
         utilityDrawerOverlay.SetActive(false);
     }
