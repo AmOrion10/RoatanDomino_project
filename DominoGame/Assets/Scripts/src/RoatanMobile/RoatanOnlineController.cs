@@ -490,8 +490,13 @@ public class RoatanOnlineController : MonoBehaviour
     private int activeOnlineRoomAutoSkipSeconds = MatchTimingConfig.DefaultAutoSkipSeconds;
     private BotSpeedMode activeOnlineRoomBotSpeedMode = MatchTimingConfig.DefaultOnlineBotSpeedMode;
     private GameObject onlineEndOverlay;
+    private RectTransform onlineEndCardRect;
     private TMP_Text onlineEndTitleLabel;
     private TMP_Text onlineEndBodyLabel;
+    private TMP_Text onlineEndScoreboardHeading;
+    private Transform onlineEndScoreboardContainer;
+    private readonly List<GameObject> spawnedOnlineEndRows = new List<GameObject>();
+    private static readonly Color WinnerGoldColor = new Color(0.910f, 0.725f, 0.192f, 1f);
     private GameObject onlineEndEloBreakdownCard;
     private TMP_Text onlineEndEloBreakdownTitle;
     private TMP_Text onlineEndEloBreakdownBody;
@@ -603,10 +608,24 @@ public class RoatanOnlineController : MonoBehaviour
     private readonly Queue<BufferedOnlinePacket> bufferedOnlinePacketsDuringShuffle = new Queue<BufferedOnlinePacket>();
 
     // Authoritative Online State Sync & Deduplication
+    private const float OnlineDealSafetyTimeoutSeconds = 4.0f;
+    private const float OnlineSyncInFlightTimeoutSeconds = 3.0f;
     private int activeOnlineMatchId;
     private long lastAppliedOnlineStateVersion;
     private float onlineSyncRetryTimer;
+    private float onlineWaitingForDealElapsed;
+    private float onlineSyncInFlightElapsed;
     private bool onlineSyncInFlight;
+    private string activeOnlineMatchTitle = string.Empty;
+    private int activeOnlineHandNumber = 1;
+    private MatchFormat activeOnlineMatchFormat = MatchFormat.SIX_LOV;
+    private TableStyle activeOnlineTableStyle = TableStyle.BLOCK;
+    private bool activeOnlineOneOnePlayoff;
+    private bool activeOnlineIsTeam2v2;
+    private readonly Dictionary<int, int> activeOnlineTeamScores = new Dictionary<int, int>();
+    private readonly Dictionary<long, int> activeOnlinePlayerScores = new Dictionary<long, int>();
+    private readonly Dictionary<long, int> activeOnlineTileCounts = new Dictionary<long, int>();
+    private readonly List<PlayerDto> activeOnlinePlayers = new List<PlayerDto>();
     private readonly HashSet<int> spawnedOnlineBoardCellKeys = new HashSet<int>();
     private readonly List<string> renderedOnlineMoveKeys = new List<string>();
 
@@ -2169,12 +2188,21 @@ public class RoatanOnlineController : MonoBehaviour
             SetFeedback("Join or create a table first to invite players.", RoatanVisualAssets.IslandGold);
             return;
         }
+        if (IsPlayerSeatedInCurrentLobby(target.UserId))
+        {
+            SetFeedback($"{target.Username} is already seated at this table.", RoatanVisualAssets.IslandGold);
+            return;
+        }
         subscribedClient.AddToSendQueue(MessageFrameBuilder.SendTableInviteFrame(new TableInviteDto
         {
             TargetUserId = target.UserId,
             TargetUsername = target.Username
         }));
-        SetFeedback($"Invite sent to {target.Username}!", RoatanVisualAssets.PalmGreen);
+        if (invitePlayersModal != null && invitePlayersModal.activeSelf)
+        {
+            invitePlayersModal.SetActive(false);
+        }
+        SetFeedback($"Invite sent to {target.Username}", RoatanVisualAssets.PalmGreen);
     }
 
     private void ToggleLobbyReady()
@@ -2912,6 +2940,10 @@ public class RoatanOnlineController : MonoBehaviour
         {
             RefreshLobbyView();
         }
+        if (invitePlayersModal != null && invitePlayersModal.activeSelf)
+        {
+            RefreshInvitePlayersModalUI();
+        }
     }
 
     private void OnStartTableMatchResponse(ResponseDto dto)
@@ -2995,6 +3027,10 @@ public class RoatanOnlineController : MonoBehaviour
             currentLobby.Players.Add(player);
         }
         RefreshLobbyView();
+        if (invitePlayersModal != null && invitePlayersModal.activeSelf)
+        {
+            RefreshInvitePlayersModalUI();
+        }
     }
 
     private void OnPlayerLeftLobby(PlayerDto player)
@@ -3002,6 +3038,10 @@ public class RoatanOnlineController : MonoBehaviour
         if (currentLobby == null) return;
         currentLobby.Players.RemoveAll(p => p.Id == player.Id);
         RefreshLobbyView();
+        if (invitePlayersModal != null && invitePlayersModal.activeSelf)
+        {
+            RefreshInvitePlayersModalUI();
+        }
     }
 
     private void OnLobbyReadyChanged(PlayerReadyDto dto)
@@ -3111,7 +3151,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     // ==================== ONLINE MATCH ON ROATAN TABLETOP ====================
 
-    private void EnterOnlineMatchTable()
+    private void EnterOnlineMatchTable(bool isRoundTransition = false)
     {
         ClearFeedback();
         ClearReadyPromptBanner();
@@ -3134,12 +3174,40 @@ public class RoatanOnlineController : MonoBehaviour
         onlineBotPacingRemaining = 0f;
         onlineTurnActionDispatched = false;
         onlineSlamArmed = false;
-        lastAppliedOnlineStateVersion = 0;
-        lastShuffledOnlineMatchId = 0;
-        lastShuffledOnlineHandNumber = 0;
-        onlineSyncRetryTimer = 0.8f;
+        onlineSyncRetryTimer = 1.2f;
+        onlineWaitingForDealElapsed = 0f;
+        onlineSyncInFlightElapsed = 0f;
         onlineSyncInFlight = false;
         latestMatchEloBreakdown = null;
+
+        if (!isRoundTransition)
+        {
+            lastAppliedOnlineStateVersion = 0;
+            lastShuffledOnlineMatchId = 0;
+            lastShuffledOnlineHandNumber = 0;
+            activeOnlineMatchId = currentLobby != null ? currentLobby.Id : 0;
+            activeOnlineMatchTitle = currentLobby != null && !string.IsNullOrWhiteSpace(currentLobby.Name)
+                ? currentLobby.Name
+                : "Roatan Table";
+            activeOnlineHandNumber = 1;
+            activeOnlineMatchFormat = currentLobby?.MatchFormat ?? MatchFormat.SIX_LOV;
+            activeOnlineTableStyle = currentLobby?.TableStyle ?? TableStyle.BLOCK;
+            activeOnlineOneOnePlayoff = currentLobby?.OneOnePlayoff ?? false;
+            activeOnlinePlayers.Clear();
+            if (currentLobby?.Players != null)
+            {
+                activeOnlinePlayers.AddRange(currentLobby.Players);
+            }
+            activeOnlineIsTeam2v2 = activeOnlinePlayers.Count == 4 && activeOnlineMatchFormat != MatchFormat.CUT_THROAT;
+            activeOnlineTeamScores.Clear();
+            activeOnlinePlayerScores.Clear();
+            activeOnlineTileCounts.Clear();
+        }
+        else if (string.IsNullOrWhiteSpace(activeOnlineMatchTitle) && currentLobby != null && !string.IsNullOrWhiteSpace(currentLobby.Name))
+        {
+            activeOnlineMatchTitle = currentLobby.Name;
+        }
+
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
@@ -3156,9 +3224,72 @@ public class RoatanOnlineController : MonoBehaviour
 
         ChatManager.Instance?.SetActiveRoundChatLocked(true);
         ShowSubView(onlineGameView);
-        onlineMatchHeader.text = currentLobby != null ? $"ONLINE  •  {currentLobby.Name}" : "ONLINE MATCH";
+        int displayRound = isRoundTransition ? Math.Max(2, activeOnlineHandNumber + 1) : Math.Max(1, activeOnlineHandNumber);
+        onlineMatchHeader.text = BuildOnlineRoundTransitionHeader(displayRound);
         onlineMatchStatus.text = "Waiting for server to deal dominoes...";
         subscribedClient?.AddToSendQueue(MessageFrameBuilder.ReadyInGameFrame());
+    }
+
+    private string BuildOnlineRoundTransitionHeader(int roundNumber)
+    {
+        string title = !string.IsNullOrWhiteSpace(activeOnlineMatchTitle)
+            ? activeOnlineMatchTitle
+            : (currentLobby != null && !string.IsNullOrWhiteSpace(currentLobby.Name) ? currentLobby.Name : "Roatan Table");
+        int displayRound = Math.Max(1, roundNumber);
+        int targetWins = activeOnlineMatchFormat == MatchFormat.TWO_BEST ? 2 : 6;
+        string scoreSummary = BuildOnlineScoreSummaryText(targetWins);
+        return string.IsNullOrWhiteSpace(scoreSummary)
+            ? $"{title}  •  Rd {displayRound}"
+            : $"{title}  •  Rd {displayRound}  •  {scoreSummary}";
+    }
+
+    private string BuildOnlineScoreSummaryText(int targetWins)
+    {
+        long selfId = subscribedClient?.User != null ? subscribedClient.User.Id : -1;
+        if (activeOnlineIsTeam2v2 && activeOnlineTeamScores.Count > 0)
+        {
+            int localTeam = ResolveOnlinePlayerTeamId(selfId);
+            int t0 = activeOnlineTeamScores.TryGetValue(0, out int s0) ? s0 : 0;
+            int t1 = activeOnlineTeamScores.TryGetValue(1, out int s1) ? s1 : 0;
+            if (localTeam == 0)
+            {
+                return $"Us {t0}-{t1} Them";
+            }
+            if (localTeam == 1)
+            {
+                return $"Us {t1}-{t0} Them";
+            }
+            return $"Team A {t0}-{t1} Team B";
+        }
+
+        if (selfId > 0 && activeOnlinePlayerScores.TryGetValue(selfId, out int myScore))
+        {
+            return $"Wins {myScore}/{targetWins}";
+        }
+
+        if (activeOnlinePlayerScores.Count > 0)
+        {
+            int topScore = activeOnlinePlayerScores.Values.Max();
+            return $"Lead {topScore}/{targetWins}";
+        }
+
+        return FormatLobbyRulesBadge(activeOnlineMatchFormat, activeOnlineTableStyle, activeOnlineOneOnePlayoff);
+    }
+
+    private int ResolveOnlinePlayerTeamId(long playerId)
+    {
+        if (playerId <= 0) return -1;
+        List<PlayerDto> roster = activeOnlinePlayers.Count > 0 ? activeOnlinePlayers : currentLobby?.Players;
+        if (roster == null) return -1;
+        for (int i = 0; i < roster.Count; i++)
+        {
+            if (roster[i] != null && roster[i].Id == playerId)
+            {
+                int seatIdx = roster[i].SeatIndex >= 0 ? roster[i].SeatIndex : i;
+                return activeOnlineIsTeam2v2 ? (seatIdx % 2) : i;
+            }
+        }
+        return -1;
     }
 
     private void Update()
@@ -3328,16 +3459,42 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (onlineGameView == null || !onlineGameView.activeSelf) return;
 
-        // Auto-recover from any missed deal frame: request full SyncMatchState every 1s if hand is still empty
+        if (onlineSyncInFlight)
+        {
+            onlineSyncInFlightElapsed += Time.deltaTime;
+            if (onlineSyncInFlightElapsed >= OnlineSyncInFlightTimeoutSeconds)
+            {
+                onlineSyncInFlight = false;
+                onlineSyncInFlightElapsed = 0f;
+            }
+        }
+
+        // Auto-recover from any missed deal frame:
+        // - Safety timeout after 4s on "Waiting for server to deal dominoes..." forcibly requests a fresh SyncMatchState snapshot.
+        // - Periodic lightweight retry recovers quickly if an opening packet was dropped.
         if (!isSpectatingMatch && !onlineShufflePlaying && onlineHand.Count == 0 &&
             (onlineEndOverlay == null || !onlineEndOverlay.activeSelf))
         {
-            onlineSyncRetryTimer -= Time.deltaTime;
-            if (onlineSyncRetryTimer <= 0f)
+            onlineWaitingForDealElapsed += Time.deltaTime;
+            if (onlineWaitingForDealElapsed >= OnlineDealSafetyTimeoutSeconds)
             {
-                onlineSyncRetryTimer = 1.0f;
-                RequestSyncMatchState();
+                onlineWaitingForDealElapsed = 0f;
+                onlineSyncRetryTimer = 1.5f;
+                RequestSyncMatchState(force: true);
             }
+            else
+            {
+                onlineSyncRetryTimer -= Time.deltaTime;
+                if (onlineSyncRetryTimer <= 0f)
+                {
+                    onlineSyncRetryTimer = 1.5f;
+                    RequestSyncMatchState();
+                }
+            }
+        }
+        else
+        {
+            onlineWaitingForDealElapsed = 0f;
         }
 
         if (onlineShufflePlaying) return;
@@ -3384,6 +3541,10 @@ public class RoatanOnlineController : MonoBehaviour
     private void OnOnlineHandDistributed(HandDto dto)
     {
         ClearFeedback();
+        onlineWaitingForDealElapsed = 0f;
+        onlineSyncInFlight = false;
+        onlineSyncInFlightElapsed = 0f;
+        if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
         isSpectatingMatch = false;
         spectatingGameId = 0;
         liveSpectatorCount = 0;
@@ -3453,6 +3614,11 @@ public class RoatanOnlineController : MonoBehaviour
             activeOnlineRoomTurnTimerSeconds = MatchTimingConfig.NormalizeOnlineTurnTimer(currentLobby.TurnTimerSeconds, MatchTimingConfig.DefaultServerTurnTimerSeconds);
             activeOnlineRoomAutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(currentLobby.AutoSkipSeconds, MatchTimingConfig.DefaultAutoSkipSeconds);
             activeOnlineRoomBotSpeedMode = MatchTimingConfig.DefaultOnlineBotSpeedMode;
+        }
+        activeOnlineHandNumber = resolvedHandNumber;
+        if (onlineMatchHeader != null)
+        {
+            onlineMatchHeader.text = BuildOnlineRoundTransitionHeader(activeOnlineHandNumber);
         }
         onlineTableTalkUI?.HideAllOverlays();
 
@@ -3695,13 +3861,14 @@ public class RoatanOnlineController : MonoBehaviour
         RequestSyncMatchState();
     }
 
-    private void RequestSyncMatchState()
+    private void RequestSyncMatchState(bool force = false)
     {
         if (subscribedClient == null || subscribedClient.User == null) return;
         if (Networking.Instance == null || !Networking.Instance.IsConnected || Networking.Instance.IsOfflineMode) return;
-        if (onlineSyncInFlight) return;
+        if (onlineSyncInFlight && !force) return;
 
         onlineSyncInFlight = true;
+        onlineSyncInFlightElapsed = 0f;
         subscribedClient.AddToSendQueue(MessageFrameBuilder.SyncMatchStateRequestFrame(new RejoinSessionRequestDto
         {
             MatchId = activeOnlineMatchId,
@@ -4057,19 +4224,28 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
-        List<PlayerDto> roster = isSpectatingMatch ? spectatingPlayers : currentLobby?.Players;
+        List<PlayerDto> roster = isSpectatingMatch
+            ? spectatingPlayers
+            : (activeOnlinePlayers.Count > 0 ? activeOnlinePlayers : currentLobby?.Players);
         if (dto?.NumberOfDomino == null || roster == null) return;
+
+        foreach (KeyValuePair<long, int> kv in dto.NumberOfDomino)
+        {
+            activeOnlineTileCounts[kv.Key] = kv.Value;
+        }
+
         List<string> parts = new List<string>();
         foreach (PlayerDto p in roster)
         {
             if (dto.NumberOfDomino.TryGetValue(p.Id, out int count))
             {
-                parts.Add($"<color=#F7C948>{p.Name}:</color> {count} tiles");
+                string tileWord = count == 1 ? "tile" : "tiles";
+                parts.Add($"<color=#F7C948>{p.Name}:</color> {count} {tileWord}");
             }
         }
         onlineMatchHeader.text = isSpectatingMatch
             ? $"<color=#FF6B6B>[LIVE]</color> {spectatingMatchTitle}  •  {string.Join("  •  ", parts)}"
-            : string.Join("  •  ", parts);
+            : $"Rd {Math.Max(1, activeOnlineHandNumber)}  •  {string.Join("  •  ", parts)}";
     }
 
     private void OnOnlineEndGame(EndGameDto dto)
@@ -4087,8 +4263,38 @@ public class RoatanOnlineController : MonoBehaviour
         bool breakTriggered = dto != null && dto.BreakTriggered == true;
         bool matchOver = dto == null || dto.MatchOver != false;
         bool isKeyWin = dto != null && dto.IsKeyWin == true;
+        bool isDraw = dto != null && dto.IsDraw == true;
         int ptsAwarded = dto != null && dto.PointsAwarded.HasValue ? dto.PointsAwarded.Value : (isKeyWin ? 2 : 1);
-        bool isSixLov = currentLobby != null && currentLobby.MatchFormat == MatchFormat.SIX_LOV;
+        bool isSixLov = (currentLobby != null && currentLobby.MatchFormat == MatchFormat.SIX_LOV) ||
+                        activeOnlineMatchFormat == MatchFormat.SIX_LOV;
+
+        if (dto != null)
+        {
+            if (dto.HandNumber.HasValue && dto.HandNumber.Value > 0)
+            {
+                activeOnlineHandNumber = dto.HandNumber.Value;
+            }
+            if (dto.IsTeam2v2.HasValue)
+            {
+                activeOnlineIsTeam2v2 = dto.IsTeam2v2.Value;
+            }
+            if (dto.TeamScores != null)
+            {
+                activeOnlineTeamScores.Clear();
+                foreach (KeyValuePair<int, int> kv in dto.TeamScores)
+                {
+                    activeOnlineTeamScores[kv.Key] = kv.Value;
+                }
+            }
+            if (dto.PlayerScores != null)
+            {
+                activeOnlinePlayerScores.Clear();
+                foreach (KeyValuePair<long, int> kv in dto.PlayerScores)
+                {
+                    activeOnlinePlayerScores[kv.Key] = kv.Value;
+                }
+            }
+        }
 
         // Clear saved session ONLY when match officially ends (MATCH_OVER)
         if (matchOver && !breakTriggered)
@@ -4115,11 +4321,17 @@ public class RoatanOnlineController : MonoBehaviour
             RoatanSoundFX.Instance?.PlayWin();
         }
 
-        string winnerName = "Match Complete";
-        if (dto?.Rankings != null && dto.Rankings.Count > 0 && currentLobby != null)
+        List<PlayerDto> seatRoster = activeOnlinePlayers.Count > 0 ? activeOnlinePlayers : currentLobby?.Players;
+        long winningPlayerId = dto?.WinnerPlayerId ?? (dto?.Rankings != null && dto.Rankings.Count > 0 ? dto.Rankings[0].Id : -1);
+        string winnerName = isDraw ? "Round Draw — Scores Unchanged" : "Match Complete";
+        if (!isDraw && winningPlayerId > 0)
         {
-            PlayerDto w = currentLobby.Players.FirstOrDefault(p => p.Id == dto.Rankings[0].Id);
-            if (w != null) winnerName = $"Winner: {w.Name}!";
+            string resolvedWinner = dto?.Rankings?.FirstOrDefault(r => r.Id == winningPlayerId)?.Name
+                ?? seatRoster?.FirstOrDefault(p => p.Id == winningPlayerId)?.Name;
+            if (!string.IsNullOrWhiteSpace(resolvedWinner))
+            {
+                winnerName = $"Winner: {resolvedWinner}!";
+            }
         }
         onlineMatchStatus.text = breakTriggered
             ? "GAME BRUK! (BREAK)"
@@ -4150,11 +4362,18 @@ public class RoatanOnlineController : MonoBehaviour
                 onlineEndTitleLabel.text = "KEY! / CAPICÚ! (+2 WINS)";
                 onlineEndBodyLabel.text = $"{winnerName}\nWon by KEY / CAPICÚ (+{ptsAwarded})";
             }
+            else if (isDraw)
+            {
+                onlineEndTitleLabel.text = $"HAND {Math.Max(1, activeOnlineHandNumber)} — DRAW";
+                onlineEndBodyLabel.text = "Blocked tie — same poser opens next round.";
+            }
             else
             {
                 onlineEndTitleLabel.text = matchOver ? "MATCH COMPLETE" : "HAND COMPLETE";
                 onlineEndBodyLabel.text = winnerName;
             }
+
+            PopulateOnlineEndScoreboard(dto, matchOver, breakTriggered, isDraw, winningPlayerId);
 
             bool showRematchLayout = breakTriggered || matchOver;
             onlineEndPrimaryBtn.onClick.RemoveAllListeners();
@@ -4196,13 +4415,17 @@ public class RoatanOnlineController : MonoBehaviour
                 {
                     RoatanSoundFX.Instance?.PlayTap();
                     onlineEndOverlay.SetActive(false);
-                    EnterOnlineMatchTable();
+                    EnterOnlineMatchTable(isRoundTransition: true);
                 });
                 onlineEndNewMatchBtn.gameObject.SetActive(false);
             }
 
             onlineEndOverlay.transform.SetAsLastSibling();
             onlineEndOverlay.SetActive(true);
+            if (onlineEndCardRect != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(onlineEndCardRect);
+            }
         }
 
         if (dto?.EloBreakdown != null)
@@ -4213,6 +4436,450 @@ public class RoatanOnlineController : MonoBehaviour
         {
             RefreshOnlineEndEloBreakdownUI(latestMatchEloBreakdown);
         }
+        else if (onlineEndEloBreakdownCard != null)
+        {
+            onlineEndEloBreakdownCard.SetActive(false);
+            if (onlineEndCardRect != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(onlineEndCardRect);
+            }
+        }
+    }
+
+    private sealed class OnlineEndScoreRowData
+    {
+        public long PlayerId;
+        public string Name;
+        public int TeamId;
+        public int RemainingTiles;
+        public int RemainingPips;
+        public bool HasPipInfo;
+        public int MatchScore;
+        public int Rank;
+    }
+
+    private void PopulateOnlineEndScoreboard(
+        EndGameDto dto,
+        bool matchOver,
+        bool breakTriggered,
+        bool isDraw,
+        long winningPlayerId)
+    {
+        if (onlineEndScoreboardContainer == null) return;
+
+        foreach (GameObject oldRow in spawnedOnlineEndRows)
+        {
+            if (oldRow != null) Destroy(oldRow);
+        }
+        spawnedOnlineEndRows.Clear();
+
+        List<PlayerDto> seatRoster = activeOnlinePlayers.Count > 0
+            ? activeOnlinePlayers
+            : (isSpectatingMatch ? spectatingPlayers : currentLobby?.Players);
+
+        int targetWins = dto?.TargetWins ?? (activeOnlineMatchFormat == MatchFormat.TWO_BEST ? 2 : 6);
+        bool isTeam2v2 = dto?.IsTeam2v2 ?? activeOnlineIsTeam2v2;
+        int winningTeamId = dto?.WinningTeamId ?? -1;
+        long localUserId = subscribedClient?.User != null ? subscribedClient.User.Id : -1;
+
+        List<OnlineEndScoreRowData> rows = new List<OnlineEndScoreRowData>();
+        Dictionary<long, PlayerRankingsDto> rankById = new Dictionary<long, PlayerRankingsDto>();
+        if (dto?.Rankings != null)
+        {
+            foreach (PlayerRankingsDto r in dto.Rankings)
+            {
+                if (r != null) rankById[r.Id] = r;
+            }
+        }
+
+        if (seatRoster != null && seatRoster.Count > 0)
+        {
+            for (int i = 0; i < seatRoster.Count; i++)
+            {
+                PlayerDto p = seatRoster[i];
+                if (p == null) continue;
+                rankById.TryGetValue(p.Id, out PlayerRankingsDto rk);
+                int seatIdx = p.SeatIndex >= 0 ? p.SeatIndex : i;
+                int resolvedTeam = rk?.TeamId ?? (isTeam2v2 ? (seatIdx % 2) : i);
+                int remTiles = rk?.RemainingTiles ?? (activeOnlineTileCounts.TryGetValue(p.Id, out int tc) ? tc : 0);
+                int remPips = rk?.RemainingPips ?? 0;
+                int score = rk?.MatchScore
+                    ?? (dto?.PlayerScores != null && dto.PlayerScores.TryGetValue(p.Id, out int ps) ? ps
+                        : (activeOnlinePlayerScores.TryGetValue(p.Id, out int cachedPs) ? cachedPs : 0));
+                rows.Add(new OnlineEndScoreRowData
+                {
+                    PlayerId = p.Id,
+                    Name = !string.IsNullOrWhiteSpace(rk?.Name) ? rk.Name : (!string.IsNullOrWhiteSpace(p.Name) ? p.Name : $"Player {p.Id}"),
+                    TeamId = resolvedTeam,
+                    RemainingTiles = remTiles,
+                    RemainingPips = remPips,
+                    HasPipInfo = rk?.RemainingPips.HasValue == true,
+                    MatchScore = score,
+                    Rank = rk?.Rank ?? (i + 1)
+                });
+            }
+        }
+        else if (dto?.Rankings != null)
+        {
+            for (int i = 0; i < dto.Rankings.Count; i++)
+            {
+                PlayerRankingsDto rk = dto.Rankings[i];
+                if (rk == null) continue;
+                rows.Add(new OnlineEndScoreRowData
+                {
+                    PlayerId = rk.Id,
+                    Name = !string.IsNullOrWhiteSpace(rk.Name) ? rk.Name : $"Player {rk.Id}",
+                    TeamId = rk.TeamId ?? (isTeam2v2 ? (i % 2) : i),
+                    RemainingTiles = rk.RemainingTiles ?? 0,
+                    RemainingPips = rk.RemainingPips ?? 0,
+                    HasPipInfo = rk.RemainingPips.HasValue,
+                    MatchScore = rk.MatchScore ?? 0,
+                    Rank = rk.Rank > 0 ? rk.Rank : (i + 1)
+                });
+            }
+        }
+
+        if (!isDraw && winningTeamId < 0 && winningPlayerId > 0)
+        {
+            OnlineEndScoreRowData winRow = rows.FirstOrDefault(r => r.PlayerId == winningPlayerId);
+            if (winRow != null) winningTeamId = winRow.TeamId;
+        }
+
+        if (onlineEndScoreboardHeading != null)
+        {
+            int roundNum = Math.Max(1, activeOnlineHandNumber);
+            onlineEndScoreboardHeading.text = isTeam2v2
+                ? $"ROUND {roundNum} SCOREBOARD  •  TEAMS (2v2)"
+                : $"ROUND {roundNum} SCOREBOARD";
+        }
+
+        string winBadgeText = matchOver ? "WINNER" : "ROUND WON";
+
+        if (isTeam2v2 && rows.Count >= 2)
+        {
+            int localTeam = rows.FirstOrDefault(r => r.PlayerId == localUserId)?.TeamId ?? -1;
+            List<int> teamOrder = rows.Select(r => r.TeamId).Distinct().OrderBy(t => (!isDraw && t == winningTeamId) ? 0 : 1).ThenBy(t => t).ToList();
+
+            foreach (int teamId in teamOrder)
+            {
+                List<OnlineEndScoreRowData> teamMembers = rows.Where(r => r.TeamId == teamId).OrderBy(r => r.Rank).ToList();
+                bool isWinningTeam = !isDraw && !breakTriggered && teamId == winningTeamId;
+                int teamScore = dto?.TeamScores != null && dto.TeamScores.TryGetValue(teamId, out int ts)
+                    ? ts
+                    : (activeOnlineTeamScores.TryGetValue(teamId, out int cts) ? cts : (teamMembers.FirstOrDefault()?.MatchScore ?? 0));
+
+                string teamLabel = localTeam >= 0
+                    ? (teamId == localTeam ? "YOUR TEAM" : "OPPONENTS")
+                    : $"TEAM {(teamId == 0 ? "A" : "B")}";
+
+                spawnedOnlineEndRows.Add(CreateOnlineEndTeamCard(
+                    onlineEndScoreboardContainer,
+                    teamLabel,
+                    teamMembers,
+                    teamScore,
+                    targetWins,
+                    isWinningTeam,
+                    winBadgeText,
+                    winningPlayerId,
+                    localUserId));
+            }
+        }
+        else
+        {
+            List<OnlineEndScoreRowData> ordered = rows
+                .OrderBy(r => (!isDraw && r.PlayerId == winningPlayerId) ? 0 : 1)
+                .ThenBy(r => r.Rank)
+                .ThenBy(r => r.RemainingPips)
+                .ToList();
+
+            foreach (OnlineEndScoreRowData entry in ordered)
+            {
+                bool isWinner = !isDraw && !breakTriggered && entry.PlayerId == winningPlayerId;
+                spawnedOnlineEndRows.Add(CreateOnlineEndPlayerRow(
+                    onlineEndScoreboardContainer,
+                    entry,
+                    targetWins,
+                    isWinner,
+                    winBadgeText,
+                    entry.PlayerId == localUserId));
+            }
+        }
+    }
+
+    private GameObject CreateOnlineEndTeamCard(
+        Transform parent,
+        string teamLabel,
+        List<OnlineEndScoreRowData> members,
+        int teamScore,
+        int targetWins,
+        bool isWinningTeam,
+        string winBadgeText,
+        long winningPlayerId,
+        long localUserId)
+    {
+        float cardHeight = 52f + members.Count * 48f + 16f;
+        Color cardBg = isWinningTeam
+            ? new Color(0.24f, 0.20f, 0.08f, 0.97f)
+            : new Color(0.055f, 0.165f, 0.245f, 0.96f);
+
+        GameObject card = CreateCard(parent, $"TeamScoreCard_{teamLabel}", cardBg, Vector2.zero, new Vector2(784f, cardHeight));
+        card.GetComponent<Image>().raycastTarget = false;
+        LayoutElement le = card.AddComponent<LayoutElement>();
+        le.preferredHeight = cardHeight;
+        le.minHeight = cardHeight;
+
+        Image outline = CreateOutline(card.transform, isWinningTeam ? WinnerGoldColor : new Color(0.24f, 0.46f, 0.56f, 0.50f));
+        outline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        VerticalLayoutGroup vlg = card.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(20, 20, 12, 12);
+        vlg.spacing = 6f;
+        vlg.childAlignment = TextAnchor.UpperCenter;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = false;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        // Team Header Row
+        GameObject hdrRow = new GameObject("TeamHeaderRow");
+        hdrRow.transform.SetParent(card.transform, false);
+        hdrRow.AddComponent<RectTransform>().sizeDelta = new Vector2(744f, 38f);
+        hdrRow.AddComponent<LayoutElement>().preferredHeight = 38f;
+
+        TMP_Text teamTitle = CreateText(
+            hdrRow.transform,
+            "TeamTitle",
+            teamLabel,
+            22,
+            FontStyles.Bold,
+            isWinningTeam ? WinnerGoldColor : new Color(0.76f, 0.90f, 0.96f),
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform ttRect = teamTitle.GetComponent<RectTransform>();
+        ttRect.anchorMin = new Vector2(0f, 0f);
+        ttRect.anchorMax = new Vector2(0.45f, 1f);
+        ttRect.offsetMin = Vector2.zero;
+        ttRect.offsetMax = Vector2.zero;
+        teamTitle.alignment = TextAlignmentOptions.MidlineLeft;
+        teamTitle.raycastTarget = false;
+
+        if (isWinningTeam)
+        {
+            GameObject badgeObj = CreateCard(hdrRow.transform, "WinBadge", WinnerGoldColor, Vector2.zero, new Vector2(158f, 32f));
+            badgeObj.GetComponent<Image>().raycastTarget = false;
+            RectTransform bRect = badgeObj.GetComponent<RectTransform>();
+            bRect.anchorMin = new Vector2(0.56f, 0.5f);
+            bRect.anchorMax = new Vector2(0.56f, 0.5f);
+            bRect.pivot = new Vector2(0.5f, 0.5f);
+            bRect.anchoredPosition = Vector2.zero;
+            TMP_Text bTxt = CreateText(badgeObj.transform, "BadgeTxt", winBadgeText, 17, FontStyles.Bold, new Color(0.06f, 0.09f, 0.13f, 1f), Vector2.zero, new Vector2(148f, 28f));
+            bTxt.enableWordWrapping = false;
+            bTxt.raycastTarget = false;
+        }
+
+        TMP_Text scoreTxt = CreateText(
+            hdrRow.transform,
+            "TeamScore",
+            $"Wins: {teamScore}/{targetWins}",
+            22,
+            FontStyles.Bold,
+            isWinningTeam ? WinnerGoldColor : Color.white,
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform scRect = scoreTxt.GetComponent<RectTransform>();
+        scRect.anchorMin = new Vector2(0.70f, 0f);
+        scRect.anchorMax = new Vector2(1f, 1f);
+        scRect.offsetMin = Vector2.zero;
+        scRect.offsetMax = Vector2.zero;
+        scoreTxt.alignment = TextAlignmentOptions.MidlineRight;
+        scoreTxt.enableWordWrapping = false;
+        scoreTxt.raycastTarget = false;
+
+        // Member Rows
+        foreach (OnlineEndScoreRowData m in members)
+        {
+            GameObject mRow = new GameObject($"Member_{m.PlayerId}");
+            mRow.transform.SetParent(card.transform, false);
+            mRow.AddComponent<RectTransform>().sizeDelta = new Vector2(744f, 42f);
+            mRow.AddComponent<LayoutElement>().preferredHeight = 42f;
+
+            string youTag = m.PlayerId == localUserId ? " (You)" : string.Empty;
+            string starPrefix = (isWinningTeam && m.PlayerId == winningPlayerId) ? "★ " : "• ";
+            TMP_Text nameLbl = CreateText(
+                mRow.transform,
+                "Name",
+                $"{starPrefix}{m.Name}{youTag}",
+                23,
+                FontStyles.Bold,
+                isWinningTeam ? Color.white : new Color(0.90f, 0.95f, 0.98f),
+                Vector2.zero,
+                Vector2.zero);
+            RectTransform nRect = nameLbl.GetComponent<RectTransform>();
+            nRect.anchorMin = new Vector2(0f, 0f);
+            nRect.anchorMax = new Vector2(0.56f, 1f);
+            nRect.offsetMin = new Vector2(6f, 0f);
+            nRect.offsetMax = Vector2.zero;
+            nameLbl.alignment = TextAlignmentOptions.MidlineLeft;
+            nameLbl.enableWordWrapping = false;
+            nameLbl.enableAutoSizing = true;
+            nameLbl.fontSizeMin = 17;
+            nameLbl.fontSizeMax = 23;
+            nameLbl.raycastTarget = false;
+
+            string tileWord = m.RemainingTiles == 1 ? "tile" : "tiles";
+            string handDetail = m.RemainingTiles == 0
+                ? "Domino! • 0 pips"
+                : (m.HasPipInfo ? $"{m.RemainingTiles} {tileWord} • {m.RemainingPips} pips" : $"{m.RemainingTiles} {tileWord}");
+
+            TMP_Text detailLbl = CreateText(
+                mRow.transform,
+                "Detail",
+                handDetail,
+                20,
+                FontStyles.Normal,
+                isWinningTeam ? new Color(0.98f, 0.92f, 0.68f) : new Color(0.75f, 0.88f, 0.94f),
+                Vector2.zero,
+                Vector2.zero);
+            RectTransform dRect = detailLbl.GetComponent<RectTransform>();
+            dRect.anchorMin = new Vector2(0.56f, 0f);
+            dRect.anchorMax = new Vector2(1f, 1f);
+            dRect.offsetMin = Vector2.zero;
+            dRect.offsetMax = Vector2.zero;
+            detailLbl.alignment = TextAlignmentOptions.MidlineRight;
+            detailLbl.enableWordWrapping = false;
+            detailLbl.enableAutoSizing = true;
+            detailLbl.fontSizeMin = 16;
+            detailLbl.fontSizeMax = 20;
+            detailLbl.raycastTarget = false;
+        }
+
+        return card;
+    }
+
+    private GameObject CreateOnlineEndPlayerRow(
+        Transform parent,
+        OnlineEndScoreRowData entry,
+        int targetWins,
+        bool isWinner,
+        string winBadgeText,
+        bool isLocalPlayer)
+    {
+        Color rowBg = isWinner
+            ? new Color(0.24f, 0.20f, 0.08f, 0.97f)
+            : new Color(0.055f, 0.165f, 0.245f, 0.96f);
+
+        GameObject rowObj = CreateCard(parent, $"ScoreRow_{entry.PlayerId}", rowBg, Vector2.zero, new Vector2(784f, 82f));
+        rowObj.GetComponent<Image>().raycastTarget = false;
+        LayoutElement rowLe = rowObj.AddComponent<LayoutElement>();
+        rowLe.preferredHeight = 82f;
+        rowLe.minHeight = 82f;
+
+        Image rowOutline = CreateOutline(rowObj.transform, isWinner ? WinnerGoldColor : new Color(0.24f, 0.46f, 0.56f, 0.50f));
+        rowOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+
+        GameObject iconObj = new GameObject("RowIcon");
+        iconObj.transform.SetParent(rowObj.transform, false);
+        RectTransform iconRect = iconObj.AddComponent<RectTransform>();
+        iconRect.anchorMin = new Vector2(0f, 0.5f);
+        iconRect.anchorMax = new Vector2(0f, 0.5f);
+        iconRect.pivot = new Vector2(0.5f, 0.5f);
+        iconRect.anchoredPosition = new Vector2(36f, 0f);
+        iconRect.sizeDelta = isWinner ? new Vector2(32f, 32f) : new Vector2(26f, 26f);
+        Image iconImg = iconObj.AddComponent<Image>();
+        iconImg.sprite = isWinner ? RoatanVisualAssets.IconTrophySprite : RoatanVisualAssets.IconUserSprite;
+        iconImg.preserveAspect = true;
+        iconImg.color = isWinner ? WinnerGoldColor : new Color(0.56f, 0.72f, 0.78f, 0.82f);
+        iconImg.raycastTarget = false;
+
+        string youSuffix = isLocalPlayer ? " (You)" : string.Empty;
+        TMP_Text nameLbl = CreateText(
+            rowObj.transform,
+            "PlayerName",
+            $"{entry.Name}{youSuffix}",
+            25,
+            FontStyles.Bold,
+            isWinner ? WinnerGoldColor : Color.white,
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform nameRect = nameLbl.GetComponent<RectTransform>();
+        nameRect.anchorMin = new Vector2(0f, 0.5f);
+        nameRect.anchorMax = new Vector2(1f, 1f);
+        nameRect.offsetMin = new Vector2(68f, 0f);
+        nameRect.offsetMax = new Vector2(isWinner ? -342f : -196f, -6f);
+        nameLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        nameLbl.enableWordWrapping = false;
+        nameLbl.enableAutoSizing = true;
+        nameLbl.fontSizeMin = 18;
+        nameLbl.fontSizeMax = 25;
+        nameLbl.raycastTarget = false;
+
+        string tileWord = entry.RemainingTiles == 1 ? "tile" : "tiles";
+        string detailText = entry.RemainingTiles == 0
+            ? "Domino!  •  0 pips"
+            : (entry.HasPipInfo ? $"{entry.RemainingTiles} {tileWord}  •  {entry.RemainingPips} pips" : $"{entry.RemainingTiles} {tileWord}");
+
+        TMP_Text detailLbl = CreateText(
+            rowObj.transform,
+            "HandDetail",
+            detailText,
+            20,
+            FontStyles.Normal,
+            isWinner ? new Color(0.98f, 0.92f, 0.68f) : new Color(0.76f, 0.89f, 0.94f),
+            Vector2.zero,
+            Vector2.zero);
+        RectTransform detailRect = detailLbl.GetComponent<RectTransform>();
+        detailRect.anchorMin = new Vector2(0f, 0f);
+        detailRect.anchorMax = new Vector2(1f, 0.5f);
+        detailRect.offsetMin = new Vector2(68f, 6f);
+        detailRect.offsetMax = new Vector2(-196f, 0f);
+        detailLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        detailLbl.enableWordWrapping = false;
+        detailLbl.enableAutoSizing = true;
+        detailLbl.fontSizeMin = 16;
+        detailLbl.fontSizeMax = 20;
+        detailLbl.raycastTarget = false;
+
+        if (isWinner)
+        {
+            GameObject winPill = CreateCard(rowObj.transform, "WinnerBadge", WinnerGoldColor, Vector2.zero, new Vector2(142f, 34f));
+            winPill.GetComponent<Image>().raycastTarget = false;
+            RectTransform wpRect = winPill.GetComponent<RectTransform>();
+            wpRect.anchorMin = new Vector2(1f, 0.5f);
+            wpRect.anchorMax = new Vector2(1f, 0.5f);
+            wpRect.pivot = new Vector2(1f, 0.5f);
+            wpRect.anchoredPosition = new Vector2(-194f, 12f);
+            TMP_Text wpTxt = CreateText(winPill.transform, "WinBadgeTxt", winBadgeText, 16, FontStyles.Bold, new Color(0.06f, 0.09f, 0.13f, 1f), Vector2.zero, new Vector2(134f, 28f));
+            wpTxt.enableWordWrapping = false;
+            wpTxt.raycastTarget = false;
+        }
+
+        GameObject winsBadge = CreateCard(
+            rowObj.transform,
+            "WinsBadge",
+            isWinner ? new Color(0.16f, 0.14f, 0.06f, 1f) : RoatanVisualAssets.DeepNavyField,
+            Vector2.zero,
+            new Vector2(170f, 48f));
+        winsBadge.GetComponent<Image>().raycastTarget = false;
+        RectTransform wbRect = winsBadge.GetComponent<RectTransform>();
+        wbRect.anchorMin = new Vector2(1f, 0.5f);
+        wbRect.anchorMax = new Vector2(1f, 0.5f);
+        wbRect.pivot = new Vector2(1f, 0.5f);
+        wbRect.anchoredPosition = new Vector2(-14f, 0f);
+        CreateOutline(winsBadge.transform, isWinner ? WinnerGoldColor : new Color(0.28f, 0.48f, 0.58f, 0.58f));
+
+        TMP_Text winsLbl = CreateText(
+            winsBadge.transform,
+            "WinsText",
+            $"Wins: {entry.MatchScore}/{targetWins}",
+            22,
+            FontStyles.Bold,
+            isWinner ? WinnerGoldColor : Color.white,
+            Vector2.zero,
+            new Vector2(156f, 40f));
+        winsLbl.enableWordWrapping = false;
+        winsLbl.raycastTarget = false;
+
+        return rowObj;
     }
 
     private void OnMatchEloBreakdown(MatchEloBreakdownDto breakdown)
@@ -4253,6 +4920,7 @@ public class RoatanOnlineController : MonoBehaviour
         if (local == null)
         {
             onlineEndEloBreakdownCard.SetActive(false);
+            if (onlineEndCardRect != null) LayoutRebuilder.ForceRebuildLayoutImmediate(onlineEndCardRect);
             return;
         }
 
@@ -4280,6 +4948,7 @@ public class RoatanOnlineController : MonoBehaviour
                     : $"Online matches with 2+ real registered players update Elo ratings.\n{teamLine}";
             }
             onlineEndEloBreakdownCard.SetActive(true);
+            if (onlineEndCardRect != null) LayoutRebuilder.ForceRebuildLayoutImmediate(onlineEndCardRect);
             return;
         }
 
@@ -4304,6 +4973,10 @@ public class RoatanOnlineController : MonoBehaviour
 
         onlineEndEloBreakdownBody.text = bodyText;
         onlineEndEloBreakdownCard.SetActive(true);
+        if (onlineEndCardRect != null)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(onlineEndCardRect);
+        }
     }
 
     private static string FormatTeamBreakdownLine(TeamEloBreakdownDto teamBreakdown)
@@ -4479,6 +5152,8 @@ public class RoatanOnlineController : MonoBehaviour
             lastAppliedOnlineStateVersion = snap.StateVersion;
         }
         onlineSyncInFlight = false;
+        onlineSyncInFlightElapsed = 0f;
+        onlineWaitingForDealElapsed = 0f;
         isSpectatingMatch = false;
         spectatingGameId = 0;
         liveSpectatorCount = Math.Max(0, snap.SpectatorCount);
@@ -4489,10 +5164,37 @@ public class RoatanOnlineController : MonoBehaviour
         activeOnlineRoomAutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(snap.AutoSkipSeconds, activeOnlineRoomAutoSkipSeconds);
         activeOnlineRoomBotSpeedMode = MatchTimingConfig.DefaultOnlineBotSpeedMode;
 
+        activeOnlineMatchTitle = string.IsNullOrWhiteSpace(snap.MatchTitle) ? $"Match #{snap.MatchId}" : snap.MatchTitle;
+        activeOnlineHandNumber = snapHandNum;
+        activeOnlineMatchFormat = snap.MatchFormat;
+        activeOnlineTableStyle = snap.TableStyle;
+        activeOnlineOneOnePlayoff = snap.OneOnePlayoff;
+        activeOnlinePlayers.Clear();
+        if (snap.Players != null)
+        {
+            activeOnlinePlayers.AddRange(snap.Players);
+        }
+        activeOnlineIsTeam2v2 = activeOnlinePlayers.Count == 4 && activeOnlineMatchFormat != MatchFormat.CUT_THROAT;
+        activeOnlineTeamScores.Clear();
+        if (snap.TeamScores != null)
+        {
+            foreach (KeyValuePair<int, int> kv in snap.TeamScores) activeOnlineTeamScores[kv.Key] = kv.Value;
+        }
+        activeOnlinePlayerScores.Clear();
+        if (snap.PlayerScores != null)
+        {
+            foreach (KeyValuePair<long, int> kv in snap.PlayerScores) activeOnlinePlayerScores[kv.Key] = kv.Value;
+        }
+        activeOnlineTileCounts.Clear();
+        if (snap.NumberOfDominoPerPlayer != null)
+        {
+            foreach (KeyValuePair<long, int> kv in snap.NumberOfDominoPerPlayer) activeOnlineTileCounts[kv.Key] = kv.Value;
+        }
+
         currentLobby = new LobbyDto
         {
             Id = snap.LobbyId,
-            Name = string.IsNullOrWhiteSpace(snap.MatchTitle) ? $"Match #{snap.MatchId}" : snap.MatchTitle,
+            Name = activeOnlineMatchTitle,
             MatchFormat = snap.MatchFormat,
             TableStyle = snap.TableStyle,
             OneOnePlayoff = snap.OneOnePlayoff,
@@ -4537,6 +5239,10 @@ public class RoatanOnlineController : MonoBehaviour
             if (onlineBotIndicatorObj != null) onlineBotIndicatorObj.SetActive(false);
             if (onlineResumeControlBtn != null) onlineResumeControlBtn.gameObject.SetActive(false);
             ChatManager.Instance?.SetActiveRoundChatLocked(true);
+            if (onlineMatchHeader != null)
+            {
+                onlineMatchHeader.text = BuildOnlineRoundTransitionHeader(snapHandNum);
+            }
             bufferedOnlinePacketsDuringShuffle.Enqueue(new BufferedOnlinePacket(snap));
             StartOnlinePreDealShuffle(
                 snap.MatchId,
@@ -4570,10 +5276,10 @@ public class RoatanOnlineController : MonoBehaviour
         onlineActiveUserId = snap.CurrentTurnPlayerId;
         onlineIsAutoPassTurn = snap.IsAutoPassTurn;
 
-        // Update header with live counts & scores
+        // Update header with live counts, round & scores
         List<string> headerParts = new List<string>();
         string rulesShort = FormatLobbyRulesBadge(snap.MatchFormat, snap.TableStyle, snap.OneOnePlayoff);
-        headerParts.Add(rulesShort);
+        headerParts.Add($"{rulesShort} • Rd {snapHandNum}");
         if (snap.Players != null && snap.NumberOfDominoPerPlayer != null)
         {
             foreach (PlayerDto p in snap.Players)
@@ -5025,9 +5731,7 @@ public class RoatanOnlineController : MonoBehaviour
                 int distinctEnds = matching.Select(m => ((long)m.Row << 16) | (uint)(m.Col & 0xFFFF)).Distinct().Count();
                 if (onlineBoardView.IsOrientationPickerOpen)
                 {
-                    onlineMatchStatus.text = onlineSlamArmed
-                        ? "SLAM ARMED! Tap HORIZONTAL or VERTICAL to SLAM!"
-                        : "Tap HORIZONTAL or VERTICAL to place.";
+                    onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(onlineSlamArmed);
                 }
                 else if (distinctEnds > 1)
                 {
@@ -5037,6 +5741,15 @@ public class RoatanOnlineController : MonoBehaviour
                 }
             }
         }
+    }
+
+    private void OnOnlineOrientationPickerOpened()
+    {
+        if (onlineMatchStatus == null || onlineBoardView == null || !onlineBoardView.IsOrientationPickerOpen)
+        {
+            return;
+        }
+        onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(onlineSlamArmed);
     }
 
     private void OnOnlineSlamButtonClicked()
@@ -5059,13 +5772,20 @@ public class RoatanOnlineController : MonoBehaviour
         {
             if (onlineSlamArmed)
             {
-                onlineMatchStatus.text = onlineSelectedDomino != null
-                    ? "SLAM ARMED! Tap an open end or orientation to SLAM!"
-                    : "SLAM ARMED! Tap a glowing domino to SLAM!";
+                if (onlineSelectedDomino != null && onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen)
+                {
+                    onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(slamArmed: true);
+                }
+                else
+                {
+                    onlineMatchStatus.text = onlineSelectedDomino != null
+                        ? "SLAM ARMED! Tap an open end or orientation to SLAM!"
+                        : "SLAM ARMED! Tap a glowing domino to SLAM!";
+                }
             }
             else if (onlineSelectedDomino != null && onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen)
             {
-                onlineMatchStatus.text = "Tap HORIZONTAL or VERTICAL to place.";
+                onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(slamArmed: false);
             }
             else
             {
@@ -5216,19 +5936,37 @@ public class RoatanOnlineController : MonoBehaviour
         topRect.sizeDelta = new Vector2(0f, 102f);
         topRect.anchoredPosition = new Vector2(0f, -2f);
 
-        Button backBtn = CreatePillButton(topBar.transform, "BtnOnlineHome", "", new Color(0.05f, 0.12f, 0.19f, 0.92f), new Vector2(-426f, 0f), new Vector2(166f, 70f), 27, OnOnlineTopLeftNavClicked);
+        Button backBtn = CreatePillButton(topBar.transform, "BtnOnlineHome", "", new Color(0.05f, 0.12f, 0.19f, 0.92f), Vector2.zero, new Vector2(166f, 70f), 27, OnOnlineTopLeftNavClicked);
+        RectTransform backBtnRect = backBtn.GetComponent<RectTransform>();
+        backBtnRect.anchorMin = new Vector2(0f, 0.5f);
+        backBtnRect.anchorMax = new Vector2(0f, 0.5f);
+        backBtnRect.pivot = new Vector2(0f, 0.5f);
+        backBtnRect.anchoredPosition = new Vector2(24f, 0f);
         backBtnOutlineImg = CreateOutline(backBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.50f));
         backBtnIconImg = CreateIcon(backBtn.transform, "BackChev", RoatanVisualAssets.IconBackChevronSprite, Color.white, new Vector2(-56f, 0f), new Vector2(30f, 30f));
         backBtnLabel = CreateText(backBtn.transform, "HomeTxt", "Home", 28, FontStyles.Bold, Color.white, new Vector2(16f, 0f), new Vector2(112f, 52f));
         backBtnLabel.raycastTarget = false;
 
-        titleLabel = CreateText(topBar.transform, "OnlineTitle", "ONLINE MULTIPLAYER", 31, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-128f, 0f), new Vector2(400f, 62f));
+        titleLabel = CreateText(topBar.transform, "OnlineTitle", "ONLINE MULTIPLAYER", 30, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(360f, 62f));
+        RectTransform titleRect = titleLabel.GetComponent<RectTransform>();
+        titleRect.anchorMin = new Vector2(0f, 0.5f);
+        titleRect.anchorMax = new Vector2(0f, 0.5f);
+        titleRect.pivot = new Vector2(0f, 0.5f);
+        titleRect.anchoredPosition = new Vector2(204f, 0f);
         titleLabel.alignment = TextAlignmentOptions.MidlineLeft;
         titleLabel.enableWordWrapping = false;
+        titleLabel.enableAutoSizing = true;
+        titleLabel.fontSizeMin = 20;
+        titleLabel.fontSizeMax = 30;
         titleLabel.raycastTarget = false;
 
         // Compact Server Status Pill (green "● Server Connected") + [Edit] Button
-        GameObject badgeCard = CreateCard(topBar.transform, "ConnBadge", new Color(0.08f, 0.34f, 0.22f, 0.96f), new Vector2(246f, 0f), new Vector2(276f, 58f));
+        GameObject badgeCard = CreateCard(topBar.transform, "ConnBadge", new Color(0.08f, 0.34f, 0.22f, 0.96f), Vector2.zero, new Vector2(276f, 58f));
+        RectTransform badgeCardRect = badgeCard.GetComponent<RectTransform>();
+        badgeCardRect.anchorMin = new Vector2(1f, 0.5f);
+        badgeCardRect.anchorMax = new Vector2(1f, 0.5f);
+        badgeCardRect.pivot = new Vector2(1f, 0.5f);
+        badgeCardRect.anchoredPosition = new Vector2(-150f, 0f);
         badgeCard.GetComponent<Image>().raycastTarget = false;
         CreateOutline(badgeCard.transform, new Color(0.24f, 0.78f, 0.46f, 0.70f));
         onlineTopConnBadgeObj = badgeCard;
@@ -5237,20 +5975,30 @@ public class RoatanOnlineController : MonoBehaviour
         connectionBadgeText.enableWordWrapping = false;
         connectionBadgeText.raycastTarget = false;
 
-        Button editServerBtn = CreatePillButton(topBar.transform, "BtnEditServer", "Edit", new Color(0.08f, 0.16f, 0.24f, 0.98f), new Vector2(452f, 0f), new Vector2(114f, 58f), 24, () =>
+        Button editServerBtn = CreatePillButton(topBar.transform, "BtnEditServer", "Edit", new Color(0.08f, 0.16f, 0.24f, 0.98f), Vector2.zero, new Vector2(114f, 58f), 24, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             SetServerSettingsExpanded(!serverSettingsExpanded);
         });
+        RectTransform editBtnRect = editServerBtn.GetComponent<RectTransform>();
+        editBtnRect.anchorMin = new Vector2(1f, 0.5f);
+        editBtnRect.anchorMax = new Vector2(1f, 0.5f);
+        editBtnRect.pivot = new Vector2(1f, 0.5f);
+        editBtnRect.anchoredPosition = new Vector2(-24f, 0f);
         CreateOutline(editServerBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.65f));
         onlineEditServerBtnObj = editServerBtn.gameObject;
         editServerPillBtnLabel = editServerBtn.GetComponentInChildren<TMP_Text>();
 
         // Online Match HUD Top-Bar Settings + SFX Buttons (shown during active online match)
-        Button onlineSettingsBtn = CreatePillButton(topBar.transform, "BtnOnlineMatchSettings", "", RoatanVisualAssets.DeepNavyCard, new Vector2(298f, 0f), new Vector2(166f, 66f), 24, () =>
+        Button onlineSettingsBtn = CreatePillButton(topBar.transform, "BtnOnlineMatchSettings", "", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(166f, 66f), 24, () =>
         {
             RoatanMobileApp.Instance?.OpenSettingsModal();
         });
+        RectTransform settingsBtnRect = onlineSettingsBtn.GetComponent<RectTransform>();
+        settingsBtnRect.anchorMin = new Vector2(1f, 0.5f);
+        settingsBtnRect.anchorMax = new Vector2(1f, 0.5f);
+        settingsBtnRect.pivot = new Vector2(1f, 0.5f);
+        settingsBtnRect.anchoredPosition = new Vector2(-154f, 0f);
         CreateOutline(onlineSettingsBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.78f));
         CreateIcon(onlineSettingsBtn.transform, "GearIco", RoatanVisualAssets.IconGearSprite, RoatanVisualAssets.BrightGold, new Vector2(-54f, 0f), new Vector2(30f, 30f));
         onlineMatchSettingsBtnLabel = CreateText(onlineSettingsBtn.transform, "SettingsTxt", RoatanLocalization.T("settings"), 23, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(114f, 48f));
@@ -5262,12 +6010,17 @@ public class RoatanOnlineController : MonoBehaviour
         onlineMatchSettingsBtnObj = onlineSettingsBtn.gameObject;
         onlineMatchSettingsBtnObj.SetActive(false);
 
-        Button onlineSfxBtn = CreatePillButton(topBar.transform, "BtnOnlineMatchSfx", "SFX", RoatanVisualAssets.DeepNavyCard, new Vector2(448f, 0f), new Vector2(118f, 66f), 24, () =>
+        Button onlineSfxBtn = CreatePillButton(topBar.transform, "BtnOnlineMatchSfx", "SFX", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(118f, 66f), 24, () =>
         {
             RoatanSoundFX.Instance?.ToggleMute();
             RoatanSoundFX.Instance?.PlayTap();
             RefreshOnlineSettingsHud();
         });
+        RectTransform sfxBtnRect = onlineSfxBtn.GetComponent<RectTransform>();
+        sfxBtnRect.anchorMin = new Vector2(1f, 0.5f);
+        sfxBtnRect.anchorMax = new Vector2(1f, 0.5f);
+        sfxBtnRect.pivot = new Vector2(1f, 0.5f);
+        sfxBtnRect.anchoredPosition = new Vector2(-24f, 0f);
         CreateOutline(onlineSfxBtn.transform, new Color(0.32f, 0.48f, 0.62f, 0.65f));
         onlineMatchSfxBtnLabel = onlineSfxBtn.GetComponentInChildren<TMP_Text>();
         onlineMatchSfxBtnObj = onlineSfxBtn.gameObject;
@@ -5999,7 +6752,11 @@ public class RoatanOnlineController : MonoBehaviour
         rtImg.sprite = RoatanVisualAssets.GetDominoSprite(5, 2);
         rtImg.raycastTarget = false;
 
-        onlineMatchHeader = CreateText(hdr.transform, "Text", "ONLINE MATCH", 28, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(780f, 64f));
+        onlineMatchHeader = CreateText(hdr.transform, "Text", "ONLINE MATCH", 26, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(780f, 64f));
+        onlineMatchHeader.enableWordWrapping = false;
+        onlineMatchHeader.enableAutoSizing = true;
+        onlineMatchHeader.fontSizeMin = 17;
+        onlineMatchHeader.fontSizeMax = 26;
         onlineMatchHeader.raycastTarget = false;
 
         // Board area (uses shared RoatanBoardView for identical bounding-box fit, pan, pinch-zoom & double-tap recenter)
@@ -6016,6 +6773,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineBoardView.Initialize(vpRect, uiFont);
         onlineBoardView.SetSafeMargins(left: 44f, right: 44f, top: 74f, bottom: 132f);
         onlineBoardView.EmptyFeltTapped += OnOnlineEmptyFeltTapped;
+        onlineBoardView.OrientationPickerOpened += OnOnlineOrientationPickerOpened;
         onlineBoardContent = onlineBoardView.BoardContent;
         onlineTilesLayer = onlineBoardView.TilesLayer;
         onlineSlotsLayer = onlineBoardView.SlotsLayer;
@@ -6200,17 +6958,37 @@ public class RoatanOnlineController : MonoBehaviour
             }
         });
 
-        // Online Post-Hand / Post-Break Overlay (High-Fidelity ROATAN MENU Style + Post-Match Elo Breakdown)
+        // Online Post-Hand / Post-Break Overlay (High-Fidelity ROATAN MENU Style + Live Scoreboard + Post-Match Elo Breakdown)
         onlineEndOverlay = CreateStretchPanel(onlineGameView.transform, "OnlineEndOverlay", new Color(0f, 0f, 0f, 0.80f));
         GameObject endCard = CreateCard(onlineEndOverlay.transform, "EndCard", RoatanVisualAssets.DeepNavyCard, Vector2.zero, new Vector2(856f, 940f));
-        CreateOutline(endCard.transform, RoatanVisualAssets.BrightGold);
+        onlineEndCardRect = endCard.GetComponent<RectTransform>();
+        Image endCardOutline = CreateOutline(endCard.transform, RoatanVisualAssets.BrightGold);
+        endCardOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
 
-        // Circular Gold-Rimmed Trophy Emblem
+        VerticalLayoutGroup endVlg = endCard.AddComponent<VerticalLayoutGroup>();
+        endVlg.padding = new RectOffset(36, 36, 30, 28);
+        endVlg.spacing = 14f;
+        endVlg.childAlignment = TextAnchor.UpperCenter;
+        endVlg.childControlWidth = true;
+        endVlg.childControlHeight = false;
+        endVlg.childForceExpandWidth = true;
+        endVlg.childForceExpandHeight = false;
+
+        ContentSizeFitter endFitter = endCard.AddComponent<ContentSizeFitter>();
+        endFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        endFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        // 1. Header Section (Circular Gold-Rimmed Trophy Emblem + Title + Hairline)
+        GameObject endHeaderObj = new GameObject("EndHeader");
+        endHeaderObj.transform.SetParent(endCard.transform, false);
+        endHeaderObj.AddComponent<RectTransform>().sizeDelta = new Vector2(784f, 146f);
+        endHeaderObj.AddComponent<LayoutElement>().preferredHeight = 146f;
+
         GameObject endEmblem = new GameObject("EndTrophyEmblem");
-        endEmblem.transform.SetParent(endCard.transform, false);
+        endEmblem.transform.SetParent(endHeaderObj.transform, false);
         RectTransform eeRect = endEmblem.AddComponent<RectTransform>();
-        eeRect.anchoredPosition = new Vector2(0f, 394f);
-        eeRect.sizeDelta = new Vector2(82f, 82f);
+        eeRect.anchoredPosition = new Vector2(0f, 34f);
+        eeRect.sizeDelta = new Vector2(78f, 78f);
         Image eeBg = endEmblem.AddComponent<Image>();
         eeBg.sprite = RoatanVisualAssets.CircleSprite;
         eeBg.color = new Color(0.07f, 0.30f, 0.28f, 1f);
@@ -6226,31 +7004,81 @@ public class RoatanOnlineController : MonoBehaviour
         eerImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
         eerImg.color = RoatanVisualAssets.BrightGold;
         eerImg.raycastTarget = false;
-        CreateIcon(endEmblem.transform, "TrophyIcon", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(46f, 46f));
+        CreateIcon(endEmblem.transform, "TrophyIcon", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.BrightGold, Vector2.zero, new Vector2(44f, 44f));
 
-        onlineEndTitleLabel = CreateText(endCard.transform, "EndTitle", "MATCH COMPLETE", 42, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, 316f), new Vector2(784f, 60f));
+        onlineEndTitleLabel = CreateText(endHeaderObj.transform, "EndTitle", "MATCH COMPLETE", 40, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(0f, -36f), new Vector2(784f, 56f));
+        onlineEndTitleLabel.enableWordWrapping = false;
         onlineEndTitleLabel.enableAutoSizing = true;
-        onlineEndTitleLabel.fontSizeMin = 28;
-        onlineEndTitleLabel.fontSizeMax = 42;
+        onlineEndTitleLabel.fontSizeMin = 26;
+        onlineEndTitleLabel.fontSizeMax = 40;
+        onlineEndTitleLabel.raycastTarget = false;
 
-        GameObject endReasonPill = CreateCard(endCard.transform, "EndReasonPill", new Color(0.05f, 0.22f, 0.30f, 0.96f), new Vector2(0f, 224f), new Vector2(784f, 94f));
-        CreateOutline(endReasonPill.transform, new Color(0.22f, 0.64f, 0.72f, 0.58f));
-        onlineEndBodyLabel = CreateText(endReasonPill.transform, "EndBody", "", 25, FontStyles.Bold, RoatanVisualAssets.IvoryTile, Vector2.zero, new Vector2(744f, 82f));
+        GameObject endDivider = new GameObject("EndHeaderDivider");
+        endDivider.transform.SetParent(endHeaderObj.transform, false);
+        RectTransform edRect = endDivider.AddComponent<RectTransform>();
+        edRect.anchoredPosition = new Vector2(0f, -70f);
+        edRect.sizeDelta = new Vector2(680f, 2f);
+        Image edImg = endDivider.AddComponent<Image>();
+        edImg.color = new Color(0.95f, 0.74f, 0.24f, 0.34f);
+        edImg.raycastTarget = false;
+
+        // 2. Outcome Summary Pill
+        GameObject endReasonPill = CreateCard(endCard.transform, "EndReasonPill", new Color(0.05f, 0.22f, 0.30f, 0.96f), Vector2.zero, new Vector2(784f, 68f));
+        endReasonPill.GetComponent<Image>().raycastTarget = false;
+        endReasonPill.AddComponent<LayoutElement>().preferredHeight = 68f;
+        Image endReasonOutline = CreateOutline(endReasonPill.transform, new Color(0.22f, 0.64f, 0.72f, 0.58f));
+        endReasonOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+        onlineEndBodyLabel = CreateText(endReasonPill.transform, "EndBody", "", 24, FontStyles.Bold, RoatanVisualAssets.IvoryTile, Vector2.zero, Vector2.zero);
+        RectTransform endBodyRect = onlineEndBodyLabel.GetComponent<RectTransform>();
+        endBodyRect.anchorMin = Vector2.zero;
+        endBodyRect.anchorMax = Vector2.one;
+        endBodyRect.offsetMin = new Vector2(18f, 6f);
+        endBodyRect.offsetMax = new Vector2(-18f, -6f);
         onlineEndBodyLabel.enableAutoSizing = true;
-        onlineEndBodyLabel.fontSizeMin = 19;
-        onlineEndBodyLabel.fontSizeMax = 25;
+        onlineEndBodyLabel.fontSizeMin = 18;
+        onlineEndBodyLabel.fontSizeMax = 24;
+        onlineEndBodyLabel.raycastTarget = false;
 
-        onlineEndEloBreakdownCard = CreateCard(endCard.transform, "EloBreakdownCard", new Color(0.05f, 0.17f, 0.24f, 0.96f), new Vector2(0f, 76f), new Vector2(784f, 162f));
-        CreateOutline(onlineEndEloBreakdownCard.transform, new Color(0.28f, 0.52f, 0.62f, 0.52f));
-        onlineEndEloBreakdownTitle = CreateText(onlineEndEloBreakdownCard.transform, "EloTitle", "", 26, FontStyles.Bold, Color.white, new Vector2(0f, 38f), new Vector2(744f, 46f));
-        onlineEndEloBreakdownBody = CreateText(onlineEndEloBreakdownCard.transform, "EloBody", "", 21, FontStyles.Normal, new Color(0.86f, 0.95f, 0.98f), new Vector2(0f, -26f), new Vector2(744f, 78f));
+        // 3. Compact Live Scoreboard Section (All Seated Players / 2v2 Teams)
+        onlineEndScoreboardHeading = CreateText(endCard.transform, "ScoreboardHeading", "ROUND SCOREBOARD", 20, FontStyles.Bold, RoatanVisualAssets.IslandGold, Vector2.zero, new Vector2(784f, 26f));
+        onlineEndScoreboardHeading.alignment = TextAlignmentOptions.MidlineLeft;
+        onlineEndScoreboardHeading.raycastTarget = false;
+        onlineEndScoreboardHeading.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
+
+        GameObject scoreboardListObj = new GameObject("OnlineEndScoreboardList");
+        scoreboardListObj.transform.SetParent(endCard.transform, false);
+        scoreboardListObj.AddComponent<RectTransform>().sizeDelta = new Vector2(784f, 160f);
+        VerticalLayoutGroup sbVlg = scoreboardListObj.AddComponent<VerticalLayoutGroup>();
+        sbVlg.spacing = 10f;
+        sbVlg.childAlignment = TextAnchor.UpperCenter;
+        sbVlg.childControlWidth = true;
+        sbVlg.childControlHeight = false;
+        sbVlg.childForceExpandWidth = true;
+        sbVlg.childForceExpandHeight = false;
+        ContentSizeFitter sbFitter = scoreboardListObj.AddComponent<ContentSizeFitter>();
+        sbFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        sbFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        onlineEndScoreboardContainer = scoreboardListObj.transform;
+
+        // 4. Optional Post-Match Elo Breakdown Card (collapses cleanly when inactive)
+        onlineEndEloBreakdownCard = CreateCard(endCard.transform, "EloBreakdownCard", new Color(0.05f, 0.17f, 0.24f, 0.96f), Vector2.zero, new Vector2(784f, 148f));
+        onlineEndEloBreakdownCard.GetComponent<Image>().raycastTarget = false;
+        onlineEndEloBreakdownCard.AddComponent<LayoutElement>().preferredHeight = 148f;
+        Image eloCardOutline = CreateOutline(onlineEndEloBreakdownCard.transform, new Color(0.28f, 0.52f, 0.62f, 0.52f));
+        eloCardOutline.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+        onlineEndEloBreakdownTitle = CreateText(onlineEndEloBreakdownCard.transform, "EloTitle", "", 25, FontStyles.Bold, Color.white, new Vector2(0f, 34f), new Vector2(744f, 44f));
+        onlineEndEloBreakdownTitle.raycastTarget = false;
+        onlineEndEloBreakdownBody = CreateText(onlineEndEloBreakdownCard.transform, "EloBody", "", 20, FontStyles.Normal, new Color(0.86f, 0.95f, 0.98f), new Vector2(0f, -24f), new Vector2(744f, 74f));
+        onlineEndEloBreakdownBody.raycastTarget = false;
         onlineEndEloBreakdownCard.SetActive(false);
 
-        onlineEndPrimaryBtn = CreatePillButton(endCard.transform, "BtnOnlinePrimary", "Next Round", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -112f), new Vector2(784f, 96f), 34, () => { });
+        // 5. Action Buttons
+        onlineEndPrimaryBtn = CreatePillButton(endCard.transform, "BtnOnlinePrimary", "Next Round", RoatanVisualAssets.VibrantGreen, Vector2.zero, new Vector2(784f, 92f), 33, () => { });
+        onlineEndPrimaryBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 92f;
         CreateOutline(onlineEndPrimaryBtn.transform, new Color(0.95f, 0.78f, 0.28f, 0.85f));
         onlineEndPrimaryBtnLabel = onlineEndPrimaryBtn.GetComponentInChildren<TMP_Text>();
 
-        onlineEndNewMatchBtn = CreatePillButton(endCard.transform, "BtnOnlineNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -226f), new Vector2(784f, 84f), 30, () =>
+        onlineEndNewMatchBtn = CreatePillButton(endCard.transform, "BtnOnlineNewMatch", "New Match", RoatanVisualAssets.BrightLagoon, Vector2.zero, new Vector2(784f, 80f), 29, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             onlineEndOverlay.SetActive(false);
@@ -6258,10 +7086,11 @@ public class RoatanOnlineController : MonoBehaviour
             RequestLobbiesList();
             RequestLeaderboard();
         });
+        onlineEndNewMatchBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 80f;
         CreateOutline(onlineEndNewMatchBtn.transform, new Color(0.48f, 0.90f, 0.94f, 0.72f));
         onlineEndNewMatchBtn.gameObject.SetActive(false);
 
-        Button onlineLeaveBtn = CreatePillButton(endCard.transform, "BtnOnlineLeave", "Leave", RoatanVisualAssets.DarkTealButton, new Vector2(0f, -334f), new Vector2(784f, 82f), 29, () =>
+        Button onlineLeaveBtn = CreatePillButton(endCard.transform, "BtnOnlineLeave", "Leave", RoatanVisualAssets.DarkTealButton, Vector2.zero, new Vector2(784f, 78f), 28, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             RoatanMatchSessionStore.ClearSession();
@@ -6272,6 +7101,7 @@ public class RoatanOnlineController : MonoBehaviour
             RequestLobbiesList();
             RequestLeaderboard();
         });
+        onlineLeaveBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 78f;
         CreateOutline(onlineLeaveBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
         onlineEndOverlay.SetActive(false);
 
@@ -7215,7 +8045,7 @@ public class RoatanOnlineController : MonoBehaviour
             RectTransform badgeRect = onlineTopConnBadgeObj.GetComponent<RectTransform>();
             if (badgeRect != null)
             {
-                badgeRect.anchoredPosition = onAuthView ? new Vector2(246f, 0f) : new Vector2(368f, 0f);
+                badgeRect.anchoredPosition = onAuthView ? new Vector2(-150f, 0f) : new Vector2(-24f, 0f);
             }
         }
         // Keep Online Lobby & Table Waiting Room top bar clean by hiding the Edit / Settings shortcut outside Auth & live match
@@ -9776,6 +10606,20 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private bool IsPlayerSeatedInCurrentLobby(long userId)
+    {
+        if (currentLobby == null || userId <= 0) return false;
+        if (currentLobby.Players != null && currentLobby.Players.Any(p => p != null && p.Id == userId))
+        {
+            return true;
+        }
+        if (currentLobby.Seats != null && currentLobby.Seats.Any(s => s != null && s.IsOccupied && s.Player != null && s.Player.Id == userId))
+        {
+            return true;
+        }
+        return false;
+    }
+
     private void RefreshInvitePlayersModalUI()
     {
         if (invitePlayersListContent == null) return;
@@ -9783,12 +10627,17 @@ public class RoatanOnlineController : MonoBehaviour
         spawnedInviteModalRows.Clear();
 
         long selfId = subscribedClient?.User != null ? subscribedClient.User.Id : -1;
-        List<PlayerPresenceDto> invitable = latestRoster.Where(p => p.UserId != selfId).ToList();
+        List<PlayerPresenceDto> invitable = latestRoster
+            .Where(p => p != null && p.UserId != selfId && !IsPlayerSeatedInCurrentLobby(p.UserId))
+            .ToList();
         if (invitable.Count == 0)
         {
             GameObject emptyRow = CreateCard(invitePlayersListContent, "NoInvitableRow", new Color(0.08f, 0.21f, 0.27f, 0.78f), Vector2.zero, new Vector2(800f, 92f));
             emptyRow.AddComponent<LayoutElement>().preferredHeight = 92f;
-            CreateText(emptyRow.transform, "EmptyLbl", "No other players registered yet.", 24, FontStyles.Italic, new Color(0.84f, 0.94f, 0.97f), Vector2.zero, new Vector2(760f, 60f));
+            string emptyMsg = latestRoster.Any(p => p != null && p.UserId != selfId)
+                ? "All online players are already seated at this table."
+                : "No other players registered yet.";
+            CreateText(emptyRow.transform, "EmptyLbl", emptyMsg, 24, FontStyles.Italic, new Color(0.84f, 0.94f, 0.97f), Vector2.zero, new Vector2(760f, 60f));
             spawnedInviteModalRows.Add(emptyRow);
             return;
         }
@@ -9868,8 +10717,13 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (player.IsOnline && player.UserId != selfId)
         {
-            bool canInviteNow = currentLobby != null && currentLobby.Players.Count < currentLobby.MaxNumberOfPlayer;
-            Button invBtn = CreatePillButton(row.transform, "BtnInvite", "Invite", canInviteNow ? RoatanVisualAssets.VibrantGreen : new Color(0.18f, 0.28f, 0.34f, 0.85f), new Vector2(318f, 0f), new Vector2(186f, 66f), 24, () =>
+            bool alreadySeatedHere = IsPlayerSeatedInCurrentLobby(player.UserId);
+            bool canInviteNow = !alreadySeatedHere && currentLobby != null && currentLobby.Players.Count < currentLobby.MaxNumberOfPlayer;
+            string btnText = alreadySeatedHere ? "Seated" : "Invite";
+            Color btnColor = canInviteNow
+                ? RoatanVisualAssets.VibrantGreen
+                : (alreadySeatedHere ? new Color(0.14f, 0.28f, 0.34f, 0.92f) : new Color(0.18f, 0.28f, 0.34f, 0.85f));
+            Button invBtn = CreatePillButton(row.transform, "BtnInvite", btnText, btnColor, new Vector2(318f, 0f), new Vector2(186f, 66f), 24, () =>
             {
                 RequestInvitePlayer(captured);
             });

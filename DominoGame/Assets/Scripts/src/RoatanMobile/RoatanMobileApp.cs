@@ -923,7 +923,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         if (boardView.IsOrientationPickerOpen)
         {
-            UpdateStatusBanner("Tap HORIZONTAL or VERTICAL to place — or tap SLAM!");
+            UpdateStatusBanner(boardView.FormatOrientationPickerPrompt(slamArmed, " — or tap SLAM!"));
         }
         else
         {
@@ -983,6 +983,15 @@ public class RoatanMobileApp : MonoBehaviour
     private void OnBoardEndSlotClicked(BoardEnd end)
     {
         OnBoardEndOrientationSelected(end, DominoPlacementOrientation.Auto);
+    }
+
+    private void OnOfflineOrientationPickerOpened()
+    {
+        if (offlineMatchPaused || !waitingForHumanInput || boardView == null || !boardView.IsOrientationPickerOpen)
+        {
+            return;
+        }
+        UpdateStatusBanner(boardView.FormatOrientationPickerPrompt(slamArmed, " — or tap SLAM!"));
     }
 
     private void OnBoardEndOrientationSelected(BoardEnd end, DominoPlacementOrientation orientation)
@@ -2073,7 +2082,8 @@ public class RoatanMobileApp : MonoBehaviour
             ? $"Us {engine.TeamScores[0]}-{engine.TeamScores[1]} Them"
             : $"Wins {engine.Players[0].MatchScore}/{engine.TargetMatchScore}";
 
-        matchHeaderPill.text = $"{fmtShort} ({styleShort}) • Rd {engine.RoundNumber} • {scorePart}{pilePart}";
+        int displayRound = Mathf.Max(1, engine.RoundNumber);
+        matchHeaderPill.text = $"{fmtShort} ({styleShort}) • Rd {displayRound} • {scorePart}{pilePart}";
     }
 
     private void RefreshOpponentSeats()
@@ -2097,7 +2107,7 @@ public class RoatanMobileApp : MonoBehaviour
             seat.Root.SetActive(true);
             bool isPartner = engine.IsTeam2v2 && bot.TeamId == engine.Players[0].TeamId;
             seat.NameText.text = isPartner ? $"{bot.Name} (Padna)" : bot.Name;
-            seat.CountText.text = $"{bot.Hand.Count} tiles";
+            seat.CountText.text = $"{bot.Hand.Count} {(bot.Hand.Count == 1 ? "tile" : "tiles")}";
             seat.ScoreText.text = $"{bot.MatchScore}/{engine.TargetMatchScore} W";
 
             bool isTurn = engine.CurrentPlayer.Id == bot.Id;
@@ -2985,6 +2995,7 @@ public class RoatanMobileApp : MonoBehaviour
         boardView.SetSafeMargins(left: 44f, right: 44f, top: 230f, bottom: 136f);
         boardView.EndSlotClicked += OnBoardEndSlotClicked;
         boardView.EndOrientationSelected += OnBoardEndOrientationSelected;
+        boardView.OrientationPickerOpened += OnOfflineOrientationPickerOpened;
         boardView.EmptyFeltTapped += OnOfflineEmptyFeltTapped;
 
         // Compact Upper-Flank Opponent Nameplates (clear of central domino snake, raycastTarget = false on labels)

@@ -92,8 +92,13 @@ public class GameFrameHandlers(
             game.RejoinPlayerByUserId(userId);
         }
 
-        // If the match hasn't dealt yet (edge race), deal immediately so the sync snapshot always contains a real hand
-        if (!game.IsLegacyDrawAdvance && !game.HasDealtOpeningHand)
+        // If the match is waiting between multi-round hands or hasn't dealt opening hand yet, deal immediately
+        // so the sync snapshot always contains a real live hand and clients never hang on "Waiting for server to deal dominoes...".
+        if (!game.IsLegacyDrawAdvance && game.IsAwaitingNextRound)
+        {
+            await gameServerUpdater.StartAndDealNextRoundAsync(game.Id);
+        }
+        else if (!game.IsLegacyDrawAdvance && !game.HasDealtOpeningHand)
         {
             foreach (GamePlayer seated in game.Players)
             {
@@ -375,6 +380,12 @@ public class GameFrameHandlers(
         Game? game = gameManager.GetById(gameId);
         if (game is not null && !game.IsLegacyDrawAdvance)
         {
+            if (game.IsAwaitingNextRound)
+            {
+                await gameServerUpdater.StartAndDealNextRoundAsync(gameId);
+                return;
+            }
+
             if (game.HasDealtOpeningHand && client.User is not null)
             {
                 GamePlayer? seatedPlayer = game.Players.FirstOrDefault(p => p.Id == client.User.Id);
@@ -682,6 +693,18 @@ public class GameFrameHandlers(
     private async Task SendEndGame(int gameId, List<IClient> clientsInGame)
     {
         Game? existingGame = gameManager.GetById(gameId);
+        if (existingGame is not null && !existingGame.IsMatchCompletedForEndGame)
+        {
+            existingGame.PlayerTurnTimer.HasStarted = false;
+            existingGame.PlayerTurnTimer.Duration = 0;
+            existingGame.BotTurnDelayRemainingSeconds = 0.0;
+
+            EndGameDto roundEndDto = DtoBuilder.GetEndGameDto(true, existingGame);
+            NetworkFrame roundEndFrame = new(MessageFrameBuilder.EndGameFrame(roundEndDto));
+            await BroadcastToClientsAsync(clientsInGame.Concat(GetSpectatorClients(existingGame)), roundEndFrame);
+            return;
+        }
+
         if (existingGame is not null && !existingGame.IsLegacyDrawAdvance && existingGame.IsMatchOver)
         {
             MatchForfeitResult? pairForfeit = existingGame.EvaluateFullPairAbsentAtMatchEnd();
@@ -706,13 +729,13 @@ public class GameFrameHandlers(
         NetworkFrame networkFrame = new(endFrames);
         foreach (IClient clientInGame in clientsInGame)
         {
-            await clientInGame.SendAsync(networkFrame);
+            await SafeSendAsync(clientInGame, networkFrame);
         }
 
         NetworkFrame spectatorEndFrame = new(MessageFrameBuilder.EndGameFrame(DtoBuilder.GetEndGameDto(true, game)));
         foreach (IClient spectator in GetSpectatorClients(game))
         {
-            try { await spectator.SendAsync(spectatorEndFrame); } catch { }
+            await SafeSendAsync(spectator, spectatorEndFrame);
         }
         await dispatcher.Dispatch(new SaveGameCommand(gameId));
     }

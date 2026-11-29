@@ -470,7 +470,187 @@ public class RoatanOnlineSyncAndChainOrientationTests
                 .Last(f => f.CommandType == FrameCommandType.PlayerPlays)
                 .GetObjectFromMessage<PlayerPlayDto>();
             Assert.False(broadcast.IsSlam);
+            Assert.NotNull(broadcast.Moves);
             Assert.False(broadcast.Moves!.IsSlam);
+        }
+    }
+
+    [Fact]
+    public async Task SixLovMultiRound_Round1EndKeepsGameAlive_AndNextRoundDealsRound2ToAllSeatedPlayers()
+    {
+        using ServiceProvider sp = BuildLiveServerProvider();
+        using IServiceScope scope = sp.CreateScope();
+
+        IClientManager clientManager = sp.GetRequiredService<IClientManager>();
+        ILobbyManager lobbyManager = sp.GetRequiredService<ILobbyManager>();
+        IGameManager gameManager = sp.GetRequiredService<IGameManager>();
+        GameServerUpdater gameServerUpdater = sp.GetRequiredService<GameServerUpdater>();
+        GameFrameHandlers gameHandlers = scope.ServiceProvider.GetRequiredService<GameFrameHandlers>();
+
+        MessageFrameHandler frameHandler = new(NullLogger<MessageFrameHandler>.Instance);
+        gameHandlers.RegisterHandlers(frameHandler);
+
+        RecordingClient p1 = new(941, 9001, "WestEnd");
+        RecordingClient p2 = new(942, 9002, "CoxenHole");
+        RecordingClient p3 = new(943, 9003, "FrenchHarbour");
+        RecordingClient p4 = new(944, 9004, "SandyBay");
+        foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
+        {
+            clientManager.HandleNewClient(c);
+        }
+
+        Lobby lobby = lobbyManager.CreateLobby(p1, maxNumberOfPlayer: 4, lobbyPublic: true, name: "Six-Lov Championship", tableStyle: TableStyle.BLOCK, matchFormat: MatchFormat.SIX_LOV);
+        lobbyManager.AddPlayerToLobby(p2, lobby.Id);
+        lobbyManager.AddPlayerToLobby(p3, lobby.Id);
+        lobbyManager.AddPlayerToLobby(p4, lobby.Id);
+        gameManager.CreateGameFromLobby(lobby, seed: 123);
+        Game game = gameManager.GetForClient(p1)!;
+        lobbyManager.DeleteLobby(lobby.Id);
+
+        await gameServerUpdater.StartAndDealGameAsync(game.Id, skipOpeningDelay: true);
+        game.ClearOpeningPresentationWindow();
+        Assert.Equal(1, game.HandNumber);
+
+        // Engineer a clean Round 1 Domino Out for the active player
+        GamePlayer activePlayer = game.PlayerPlaying;
+        RecordingClient activeClient = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id == activePlayer.Id);
+        (int Left, int Right)? openEnds = game.GetOpenEnds();
+        Assert.NotNull(openEnds);
+
+        Domino winningTile = new(openEnds!.Value.Left, (openEnds.Value.Left + 1) % 7);
+        activePlayer.Hand.Clear();
+        activePlayer.Hand.Add(winningTile);
+        GameMove winningMove = game.GetPlayerPossibleMoves(activePlayer).First();
+
+        foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
+        {
+            c.SentFrames.Clear();
+        }
+
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = activePlayer.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            Moves = new MoveDto
+            {
+                Domino = new DominoDto { Side1 = winningTile.Side1, Side2 = winningTile.Side2 },
+                Row = winningMove.Row,
+                Col = winningMove.Col,
+                Orientation = winningMove.Orientation,
+                PlayerId = activePlayer.Id
+            }
+        }), activeClient);
+
+        // 1) Round 1 finished -> Game MUST remain alive in GameManager, awaiting Round 2 (NOT deleted!)
+        Assert.NotNull(gameManager.GetById(game.Id));
+        Assert.False(game.IsMatchOver);
+        Assert.True(game.IsAwaitingNextRound);
+        Assert.Equal(1, game.TeamScores[activePlayer.TeamId]);
+
+        foreach (RecordingClient peer in new[] { p1, p2, p3, p4 })
+        {
+            MessageFrame endFrame = peer.SentFrames.Last(f => f.CommandType == FrameCommandType.EndGame);
+            EndGameDto endDto = endFrame.GetObjectFromMessage<EndGameDto>();
+            Assert.False(endDto.MatchOver);
+            Assert.False(endDto.BreakTriggered);
+            Assert.Equal(1, endDto.HandNumber);
+            Assert.Equal(6, endDto.TargetWins);
+            Assert.True(endDto.IsTeam2v2);
+            Assert.Equal(activePlayer.Id, endDto.WinnerPlayerId);
+            Assert.Equal(activePlayer.TeamId, endDto.WinningTeamId);
+            Assert.Equal(4, endDto.Rankings.Count);
+            Assert.Contains(endDto.Rankings, r => r.Id == activePlayer.Id && r.RemainingTiles == 0 && r.RemainingPips == 0 && r.MatchScore == 1);
+            // Must NOT send LeaveChat on a non-final hand
+            Assert.DoesNotContain(peer.SentFrames, f => f.CommandType == FrameCommandType.LeaveChat);
+        }
+
+        // 2) Seated player taps "Next Round" (ReadyInGame) -> server cleanly deals Round 2 & broadcasts to EVERY seated player
+        long versionBeforeRound2 = game.StateVersion;
+        foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
+        {
+            c.SentFrames.Clear();
+        }
+
+        await frameHandler.HandleAsync(MessageFrameBuilder.ReadyInGameFrame(), p2);
+
+        Assert.Equal(2, game.HandNumber);
+        Assert.False(game.IsAwaitingNextRound);
+        Assert.Equal(MatchPhase.PLAYING, game.Phase);
+        Assert.Single(game.MoveHistory.MoveHistory);
+        Assert.True(game.IsInOpeningPresentationWindow);
+        Assert.True(game.StateVersion > versionBeforeRound2);
+        Assert.Equal(1, game.TeamScores[activePlayer.TeamId]); // Preserves Round 1 score!
+
+        foreach (RecordingClient peer in new[] { p1, p2, p3, p4 })
+        {
+            Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.DominoDistribution);
+            Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.SyncMatchState);
+
+            HandDto handDto = peer.SentFrames
+                .Last(f => f.CommandType == FrameCommandType.DominoDistribution)
+                .GetObjectFromMessage<HandDto>();
+            Assert.Equal(2, handDto.HandNumber);
+            Assert.Equal(7, handDto.Dominoes.Count);
+            Assert.True(handDto.DealPresentationRemainingMs > 0);
+
+            RejoinMatchSnapshotDto pushSnap = peer.SentFrames
+                .Last(f => f.CommandType == FrameCommandType.SyncMatchState)
+                .GetObjectFromMessage<RejoinMatchSnapshotDto>();
+            Assert.Equal(game.Id, pushSnap.MatchId);
+            Assert.Equal(2, pushSnap.HandNumber);
+            Assert.Single(pushSnap.BoardMoves);
+            Assert.True(pushSnap.Hand.Count is 6 or 7);
+            Assert.True(pushSnap.DealPresentationRemainingMs > 0);
+            Assert.Equal(1, pushSnap.TeamScores[activePlayer.TeamId]);
+        }
+
+        // 3) Finish Round 2 too, then verify GameServerUpdater auto-advances to Round 3 if nobody taps Next Round
+        game.ClearOpeningPresentationWindow();
+        GamePlayer r2Active = game.PlayerPlaying;
+        RecordingClient r2Client = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id == r2Active.Id);
+        (int Left2, int Right2)? r2Ends = game.GetOpenEnds();
+        Assert.NotNull(r2Ends);
+        // Make same winning team win Round 2 so it's 2-0 (no Break)
+        int nonWinningTeam = activePlayer.TeamId == 0 ? 1 : 0;
+        if (r2Active.TeamId == nonWinningTeam)
+        {
+            game.NextTurn();
+            r2Active = game.PlayerPlaying;
+            r2Client = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id == r2Active.Id);
+        }
+        Domino r2Tile = new(r2Ends!.Value.Left2, (r2Ends.Value.Left2 + 2) % 7);
+        r2Active.Hand.Clear();
+        r2Active.Hand.Add(r2Tile);
+        GameMove r2Move = game.GetPlayerPossibleMoves(r2Active).First();
+
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = r2Active.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            Moves = new MoveDto
+            {
+                Domino = new DominoDto { Side1 = r2Tile.Side1, Side2 = r2Tile.Side2 },
+                Row = r2Move.Row,
+                Col = r2Move.Col,
+                Orientation = r2Move.Orientation,
+                PlayerId = r2Active.Id
+            }
+        }), r2Client);
+
+        Assert.True(game.IsAwaitingNextRound);
+        foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
+        {
+            c.SentFrames.Clear();
+        }
+
+        await gameServerUpdater.UpdateAsync(TimeSpan.FromSeconds(Game.NextRoundAutoAdvanceSeconds + 0.5));
+
+        Assert.Equal(3, game.HandNumber);
+        Assert.False(game.IsAwaitingNextRound);
+        foreach (RecordingClient peer in new[] { p1, p2, p3, p4 })
+        {
+            Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.DominoDistribution);
+            Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.SyncMatchState);
         }
     }
 }

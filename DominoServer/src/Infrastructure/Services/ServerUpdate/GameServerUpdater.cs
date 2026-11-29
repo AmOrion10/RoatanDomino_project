@@ -37,8 +37,32 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         await CheckForTimerBeforeStart();
         await CheckForGeneralTimerInGames();
         await CheckForPlayerTurnTimer();
+        await CheckForNextRoundAutoAdvance(deltaTime);
         await CheckForPreciseBotAndInstantSkipTurns(deltaTime);
         await CheckForDisconnectGraceTimers();
+    }
+
+    private async Task CheckForNextRoundAutoAdvance(TimeSpan deltaTime)
+    {
+        double dt = Math.Max(0.0, deltaTime.TotalSeconds);
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        List<int> readyForNextRound = [];
+
+        foreach (Game game in gameManager.GetAllActiveGames())
+        {
+            if (!game.IsAwaitingNextRound) continue;
+            if (game.TickNextRoundAutoAdvance(dt))
+            {
+                readyForNextRound.Add(game.Id);
+            }
+        }
+
+        foreach (int gameId in readyForNextRound)
+        {
+            logger.LogInformation("Game {gameId}: Auto-advancing to next round", gameId);
+            await StartAndDealNextRoundAsync(gameId);
+        }
     }
 
     private async Task CheckForPreciseBotAndInstantSkipTurns(TimeSpan deltaTime)
@@ -233,6 +257,92 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         }
 
         await Task.WhenAll(sendTasks);
+    }
+
+    public async Task<bool> StartAndDealNextRoundAsync(int gameId)
+    {
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        IMessageDispatcher dispatcher = scope.ServiceProvider.GetRequiredService<IMessageDispatcher>();
+
+        Game? targetGame = gameManager.GetById(gameId);
+        if (targetGame is null) return false;
+
+        lock (targetGame)
+        {
+            if (targetGame.IsLegacyDrawAdvance || targetGame.IsMatchOver || !targetGame.IsAwaitingNextRound)
+            {
+                return false;
+            }
+
+            targetGame.PrepareNextHand();
+            targetGame.PlayerTurnTimer.HasStarted = false;
+            targetGame.PlayerTurnTimer.Duration = 0;
+            targetGame.BotTurnDelayRemainingSeconds = 0.0;
+            foreach (GamePlayer seated in targetGame.Players)
+            {
+                targetGame.RemoveSpectator(seated.Id);
+            }
+        }
+
+        List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
+        await SendHandsToPlayers(clientsInGame, targetGame);
+
+        Game game = await dispatcher.Dispatch(new GamePlaceFirstDominoCommand(gameId));
+
+        if (!game.GeneralTimer.HasStarted)
+        {
+            await dispatcher.Dispatch(new GetGeneralTimerOfGameQuery(gameId));
+        }
+        Timer timerPerTurn = await dispatcher.Dispatch(new GetPlayerTurnTimerQuery(gameId));
+        ITokenManager? tokenManager = scope.ServiceProvider.GetService<ITokenManager>();
+        IClientManager? clientManager = scope.ServiceProvider.GetService<IClientManager>();
+
+        List<MessageFrame> baseFrames =
+        [
+            MessageFrameBuilder.PlayerPlaysFrame(DtoBuilder.GetPlayerPlayPlaceDominoDto(game)),
+            MessageFrameBuilder.ChangePlayerTurnFrame(DtoBuilder.GetPlayerTurnDto(game, DtoBuilder.GetTimerDto(timerPerTurn))),
+            MessageFrameBuilder.NumberOfDominoPerPlayerFrame(DtoBuilder.GetNumberOfDominoPerPlayerDto(game.GetNumberOfDominoAllPlayer()))
+        ];
+
+        List<Task> sendTasks = [];
+        foreach (IClient clientInGame in clientsInGame)
+        {
+            List<MessageFrame> clientFrames = [.. baseFrames];
+            if (clientInGame.User is not null)
+            {
+                GamePlayer? seatedPlayer = game.Players.FirstOrDefault(p => p.Id == clientInGame.User.Id);
+                if (seatedPlayer is not null)
+                {
+                    Guid authToken = tokenManager is not null ? tokenManager.GetTokenForClient(clientInGame) : Guid.Empty;
+                    RejoinMatchSnapshotDto snapshot = DtoBuilder.GetMatchStateSnapshotDto(game, seatedPlayer, authToken);
+                    clientFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(snapshot));
+                }
+
+                if (clientInGame.User.Id == game.PlayerPlaying.Id)
+                {
+                    clientFrames.Add(MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game)));
+                }
+            }
+
+            sendTasks.Add(SafeSendAsync(clientInGame, new NetworkFrame(clientFrames)));
+        }
+
+        if (clientManager is not null)
+        {
+            HashSet<long> specIds = game.GetSpectatorUserIds().ToHashSet();
+            if (specIds.Count > 0)
+            {
+                NetworkFrame spectatorFrame = new(baseFrames);
+                foreach (IClient spectator in clientManager.GetAllLoggedInClients().Where(c => c.User is not null && specIds.Contains(c.User.Id)))
+                {
+                    sendTasks.Add(SafeSendAsync(spectator, spectatorFrame));
+                }
+            }
+        }
+
+        await Task.WhenAll(sendTasks);
+        return true;
     }
 
     private static async Task SafeSendAsync(IClient client, NetworkFrame frame)
@@ -513,6 +623,27 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         if (handEnded)
         {
+            if (!game.IsMatchCompletedForEndGame)
+            {
+                game.PlayerTurnTimer.HasStarted = false;
+                game.PlayerTurnTimer.Duration = 0;
+                game.BotTurnDelayRemainingSeconds = 0.0;
+
+                EndGameDto roundEndDto = DtoBuilder.GetEndGameDto(true, game);
+                NetworkFrame roundEndFrame = new(MessageFrameBuilder.EndGameFrame(roundEndDto));
+                List<Task> endSends = [];
+                foreach (IClient clientInGame in clientsInGame)
+                {
+                    endSends.Add(SafeSendAsync(clientInGame, roundEndFrame));
+                }
+                foreach (IClient spectator in spectators)
+                {
+                    endSends.Add(SafeSendAsync(spectator, roundEndFrame));
+                }
+                await Task.WhenAll(endSends);
+                return;
+            }
+
             if (game.IsMatchOver)
             {
                 MatchForfeitResult? pairForfeit = game.EvaluateFullPairAbsentAtMatchEnd();
@@ -537,12 +668,12 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             NetworkFrame endFrame = new(endFrames);
             foreach (IClient clientInGame in clientsInGame)
             {
-                await clientInGame.SendAsync(endFrame);
+                await SafeSendAsync(clientInGame, endFrame);
             }
             NetworkFrame specEndFrame = new(MessageFrameBuilder.EndGameFrame(DtoBuilder.GetEndGameDto(true, endedGame)));
             foreach (IClient spectator in spectators)
             {
-                try { await spectator.SendAsync(specEndFrame); } catch { }
+                await SafeSendAsync(spectator, specEndFrame);
             }
             await dispatcher.Dispatch(new SaveGameCommand(endedGame.Id));
         }

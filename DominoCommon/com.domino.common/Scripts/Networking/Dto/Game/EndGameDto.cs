@@ -37,5 +37,26 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "wt", NullValueHandling = NullValueHandling.Ignore)]
         public int? WinningTeamId { get; set; }
+
+        [JsonProperty(PropertyName = "hn", NullValueHandling = NullValueHandling.Ignore)]
+        public int? HandNumber { get; set; }
+
+        [JsonProperty(PropertyName = "tw", NullValueHandling = NullValueHandling.Ignore)]
+        public int? TargetWins { get; set; }
+
+        [JsonProperty(PropertyName = "dr", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? IsDraw { get; set; }
+
+        [JsonProperty(PropertyName = "t2", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? IsTeam2v2 { get; set; }
+
+        [JsonProperty(PropertyName = "wid", NullValueHandling = NullValueHandling.Ignore)]
+        public long? WinnerPlayerId { get; set; }
+
+        [JsonProperty(PropertyName = "ts", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<int, int> TeamScores { get; set; }
+
+        [JsonProperty(PropertyName = "ps", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<long, int> PlayerScores { get; set; }
     }
 }

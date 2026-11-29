@@ -380,15 +380,32 @@ public static class DtoBuilder
 
     public static EndGameDto GetEndGameDto(bool normalFinish, Game game)
     {
+        List<GamePlayer> rankedPlayers = game.Classement.Count > 0 ? game.Classement : game.Players;
         List<PlayerRankingsDto> playerClassement = [];
-        foreach (GamePlayer player in game.Classement)
+        for (int i = 0; i < rankedPlayers.Count; i++)
         {
+            GamePlayer player = rankedPlayers[i];
             PlayerRankingsDto newPlayerClassement = new()
             {
                 Id = player.Id,
-                Rank = game.Classement.IndexOf(player) + 1,
+                Rank = i + 1,
                 Gain = player.Gain
             };
+            if (!game.IsLegacyDrawAdvance)
+            {
+                newPlayerClassement.Name = player.Login;
+                newPlayerClassement.TeamId = player.TeamId;
+                newPlayerClassement.RemainingTiles = player.Hand.Count;
+                newPlayerClassement.RemainingPips =
+                    game.LastHandResolution?.IndividualPipCounts is not null &&
+                    game.LastHandResolution.IndividualPipCounts.TryGetValue(player.Id, out int recordedPips)
+                        ? recordedPips
+                        : player.HandPipSum();
+                newPlayerClassement.MatchScore =
+                    game.PlayerScores.TryGetValue(player.Id, out int recordedScore)
+                        ? recordedScore
+                        : player.MatchScore;
+            }
             playerClassement.Add(newPlayerClassement);
         }
         EndGameDto dto = new()
@@ -397,14 +414,31 @@ public static class DtoBuilder
             Rankings = playerClassement
         };
 
-        if (!game.IsLegacyDrawAdvance && game.LastHandResolution is not null)
+        if (!game.IsLegacyDrawAdvance)
         {
-            dto.BreakTriggered = game.LastHandResolution.BreakTriggered;
-            dto.MatchOver = game.LastHandResolution.MatchOver;
-            dto.IsKeyWin = game.LastHandResolution.IsKeyWin;
-            dto.PointsAwarded = game.LastHandResolution.PointsAwarded;
-            dto.AvailableActions = new List<PostHandAction>(game.LastHandResolution.AvailablePostHandActions);
-            dto.ForfeitReason = game.ForfeitOutcome?.ReasonMessage ?? game.LastHandResolution.ForfeitReason;
+            dto.HandNumber = Math.Max(1, game.HandNumber);
+            dto.TargetWins = game.TargetHandWins;
+            dto.IsTeam2v2 = game.IsTeam2v2;
+            dto.TeamScores = new Dictionary<int, int>(game.TeamScores);
+            dto.PlayerScores = new Dictionary<long, int>(game.PlayerScores);
+            if (game.LastHandResolution is not null)
+            {
+                dto.BreakTriggered = game.LastHandResolution.BreakTriggered;
+                dto.MatchOver = game.LastHandResolution.MatchOver;
+                dto.IsKeyWin = game.LastHandResolution.IsKeyWin;
+                dto.PointsAwarded = game.LastHandResolution.PointsAwarded;
+                dto.AvailableActions = new List<PostHandAction>(game.LastHandResolution.AvailablePostHandActions);
+                dto.ForfeitReason = game.ForfeitOutcome?.ReasonMessage ?? game.LastHandResolution.ForfeitReason;
+                dto.IsDraw = game.LastHandResolution.IsDraw;
+                dto.WinnerPlayerId = game.LastHandResolution.Winner?.Id ?? game.MatchWinner?.Id;
+            }
+            else if (game.ForfeitOutcome is not null)
+            {
+                dto.MatchOver = true;
+                dto.PointsAwarded = game.ForfeitOutcome.PointsAwarded;
+                dto.ForfeitReason = game.ForfeitOutcome.ReasonMessage;
+                dto.WinnerPlayerId = game.ForfeitOutcome.WinningPlayer?.Id ?? game.MatchWinner?.Id;
+            }
         }
         else if (game.ForfeitOutcome is not null)
         {

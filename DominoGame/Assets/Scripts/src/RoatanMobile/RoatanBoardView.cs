@@ -112,6 +112,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
     public event Action<BoardEnd> EndSlotClicked;
     public event Action<BoardEnd, DominoPlacementOrientation> EndOrientationSelected;
+    public event Action OrientationPickerOpened;
     public event Action EmptyFeltTapped;
     public event Action BoardRecentered;
     public Vector2 LastPlacedTilePos { get; private set; }
@@ -122,9 +123,40 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     public bool IsUserDragging => isDragging || isPinching;
     public bool HasUserPannedOrZoomed => userHasPannedOrZoomed;
     public bool IsOrientationPickerOpen => orientationPickerRoot != null && orientationPickerRoot.activeSelf;
+    public bool IsHorizontalPickerCardVisible => IsOrientationPickerOpen && horizontalColumnObj != null && horizontalColumnObj.activeSelf;
+    public bool IsVerticalPickerCardVisible => IsOrientationPickerOpen && verticalColumnObj != null && verticalColumnObj.activeSelf;
     public float AutoFitScale => autoFitScale;
     public float ZoomScale => targetZoom;
     public Vector2 PanOffset => panOffset;
+
+    public string FormatOrientationPickerPrompt(bool slamArmed, string dualCardSuffix = "")
+    {
+        bool hasH = IsHorizontalPickerCardVisible;
+        bool hasV = IsVerticalPickerCardVisible;
+
+        if (hasH && !hasV)
+        {
+            return slamArmed
+                ? "SLAM ARMED! Tap HORIZONTAL to SLAM!"
+                : "Tap HORIZONTAL to place.";
+        }
+
+        if (hasV && !hasH)
+        {
+            return slamArmed
+                ? "SLAM ARMED! Tap VERTICAL to SLAM!"
+                : "Tap VERTICAL to place.";
+        }
+
+        if (slamArmed)
+        {
+            return "SLAM ARMED! Tap HORIZONTAL or VERTICAL to SLAM!";
+        }
+
+        return string.IsNullOrEmpty(dualCardSuffix)
+            ? "Tap HORIZONTAL or VERTICAL to place."
+            : $"Tap HORIZONTAL or VERTICAL to place{dualCardSuffix}";
+    }
 
     private struct OrientationCardChoice
     {
@@ -2275,6 +2307,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         orientationPickerRoot.transform.SetAsLastSibling();
         orientationPickerRoot.SetActive(true);
         UpdateOrientationPickerPosition(immediateSideResolve: !wasAlreadyOpen);
+        OrientationPickerOpened?.Invoke();
     }
 
     private void HideOrientationPicker()

@@ -25,6 +25,10 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
     public Task<GameAction> Handle(NextGameActionCommand request, CancellationToken cancellationToken)
     {
         Game game = gameManager.GetById(request.GameId) ?? throw new GameNotFoundException($"Game with id {request.GameId} not found");
+        if (!game.IsLegacyDrawAdvance && game.IsAwaitingNextRound)
+        {
+            throw new WrongPositionForDominoException("Current hand has ended; waiting for next round.");
+        }
         GameAction gameAction = new(GameActionType.Default);
 
         if (request.ActionType == PlayActionType.PlaceDomino)

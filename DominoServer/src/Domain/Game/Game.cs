@@ -20,6 +20,7 @@ public class Game
     public const double DisconnectGraceWindowSeconds = 60.0;
     public const double OpeningPresentationDelaySeconds = 3.5;
     public const int OpeningPresentationDelayMs = 3500;
+    public const double NextRoundAutoAdvanceSeconds = 8.0;
 
     public int Id { get; }
     public int LobbyId { get; set; }
@@ -89,6 +90,18 @@ public class Game
     public DateTime? RoundStartTimestampUtc { get; private set; }
     public double OpeningPresentationRemainingSeconds { get; private set; }
     public bool IsInOpeningPresentationWindow => !IsLegacyDrawAdvance && OpeningPresentationRemainingSeconds > 0.0;
+    public double NextRoundAutoAdvanceRemainingSeconds { get; private set; }
+    public bool IsAwaitingNextRound =>
+        !IsLegacyDrawAdvance &&
+        !IsMatchOver &&
+        (Phase == MatchPhase.HAND_OVER || Phase == MatchPhase.CHOOSE_POSER) &&
+        (LastHandResolution is null || (!LastHandResolution.MatchOver && !LastHandResolution.BreakTriggered));
+    public bool IsMatchCompletedForEndGame =>
+        IsLegacyDrawAdvance ||
+        IsMatchOver ||
+        LastHandResolution is null ||
+        LastHandResolution.MatchOver ||
+        LastHandResolution.BreakTriggered;
     public bool EloAppliedForCurrentMatch { get; set; }
     public bool TeamChallengeAbandonmentApplied { get; set; }
     public HashSet<long> PenalizedAbandonerIds { get; } = [];
@@ -324,12 +337,13 @@ public class Game
     /// </summary>
     public void PrepareNextHand(int? seed = null)
     {
-        if (Phase == MatchPhase.CHOOSE_POSER)
+        if (Phase == MatchPhase.CHOOSE_POSER && PoserChooserId.HasValue)
         {
             // Default to Pose Myself if starting next hand while CHOOSE_POSER wasn't explicitly answered
-            ConfirmPoserChoice(PoserChooserId!.Value, PoserChoice.POSE_MYSELF);
+            ConfirmPoserChoice(PoserChooserId.Value, PoserChoice.POSE_MYSELF);
         }
 
+        NextRoundAutoAdvanceRemainingSeconds = 0.0;
         gridDto = new GameGridDto(NumberOfRows, NumberOfCols);
         placer = new DominoPlacer(gridDto);
         Stack.Reset(seed);
@@ -344,6 +358,7 @@ public class Game
         currentHandScored = false;
         lastDominoOutWasKey = false;
         LastHandResolution = null;
+        NextRoundAutoAdvanceRemainingSeconds = 0.0;
         Phase = MatchPhase.AWAITING_POSE;
         BotMemory.ResetForRound();
 
@@ -414,6 +429,28 @@ public class Game
     public void ClearOpeningPresentationWindow()
     {
         OpeningPresentationRemainingSeconds = 0.0;
+    }
+
+    public void BeginNextRoundAutoAdvance(double? delaySeconds = null)
+    {
+        if (!IsAwaitingNextRound)
+        {
+            NextRoundAutoAdvanceRemainingSeconds = 0.0;
+            return;
+        }
+
+        NextRoundAutoAdvanceRemainingSeconds = Math.Max(0.0, delaySeconds ?? NextRoundAutoAdvanceSeconds);
+    }
+
+    public bool TickNextRoundAutoAdvance(double deltaSeconds)
+    {
+        if (!IsAwaitingNextRound || NextRoundAutoAdvanceRemainingSeconds <= 0.0)
+        {
+            return false;
+        }
+
+        NextRoundAutoAdvanceRemainingSeconds = Math.Max(0.0, NextRoundAutoAdvanceRemainingSeconds - Math.Max(0.0, deltaSeconds));
+        return NextRoundAutoAdvanceRemainingSeconds <= 0.0;
     }
 
     public int GetDealPresentationRemainingMs(DateTime? utcNow = null)
@@ -1542,6 +1579,14 @@ public class Game
         currentHandScored = true;
         LastHandResolution = finalResolution;
         ClearOpeningPresentationWindow();
+        if (!IsLegacyDrawAdvance && !finalResolution.MatchOver && !finalResolution.BreakTriggered)
+        {
+            BeginNextRoundAutoAdvance();
+        }
+        else
+        {
+            NextRoundAutoAdvanceRemainingSeconds = 0.0;
+        }
         EndTime = DateTime.Now;
         return true;
     }

@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 
 namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 {
@@ -12,5 +12,20 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "g")]
         public int Gain { get; set; }
+
+        [JsonProperty(PropertyName = "nm", NullValueHandling = NullValueHandling.Ignore)]
+        public string Name { get; set; }
+
+        [JsonProperty(PropertyName = "tm", NullValueHandling = NullValueHandling.Ignore)]
+        public int? TeamId { get; set; }
+
+        [JsonProperty(PropertyName = "tc", NullValueHandling = NullValueHandling.Ignore)]
+        public int? RemainingTiles { get; set; }
+
+        [JsonProperty(PropertyName = "pp", NullValueHandling = NullValueHandling.Ignore)]
+        public int? RemainingPips { get; set; }
+
+        [JsonProperty(PropertyName = "sc", NullValueHandling = NullValueHandling.Ignore)]
+        public int? MatchScore { get; set; }
     }
 }
