@@ -13,6 +13,104 @@ public enum SandboxTableMode
 }
 
 /// <summary>
+/// Display unit mode for Domino Sandbox Studio Table Edge Rulers and Pocket Ruler.
+/// Tiles measures in domino tile lengths (1.00x = 124 board units); GridUnits measures in raw board grid units.
+/// </summary>
+public enum SandboxRulerUnitMode
+{
+    Tiles = 0,
+    GridUnits = 1
+}
+
+/// <summary>
+/// Serializable state for the draggable, rotatable, resizable board-space Pocket Ruler.
+/// Persists cleanly both via PlayerPrefs and inside SandboxLayoutSnapshot JSON without breaking older saves.
+/// </summary>
+[Serializable]
+public class SandboxPocketRulerData
+{
+    public const string PrefVisibleKey = "RoatanSandbox_PocketRulerVisible";
+    public const string PrefPosXKey = "RoatanSandbox_PocketRulerPosX";
+    public const string PrefPosYKey = "RoatanSandbox_PocketRulerPosY";
+    public const string PrefAngleKey = "RoatanSandbox_PocketRulerAngle";
+    public const string PrefLengthTilesKey = "RoatanSandbox_PocketRulerLengthTiles";
+
+    public const float MinLengthTiles = 2f;
+    public const float MaxLengthTiles = 16f;
+    public const float DefaultLengthTiles = 4f;
+    public const float SnapIncrementTiles = 0.25f;
+
+    public bool HasSavedState;
+    public bool IsVisible;
+    public Vector2 Position;
+    public float AngleDegrees;
+    public float LengthTiles = DefaultLengthTiles;
+
+    public SandboxPocketRulerData()
+    {
+        HasSavedState = false;
+        IsVisible = false;
+        Position = new Vector2(-DefaultLengthTiles * 62f, 0f);
+        AngleDegrees = 0f;
+        LengthTiles = DefaultLengthTiles;
+    }
+
+    public void Sanitize()
+    {
+        AngleDegrees = SandboxTileData.NormalizeAngle(AngleDegrees);
+        LengthTiles = Mathf.Clamp(
+            LengthTiles > 0.1f ? LengthTiles : DefaultLengthTiles,
+            MinLengthTiles,
+            MaxLengthTiles);
+        if (float.IsNaN(Position.x) || float.IsInfinity(Position.x)) Position.x = 0f;
+        if (float.IsNaN(Position.y) || float.IsInfinity(Position.y)) Position.y = 0f;
+    }
+
+    public SandboxPocketRulerData Clone()
+    {
+        SandboxPocketRulerData copy = new SandboxPocketRulerData
+        {
+            HasSavedState = HasSavedState,
+            IsVisible = IsVisible,
+            Position = Position,
+            AngleDegrees = AngleDegrees,
+            LengthTiles = LengthTiles
+        };
+        copy.Sanitize();
+        return copy;
+    }
+
+    public static SandboxPocketRulerData LoadFromPrefs()
+    {
+        float len = PlayerPrefs.GetFloat(PrefLengthTilesKey, DefaultLengthTiles);
+        float defaultX = -Mathf.Clamp(len, MinLengthTiles, MaxLengthTiles) * 62f;
+        SandboxPocketRulerData data = new SandboxPocketRulerData
+        {
+            HasSavedState = true,
+            IsVisible = PlayerPrefs.GetInt(PrefVisibleKey, 0) == 1,
+            Position = new Vector2(
+                PlayerPrefs.GetFloat(PrefPosXKey, defaultX),
+                PlayerPrefs.GetFloat(PrefPosYKey, 0f)),
+            AngleDegrees = PlayerPrefs.GetFloat(PrefAngleKey, 0f),
+            LengthTiles = len
+        };
+        data.Sanitize();
+        return data;
+    }
+
+    public void SaveToPrefs()
+    {
+        Sanitize();
+        PlayerPrefs.SetInt(PrefVisibleKey, IsVisible ? 1 : 0);
+        PlayerPrefs.SetFloat(PrefPosXKey, Position.x);
+        PlayerPrefs.SetFloat(PrefPosYKey, Position.y);
+        PlayerPrefs.SetFloat(PrefAngleKey, AngleDegrees);
+        PlayerPrefs.SetFloat(PrefLengthTilesKey, LengthTiles);
+        PlayerPrefs.Save();
+    }
+}
+
+/// <summary>
 /// Serializable state snapshot of a single freely-placed domino tile inside Domino Sandbox Studio.
 /// Completely decoupled from RoatanMatchEngine and online DTOs.
 /// </summary>
@@ -106,6 +204,8 @@ public class SandboxTableConfig
     public const string PrefMagnetAutoMatchPipsKey = "RoatanSandbox_MagnetAutoMatchPips";
     public const string PrefShowMatchHudGhostKey = "RoatanSandbox_ShowMatchHudGhost";
     public const string PrefShowMetricsHudKey = "RoatanSandbox_ShowMetricsHud";
+    public const string PrefShowEdgeRulersKey = "RoatanSandbox_ShowEdgeRulers";
+    public const string PrefRulerUnitModeKey = "RoatanSandbox_RulerUnitMode";
     public const float MinGlobalTileScale = 0.5f;
     public const float MaxGlobalTileScale = 2.0f;
     public const float DefaultRotationSnapDegrees = 5f;
@@ -127,6 +227,8 @@ public class SandboxTableConfig
     public bool MagnetAutoMatchPips = true;
     public bool ShowMatchHudGhost = false;
     public bool ShowMetricsHud = true;
+    public bool ShowEdgeRulers = false;
+    public SandboxRulerUnitMode RulerUnitMode = SandboxRulerUnitMode.Tiles;
 
     public SandboxTableConfig()
     {
@@ -141,6 +243,8 @@ public class SandboxTableConfig
         MagnetAutoMatchPips = true;
         ShowMatchHudGhost = false;
         ShowMetricsHud = true;
+        ShowEdgeRulers = false;
+        RulerUnitMode = SandboxRulerUnitMode.Tiles;
     }
 
     public static SandboxTableConfig CreateDefaultWithPrefs()
@@ -157,7 +261,9 @@ public class SandboxTableConfig
             MagnetSnapEnabled = LoadMagnetSnapPref(),
             MagnetAutoMatchPips = LoadMagnetAutoMatchPipsPref(),
             ShowMatchHudGhost = LoadShowMatchHudGhostPref(),
-            ShowMetricsHud = LoadShowMetricsHudPref()
+            ShowMetricsHud = LoadShowMetricsHudPref(),
+            ShowEdgeRulers = LoadShowEdgeRulersPref(),
+            RulerUnitMode = LoadRulerUnitModePref()
         };
     }
 
@@ -229,6 +335,31 @@ public class SandboxTableConfig
         PlayerPrefs.Save();
     }
 
+    public static bool LoadShowEdgeRulersPref()
+    {
+        return PlayerPrefs.GetInt(PrefShowEdgeRulersKey, 0) == 1;
+    }
+
+    public static void SaveShowEdgeRulersPref(bool show)
+    {
+        PlayerPrefs.SetInt(PrefShowEdgeRulersKey, show ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
+    public static SandboxRulerUnitMode LoadRulerUnitModePref()
+    {
+        int raw = PlayerPrefs.GetInt(PrefRulerUnitModeKey, (int)SandboxRulerUnitMode.Tiles);
+        return raw == (int)SandboxRulerUnitMode.GridUnits
+            ? SandboxRulerUnitMode.GridUnits
+            : SandboxRulerUnitMode.Tiles;
+    }
+
+    public static void SaveRulerUnitModePref(SandboxRulerUnitMode mode)
+    {
+        PlayerPrefs.SetInt(PrefRulerUnitModeKey, (int)mode);
+        PlayerPrefs.Save();
+    }
+
     public SandboxTableConfig Clone()
     {
         return new SandboxTableConfig
@@ -243,7 +374,9 @@ public class SandboxTableConfig
             MagnetSnapEnabled = MagnetSnapEnabled,
             MagnetAutoMatchPips = MagnetAutoMatchPips,
             ShowMatchHudGhost = ShowMatchHudGhost,
-            ShowMetricsHud = ShowMetricsHud
+            ShowMetricsHud = ShowMetricsHud,
+            ShowEdgeRulers = ShowEdgeRulers,
+            RulerUnitMode = RulerUnitMode
         };
     }
 
@@ -261,7 +394,9 @@ public class SandboxTableConfig
                MagnetSnapEnabled == other.MagnetSnapEnabled &&
                MagnetAutoMatchPips == other.MagnetAutoMatchPips &&
                ShowMatchHudGhost == other.ShowMatchHudGhost &&
-               ShowMetricsHud == other.ShowMetricsHud;
+               ShowMetricsHud == other.ShowMetricsHud &&
+               ShowEdgeRulers == other.ShowEdgeRulers &&
+               RulerUnitMode == other.RulerUnitMode;
     }
 }
 

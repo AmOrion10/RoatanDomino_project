@@ -33,6 +33,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private const float InspectorWidth = 776f;
     private const float WheelDialDiameter = 204f;
     private const float WheelKnobOrbitRadius = 81f;
+    private const float EdgeRulerThickness = 36f;
+    private const float PocketRulerBodyHeight = 74f;
 
     private static readonly float[] SnapIncrementPresets = { 1f, 5f, 15f, 45f, 90f, 180f };
 
@@ -71,6 +73,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private static Sprite iconDrawPenSprite;
     private static Sprite iconEraserSprite;
     private static Sprite iconPillBgSprite;
+    private static Sprite iconRulerSprite;
 
     private RectTransform safeAreaRoot;
     private TMP_FontAsset uiFont;
@@ -154,6 +157,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private RectTransform drawStrokesLayer;
     private RectTransform textBoxesLayer;
     private CanvasGroup textBoxesLayerCanvasGroup;
+    private RectTransform pocketRulerLayer;
+    private CanvasGroup pocketRulerCanvasGroup;
     private RectTransform dragGhostLayer;
     private GameObject dragGhostObj;
     private RectTransform dragGhostRect;
@@ -175,7 +180,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private Image snapMatchSubPillIcon;
     private TMP_Text snapMatchSubPillLabel;
 
-    // Top Icon-First Toolbar UI (14 buttons)
+    // Top Icon-First Toolbar UI (15 buttons)
     private RectTransform topToolbarRect;
     private readonly List<ToolbarButtonRef> toolbarButtons = new List<ToolbarButtonRef>();
     private ToolbarButtonRef undoBtnRef;
@@ -187,9 +192,78 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private ToolbarButtonRef ghostHudBtnRef;
     private ToolbarButtonRef settingsBtnRef;
     private ToolbarButtonRef gridBtnRef;
+    private ToolbarButtonRef rulerBtnRef;
     private ToolbarButtonRef layoutsBtnRef;
     private ToolbarButtonRef clearBtnRef;
     private ToolbarButtonRef labelToggleBtnRef;
+
+    // Floating Ruler Controls Pill UI
+    private GameObject rulerControlsPillObj;
+    private RectTransform rulerControlsPillRect;
+    private Image rulerEdgeToggleBg;
+    private Image rulerEdgeToggleOutline;
+    private TMP_Text rulerEdgeToggleLabel;
+    private Image rulerPocketToggleBg;
+    private Image rulerPocketToggleOutline;
+    private TMP_Text rulerPocketToggleLabel;
+    private Image rulerUnitsToggleBg;
+    private Image rulerUnitsToggleOutline;
+    private TMP_Text rulerUnitsToggleLabel;
+
+    // Table Edge Rulers (Microsoft Word / Excel style) UI & Render Cache
+    private GameObject edgeRulersRootObj;
+    private RectTransform edgeRulerCornerRect;
+    private TMP_Text edgeRulerCornerUnitLabel;
+    private RectTransform topEdgeRulerRect;
+    private SandboxEdgeRulerGraphic topEdgeRulerGraphic;
+    private RectTransform topEdgeRulerLabelsRoot;
+    private readonly List<TMP_Text> topEdgeRulerLabels = new List<TMP_Text>();
+    private RectTransform leftEdgeRulerRect;
+    private SandboxEdgeRulerGraphic leftEdgeRulerGraphic;
+    private RectTransform leftEdgeRulerLabelsRoot;
+    private readonly List<TMP_Text> leftEdgeRulerLabels = new List<TMP_Text>();
+    private float lastRulerZoom = -1f;
+    private Vector2 lastRulerPan = new Vector2(float.NaN, float.NaN);
+    private Vector2 lastRulerVpSize = Vector2.zero;
+    private float lastRulerTopInset = -1f;
+    private float lastRulerBottomInset = -1f;
+    private SandboxRulerUnitMode lastRulerUnitMode = SandboxRulerUnitMode.Tiles;
+    private bool lastRulerHasGuide;
+    private bool lastRulerGuideEmphasis;
+    private Vector4 lastRulerGuideX;
+    private Vector4 lastRulerGuideY;
+    private bool edgeRulersDirty = true;
+
+    // Active Tile Drag Guide tracking for Edge Ruler crosshairs
+    private bool hasActiveTileDragGuide;
+    private Vector2 activeTileDragGuideCenter;
+    private Vector2 activeTileDragGuideHalfExtents;
+
+    // Draggable, Rotatable & Resizable Board-Space Pocket Ruler
+    private SandboxPocketRulerData pocketRulerState;
+    private GameObject pocketRulerRootObj;
+    private RectTransform pocketRulerRect;
+    private RectTransform pocketRulerBodyRect;
+    private Image pocketRulerBodyBg;
+    private Image pocketRulerBodyOutline;
+    private SandboxPocketRulerGraphic pocketRulerGraphic;
+    private RectTransform pocketRulerLabelsRoot;
+    private readonly List<TMP_Text> pocketRulerLabels = new List<TMP_Text>();
+    private RectTransform pocketRulerFlipBtnRect;
+    private TMP_Text pocketRulerFlipBtnLabel;
+    private RectTransform pocketRulerResizeGripRect;
+    private Image pocketRulerResizeGripBg;
+    private Image pocketRulerResizeGripOutline;
+    private RectTransform pocketRulerRotateStemRect;
+    private RectTransform pocketRulerRotateHandleRect;
+    private Image pocketRulerRotateHandleBg;
+    private Image pocketRulerRotateHandleOutline;
+    private RectTransform pocketRulerReadoutBadgeRect;
+    private TMP_Text pocketRulerReadoutLabel;
+    private bool isDraggingPocketRuler;
+    private bool isResizingPocketRuler;
+    private bool isRotatingPocketRuler;
+    private float lastPocketRulerHandleZoom = -1f;
 
     // Floating Freehand Draw Palette Bar UI
     private GameObject drawPaletteBarObj;
@@ -448,6 +522,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         EnsureSandboxToolIcons();
 
         config = SandboxTableConfig.CreateDefaultWithPrefs();
+        pocketRulerState = SandboxPocketRulerData.LoadFromPrefs();
         commandStack = new SandboxCommandStack(SandboxCommandStack.DefaultCapacity);
         commandStack.HistoryStateChanged += OnHistoryStateChanged;
 
@@ -459,6 +534,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshTrayAvailability();
         RefreshSelectionOverlays();
         SyncDrawPaletteUI();
+        SyncRulerControlsPillUI();
+        SyncPocketRulerVisual(force: true);
+        UpdateEdgeRulersLayout();
+        UpdateEdgeRulers(force: true);
         UpdateMetricsHud(force: true);
 
         sandboxRoot.SetActive(false);
@@ -478,18 +557,27 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         sandboxRoot.transform.SetAsLastSibling();
         sandboxRoot.SetActive(true);
         CloseSettingsPopover();
+        CloseRulerControlsPill();
         CloseLayoutsModal();
         CloseTextInputModal();
         SetDrawMode(false);
         SetMultiSelectMode(false);
         SelectTile(null);
         SelectTextBox(null);
+        isDraggingPocketRuler = false;
+        isResizingPocketRuler = false;
+        isRotatingPocketRuler = false;
+        hasActiveTileDragGuide = false;
         ApplyToolbarLabelMode(config.ShowIconLabels);
         ApplyTableConfigVisuals(reframeCamera: false);
         RefreshUndoRedoVisuals();
         RefreshClearButtonVisuals();
         RefreshTrayAvailability();
         RecenterCamera(playSound: false, immediate: true);
+        SyncRulerControlsPillUI();
+        SyncPocketRulerVisual(force: true);
+        UpdateEdgeRulersLayout();
+        UpdateEdgeRulers(force: true);
         UpdateMetricsHud(force: true);
     }
 
@@ -502,6 +590,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         HideSnapPreview();
         HideMarqueeBox();
         CloseSettingsPopover();
+        CloseRulerControlsPill();
         CloseLayoutsModal();
         CloseTextInputModal();
         SelectTile(null);
@@ -514,6 +603,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         isGroupDragging = false;
         isDraggingRotationWheel = false;
         isDraggingGroupWheel = false;
+        isDraggingPocketRuler = false;
+        isResizingPocketRuler = false;
+        isRotatingPocketRuler = false;
+        hasActiveTileDragGuide = false;
         isPinching = false;
         sandboxRoot.SetActive(false);
     }
@@ -532,8 +625,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         BuildTableViewport();
         BuildMatchHudGhostOverlay();
+        BuildTableEdgeRulers();
         BuildLiveMetricsChip();
         BuildSnapMatchSubPill();
+        BuildRulerControlsPill();
         BuildDrawPaletteBar();
         BuildTopToolbar();
         BuildTableSettingsPopover();
@@ -610,6 +705,18 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         textBoxesLayer.anchoredPosition = Vector2.zero;
         textBoxesLayerCanvasGroup = textBoxesObj.AddComponent<CanvasGroup>();
         textBoxesLayerCanvasGroup.blocksRaycasts = true;
+
+        GameObject pocketRulerLayerObj = new GameObject("SandboxPocketRulerLayer");
+        pocketRulerLayerObj.transform.SetParent(boardContent, false);
+        pocketRulerLayer = pocketRulerLayerObj.AddComponent<RectTransform>();
+        pocketRulerLayer.anchorMin = new Vector2(0.5f, 0.5f);
+        pocketRulerLayer.anchorMax = new Vector2(0.5f, 0.5f);
+        pocketRulerLayer.pivot = new Vector2(0.5f, 0.5f);
+        pocketRulerLayer.sizeDelta = Vector2.zero;
+        pocketRulerLayer.anchoredPosition = Vector2.zero;
+        pocketRulerCanvasGroup = pocketRulerLayerObj.AddComponent<CanvasGroup>();
+        pocketRulerCanvasGroup.blocksRaycasts = false;
+        BuildPocketRulerVisual();
 
         BuildSnapPreviewVisual();
         BuildMarqueeBoxVisual();
@@ -959,6 +1066,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         ghostHudBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnGhostHud", RoatanVisualAssets.IconGhostHudSprite, "HUD", Color.white, OnToggleGhostHudClicked);
         settingsBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnSettings", RoatanVisualAssets.IconSlidersSprite, "Table", GoldAccent, ToggleSettingsPopover);
         gridBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnGrid", RoatanVisualAssets.IconGridLinesSprite, "Grid", Color.white, OnGridToggleClicked);
+        rulerBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnRuler", iconRulerSprite, "Ruler", GoldAccent, ToggleRulerControlsPill);
         CreateToolbarButton(barObj.transform, toolbarButtons, "BtnRecenter", RoatanVisualAssets.IconRecenterSprite, "Fit", Color.white, () => RecenterCamera(playSound: true, immediate: false));
         layoutsBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnLayouts", RoatanVisualAssets.IconSaveLoadSprite, "Save", GoldAccent, ToggleLayoutsModal);
         clearBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnClear", RoatanVisualAssets.IconTrashSprite, "Clear", RoatanVisualAssets.SunsetCoral, OnClearTableClicked);
@@ -2274,6 +2382,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         List<SandboxDrawStrokeData> clonedStrokes = new List<SandboxDrawStrokeData>(sortedStrokes.Count);
         for (int i = 0; i < sortedStrokes.Count; i++) clonedStrokes.Add(sortedStrokes[i].Clone());
 
+        SandboxPocketRulerData pocketSnapshot = pocketRulerState != null
+            ? pocketRulerState.Clone()
+            : new SandboxPocketRulerData();
+        pocketSnapshot.HasSavedState = true;
+
         return new SandboxLayoutSnapshot
         {
             LayoutName = string.IsNullOrWhiteSpace(layoutName) ? $"Layout {DateTime.UtcNow:MMdd-HHmm}" : layoutName.Trim(),
@@ -2283,7 +2396,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             CameraPan = currentPan,
             Tiles = clonedTiles,
             TextBoxes = clonedTextBoxes,
-            DrawStrokes = clonedStrokes
+            DrawStrokes = clonedStrokes,
+            PocketRuler = pocketSnapshot
         };
     }
 
@@ -2295,6 +2409,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (willOpen)
         {
             CloseSettingsPopover();
+            CloseRulerControlsPill();
             CloseTextInputModal();
             SelectTile(null);
             SelectTextBox(null);
@@ -2370,6 +2485,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         // Preserve user UI toggles when loading a layout
         loadedConfig.ShowIconLabels = config.ShowIconLabels;
         loadedConfig.ShowMetricsHud = config.ShowMetricsHud;
+        loadedConfig.ShowEdgeRulers = config.ShowEdgeRulers;
+        loadedConfig.RulerUnitMode = config.RulerUnitMode;
 
         commandStack.ExecuteCommand(new BulkSpawnCommand(
             this,
@@ -2382,6 +2499,17 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             prevConfig,
             loadedConfig,
             $"Load Layout '{loaded.LayoutName}'"));
+
+        if (loaded.PocketRuler != null && loaded.PocketRuler.HasSavedState)
+        {
+            pocketRulerState = loaded.PocketRuler.Clone();
+            pocketRulerState.HasSavedState = true;
+            pocketRulerState.SaveToPrefs();
+            SyncPocketRulerVisual(force: true);
+            SyncRulerControlsPillUI();
+            RefreshToolbarActiveHighlights();
+            edgeRulersDirty = true;
+        }
 
         targetZoom = Mathf.Clamp(loaded.CameraZoom > 0.05f ? loaded.CameraZoom : 1f, MinZoom, MaxZoom);
         targetPan = loaded.CameraPan;
@@ -2974,6 +3102,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (drawMode) SetDrawMode(false);
         if (multiSelectMode) SetMultiSelectMode(false);
         CloseSettingsPopover();
+        CloseRulerControlsPill();
         CloseLayoutsModal();
         SelectTile(null);
         OpenTextInputModal(existingTextBoxId: null);
@@ -2996,6 +3125,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             if (drawPaletteBarObj != null) drawPaletteBarObj.SetActive(drawMode);
             if (tilesLayerCanvasGroup != null) tilesLayerCanvasGroup.blocksRaycasts = !drawMode;
             if (textBoxesLayerCanvasGroup != null) textBoxesLayerCanvasGroup.blocksRaycasts = !drawMode;
+            if (pocketRulerCanvasGroup != null) pocketRulerCanvasGroup.blocksRaycasts = !drawMode && pocketRulerState != null && pocketRulerState.IsVisible;
             RefreshToolbarActiveHighlights();
             return;
         }
@@ -3005,6 +3135,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             if (multiSelectMode) SetMultiSelectMode(false);
             CloseSettingsPopover();
+            CloseRulerControlsPill();
             CloseLayoutsModal();
             CloseTextInputModal();
             SelectTile(null);
@@ -3018,6 +3149,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         if (tilesLayerCanvasGroup != null) tilesLayerCanvasGroup.blocksRaycasts = !drawMode;
         if (textBoxesLayerCanvasGroup != null) textBoxesLayerCanvasGroup.blocksRaycasts = !drawMode;
+        if (pocketRulerCanvasGroup != null) pocketRulerCanvasGroup.blocksRaycasts = !drawMode && pocketRulerState != null && pocketRulerState.IsVisible;
 
         if (drawPaletteBarObj != null)
         {
@@ -3042,6 +3174,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         SandboxTableConfig.SaveMagnetSnapPref(config.MagnetSnapEnabled);
         if (!config.MagnetSnapEnabled) HideSnapPreview();
         SyncSnapMatchSubPillUI();
+        UpdateEdgeRulersLayout();
+        PositionRulerControlsPill();
         PositionDrawPaletteBar();
         PositionToastBanner();
         RefreshToolbarActiveHighlights();
@@ -3081,6 +3215,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         SandboxTableConfig.SaveShowMetricsHudPref(config.ShowMetricsHud);
         SyncSettingsPopoverUI();
         UpdateMetricsHud(force: true);
+        UpdateEdgeRulersLayout();
+        PositionRulerControlsPill();
         PositionDrawPaletteBar();
         PositionToastBanner();
     }
@@ -3093,6 +3229,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         settingsPopoverObj.SetActive(willOpen);
         if (willOpen)
         {
+            CloseRulerControlsPill();
             CloseLayoutsModal();
             CloseTextInputModal();
             SelectTile(null);
@@ -3212,6 +3349,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         PositionTileInspector();
         PositionTextBoxInspector();
         PositionGroupActionBar();
+        UpdateEdgeRulersLayout();
         RecenterCamera(playSound: false, immediate: false);
     }
 
@@ -4494,6 +4632,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         bool currentAutoMatchPref = config.MagnetAutoMatchPips;
         bool currentGhostPref = config.ShowMatchHudGhost;
         bool currentMetricsPref = config.ShowMetricsHud;
+        bool currentEdgeRulersPref = config.ShowEdgeRulers;
+        SandboxRulerUnitMode currentRulerUnitsPref = config.RulerUnitMode;
 
         config = newConfig.Clone();
         config.ShowIconLabels = currentLabelPref;
@@ -4502,6 +4642,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         config.MagnetAutoMatchPips = currentAutoMatchPref;
         config.ShowMatchHudGhost = currentGhostPref;
         config.ShowMetricsHud = currentMetricsPref;
+        config.ShowEdgeRulers = currentEdgeRulersPref;
+        config.RulerUnitMode = currentRulerUnitsPref;
 
         ApplyTableConfigVisuals(reframeCamera: modeOrSizeChanged || config.Mode == SandboxTableMode.Dynamic);
     }
@@ -5447,6 +5589,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float barH = config.ShowIconLabels ? 110f : 84f;
         bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
         float topY = hasSubRow ? -(barH + 64f) : -(barH + 14f);
+        if (config.ShowEdgeRulers) topY -= (EdgeRulerThickness + 4f);
         drawPaletteBarRect.anchoredPosition = new Vector2(0f, topY);
     }
 
@@ -5458,6 +5601,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float barH = config.ShowIconLabels ? 110f : 84f;
         bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
         float y = barH + (hasSubRow ? 64f : 16f);
+        if (config.ShowEdgeRulers) y += EdgeRulerThickness + 4f;
+        if (rulerControlsPillObj != null && rulerControlsPillObj.activeSelf) y += 68f;
         if (drawMode) y += 154f;
         rt.anchoredPosition = new Vector2(0f, -y);
     }
@@ -5899,9 +6044,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             dragGhostRect.anchoredPosition = localPt;
         }
 
-        if (config.MagnetSnapEnabled &&
-            (trayPanelRect == null || !RectTransformUtility.RectangleContainsScreenPoint(trayPanelRect, eventData.position, eventData.pressEventCamera)) &&
-            RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 boardPos))
+        Vector2 boardPos = Vector2.zero;
+        bool overFelt = (trayPanelRect == null || !RectTransformUtility.RectangleContainsScreenPoint(trayPanelRect, eventData.position, eventData.pressEventCamera)) &&
+                        RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out boardPos);
+
+        if (config.MagnetSnapEnabled && overFelt)
         {
             SandboxTileData previewTile = new SandboxTileData
             {
@@ -5922,6 +6069,17 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             HideSnapPreview();
             dragGhostRect.localRotation = Quaternion.identity;
+        }
+
+        if (overFelt)
+        {
+            Vector2 guidePos = hasActiveSnapCandidate ? activeSnapPos : boardPos;
+            float guideAngle = hasActiveSnapCandidate ? activeSnapAngle : 0f;
+            SetActiveTileDragGuide(guidePos, guideAngle, 1f);
+        }
+        else
+        {
+            ClearActiveTileDragGuide();
         }
     }
 
@@ -5964,6 +6122,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     internal void EndTrayGhostDrag()
     {
         isDraggingFromTray = false;
+        ClearActiveTileDragGuide();
         HideSnapPreview();
         if (dragGhostRect != null) dragGhostRect.localRotation = Quaternion.identity;
         if (dragGhostObj != null) dragGhostObj.SetActive(false);
@@ -6073,13 +6232,22 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         if (isGroupDragging)
         {
+            bool hasBounds = false;
+            float minX = 0f, maxX = 0f, minY = 0f, maxY = 0f;
             for (int i = 0; i < groupDragStartStates.Count; i++)
             {
                 SandboxTileTransformState st = groupDragStartStates[i];
+                Vector2 newPos = st.Position + boardDelta;
                 if (tileViewsById.TryGetValue(st.TileId, out TileVisualRef v) && v.Rect != null)
                 {
-                    v.Rect.anchoredPosition = st.Position + boardDelta;
+                    v.Rect.anchoredPosition = newPos;
                 }
+                Vector2 half = ComputeTileHalfExtents(st.AngleDegrees, st.Scale);
+                ExpandBounds(newPos.x - half.x, newPos.x + half.x, newPos.y - half.y, newPos.y + half.y, ref minX, ref maxX, ref minY, ref maxY, ref hasBounds);
+            }
+            if (hasBounds)
+            {
+                SetActiveBoundsDragGuide(new Vector2((minX + maxX) * 0.5f, (minY + maxY) * 0.5f), new Vector2((maxX - minX) * 0.5f, (maxY - minY) * 0.5f));
             }
             return;
         }
@@ -6088,14 +6256,21 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         Vector2 rawPos = startTilePos + boardDelta;
         view.Rect.anchoredPosition = rawPos;
 
-        if (config.MagnetSnapEnabled && tilesById.TryGetValue(tileId, out SandboxTileData dragged))
+        if (tilesById.TryGetValue(tileId, out SandboxTileData dragged))
         {
-            UpdateSnapPreviewForDrag(dragged, rawPos);
+            if (config.MagnetSnapEnabled)
+            {
+                UpdateSnapPreviewForDrag(dragged, rawPos);
+            }
+            Vector2 guidePos = hasActiveSnapCandidate ? activeSnapPos : rawPos;
+            float guideAngle = hasActiveSnapCandidate ? activeSnapAngle : dragged.AngleDegrees;
+            SetActiveTileDragGuide(guidePos, guideAngle, dragged.Scale);
         }
     }
 
     internal void EndPlacedTileDrag(string tileId, Vector2 startTilePos, float startAngle, int startZ, int dragZ)
     {
+        ClearActiveTileDragGuide();
         if (isGroupDragging)
         {
             isGroupDragging = false;
@@ -6182,7 +6357,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             RecenterCamera(playSound: false, immediate: true);
         }
 
-        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingTextBox && !isDraggingFromTray && !isDraggingRotationWheel && !isDraggingGroupWheel)
+        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingTextBox && !isDraggingFromTray && !isDraggingRotationWheel && !isDraggingGroupWheel && !isDraggingPocketRuler && !isResizingPocketRuler && !isRotatingPocketRuler)
         {
             if (isDrawingStroke) CancelActiveStrokeDraft();
             if (isErasingStrokes) FinishPendingEraseSwipe();
@@ -6239,6 +6414,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             PositionTextBoxInspector();
         }
+        UpdatePocketRulerZoomAdaptiveHandles();
+        UpdateEdgeRulers(force: false);
         UpdateMetricsHud(force: false);
     }
 
@@ -6255,7 +6432,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     internal void PanCameraByScreenDelta(Vector2 screenDelta)
     {
-        if (drawMode || isPinching || isDraggingTile || isDraggingTextBox || isDraggingFromTray || isDraggingRotationWheel || isDraggingGroupWheel || isDrawingMarquee || tableViewport == null) return;
+        if (drawMode || isPinching || isDraggingTile || isDraggingTextBox || isDraggingFromTray || isDraggingRotationWheel || isDraggingGroupWheel || isDrawingMarquee || isDraggingPocketRuler || isResizingPocketRuler || isRotatingPocketRuler || tableViewport == null) return;
         float canvasScale = tableViewport.lossyScale.x > 0.001f ? tableViewport.lossyScale.x : 1f;
         targetPan += screenDelta / canvasScale;
         ClampTargetPan();
@@ -6333,6 +6510,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             boardContent.anchoredPosition = currentPan;
             PositionTileInspector();
             PositionTextBoxInspector();
+            UpdatePocketRulerZoomAdaptiveHandles();
+            UpdateEdgeRulers(force: true);
             UpdateMetricsHud(force: true);
         }
     }
@@ -6343,13 +6522,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float vpH = tableViewport != null && tableViewport.rect.height > 10f ? tableViewport.rect.height : 1880f;
 
         bool hasSubBar = config.ShowMetricsHud || config.MagnetSnapEnabled;
-        float topMargin = (config.ShowIconLabels ? 114f : 86f) + (hasSubBar ? 58f : 22f) + (drawMode ? 152f : 0f);
+        float edgeTopExtra = config.ShowEdgeRulers ? EdgeRulerThickness : 0f;
+        float edgeLeftExtra = config.ShowEdgeRulers ? EdgeRulerThickness : 0f;
+        float topMargin = (config.ShowIconLabels ? 114f : 86f) + (hasSubBar ? 58f : 22f) + edgeTopExtra + (drawMode ? 152f : 0f);
         float bottomMargin = (trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight) + 22f;
         const float sideMargin = 28f;
 
-        safeW = Mathf.Max(240f, vpW - sideMargin * 2f);
+        safeW = Mathf.Max(240f, vpW - sideMargin * 2f - edgeLeftExtra);
         safeH = Mathf.Max(240f, vpH - topMargin - bottomMargin);
-        safeCenter = new Vector2(0f, (bottomMargin - topMargin) * 0.5f);
+        safeCenter = new Vector2(edgeLeftExtra * 0.5f, (bottomMargin - topMargin) * 0.5f);
     }
 
     private Vector2 GetViewportCenterInBoardSpace()
@@ -6457,6 +6638,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (snapMatchSubPillObj != null && snapMatchSubPillObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(snapMatchSubPillRect, screenPos, null))
             return true;
+        if (rulerControlsPillObj != null && rulerControlsPillObj.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(rulerControlsPillRect, screenPos, null))
+            return true;
         if (drawPaletteBarObj != null && drawPaletteBarObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(drawPaletteBarRect, screenPos, null))
             return true;
@@ -6505,6 +6689,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshTrayAvailability();
         RefreshToolbarActiveHighlights();
         SyncSnapMatchSubPillUI();
+        SyncRulerControlsPillUI();
+        UpdateEdgeRulersLayout();
         SyncSettingsPopoverUI();
         UpdateMetricsHud(force: true);
 
@@ -6523,6 +6709,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         ApplyButtonListLabelMode(textInspectorButtons, showLabels, 30f, 26f, 12f);
         ApplyButtonListLabelMode(groupButtons, showLabels, 32f, 28f, 12f);
 
+        UpdateEdgeRulersLayout();
+        PositionRulerControlsPill();
         PositionDrawPaletteBar();
         PositionToastBanner();
         PositionSettingsPopover();
@@ -6616,6 +6804,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         bool settingsOpen = settingsPopoverObj != null && settingsPopoverObj.activeSelf;
         bool layoutsOpen = layoutsModalObj != null && layoutsModalObj.activeSelf;
         bool textActive = (textInputModalObj != null && textInputModalObj.activeSelf) || !string.IsNullOrEmpty(selectedTextBoxId);
+        bool rulerActive = (rulerControlsPillObj != null && rulerControlsPillObj.activeSelf) ||
+                           config.ShowEdgeRulers ||
+                           (pocketRulerState != null && pocketRulerState.IsVisible);
         ApplyToggleHighlight(multiSelectBtnRef, multiSelectMode);
         ApplyToggleHighlight(textToolBtnRef, textActive);
         ApplyToggleHighlight(drawToolBtnRef, drawMode);
@@ -6623,6 +6814,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         ApplyToggleHighlight(ghostHudBtnRef, config.ShowMatchHudGhost);
         ApplyToggleHighlight(settingsBtnRef, settingsOpen);
         ApplyToggleHighlight(gridBtnRef, config.ShowGrid);
+        ApplyToggleHighlight(rulerBtnRef, rulerActive);
         ApplyToggleHighlight(layoutsBtnRef, layoutsOpen);
         ApplyToggleHighlight(labelToggleBtnRef, config.ShowIconLabels);
     }
@@ -6860,6 +7052,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (iconDrawPenSprite == null) iconDrawPenSprite = CreateDrawPenIconSprite(96);
         if (iconEraserSprite == null) iconEraserSprite = CreateEraserIconSprite(96);
         if (iconPillBgSprite == null) iconPillBgSprite = CreatePillBgIconSprite(96);
+        if (iconRulerSprite == null) iconRulerSprite = CreateRulerIconSprite(96);
     }
 
     private static float SdfRoundedRect(Vector2 p, Vector2 center, Vector2 halfSize, float radius)
@@ -6997,6 +7190,44 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 float dBar = SdfRoundedRect(p, new Vector2(48f, 48f), new Vector2(18f, 4.5f), 3f);
                 float d = Mathf.Min(dFrame, dBar);
 
+                float a = Mathf.Clamp01(0.5f - d * 0.85f);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        }
+        return CreateIconSpriteFromPixels(size, px);
+    }
+
+    private static Sprite CreateRulerIconSprite(int size)
+    {
+        Color[] px = new Color[size * size];
+        float s = size / 96f;
+        const float invSqrt2 = 0.70710678f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 p = new Vector2((x + 0.5f) / s, (y + 0.5f) / s) - new Vector2(48f, 48f);
+                // Diagonal straightedge coordinates: u along ruler length, v across ruler width
+                float u = (p.x + p.y) * invSqrt2;
+                float v = (-p.x + p.y) * invSqrt2;
+
+                float dBar = SdfRoundedRect(new Vector2(u, v), Vector2.zero, new Vector2(36f, 13.5f), 4f);
+                float dInner = SdfRoundedRect(new Vector2(u, v), Vector2.zero, new Vector2(31f, 8.8f), 2f);
+                float dFrame = Mathf.Max(dBar, -dInner);
+
+                // Crisp graduation ticks along the upper edge (v > 0) extending inward
+                float dTicks = 100f;
+                for (int i = -3; i <= 3; i++)
+                {
+                    float tickU = i * 9f;
+                    bool isMajor = (i & 1) == 0;
+                    float tickLen = isMajor ? 10.5f : 6.5f;
+                    float tickCenterV = 12.5f - tickLen * 0.5f;
+                    float dTick = SdfRoundedRect(new Vector2(u, v), new Vector2(tickU, tickCenterV), new Vector2(1.8f, tickLen * 0.5f), 0.7f);
+                    if (dTick < dTicks) dTicks = dTick;
+                }
+
+                float d = Mathf.Min(dFrame, dTicks);
                 float a = Mathf.Clamp01(0.5f - d * 0.85f);
                 px[y * size + x] = new Color(1f, 1f, 1f, a);
             }
@@ -7581,6 +7812,1642 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         public void OnPointerUp(PointerEventData eventData)
         {
             onUp?.Invoke();
+        }
+    }
+
+    // ==================== PRECISION MEASURING TOOLS (EDGE RULERS & POCKET RULER) ====================
+
+    private void BuildRulerControlsPill()
+    {
+        rulerControlsPillObj = CreateRoundedCard(sandboxRoot.transform, "SandboxRulerControlsPill", new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.96f), Vector2.zero, new Vector2(-24f, 60f));
+        rulerControlsPillRect = rulerControlsPillObj.GetComponent<RectTransform>();
+        rulerControlsPillRect.anchorMin = new Vector2(0f, 1f);
+        rulerControlsPillRect.anchorMax = new Vector2(1f, 1f);
+        rulerControlsPillRect.pivot = new Vector2(0.5f, 1f);
+        rulerControlsPillRect.anchoredPosition = new Vector2(0f, -150f);
+
+        Image pillBg = rulerControlsPillObj.GetComponent<Image>();
+        pillBg.raycastTarget = true;
+        CreateOutline(rulerControlsPillObj.transform, GoldAccent);
+
+        HorizontalLayoutGroup hlg = rulerControlsPillObj.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(8, 8, 6, 6);
+        hlg.spacing = 8f;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = true;
+
+        // 1. Edge Rulers ON/OFF toggle
+        Button edgeBtn = CreatePillButton(rulerControlsPillObj.transform, "BtnEdgeRulersToggle", "", NavyButtonFill, Vector2.zero, new Vector2(220f, 46f), 18, OnToggleEdgeRulersClicked);
+        LayoutElement edgeLe = edgeBtn.gameObject.AddComponent<LayoutElement>();
+        edgeLe.flexibleWidth = 1f;
+        edgeLe.minWidth = 150f;
+        edgeLe.preferredHeight = 46f;
+        rulerEdgeToggleBg = edgeBtn.GetComponent<Image>();
+        rulerEdgeToggleOutline = CreateOutline(edgeBtn.transform, SubtleGoldBorder);
+        rulerEdgeToggleLabel = CreateRulerPillButtonLabel(edgeBtn.transform, "Edge Rulers: OFF");
+
+        // 2. Pocket Ruler Show/Hide toggle
+        Button pocketBtn = CreatePillButton(rulerControlsPillObj.transform, "BtnPocketRulerToggle", "", NavyButtonFill, Vector2.zero, new Vector2(230f, 46f), 18, OnTogglePocketRulerClicked);
+        LayoutElement pocketLe = pocketBtn.gameObject.AddComponent<LayoutElement>();
+        pocketLe.flexibleWidth = 1f;
+        pocketLe.minWidth = 155f;
+        pocketLe.preferredHeight = 46f;
+        rulerPocketToggleBg = pocketBtn.GetComponent<Image>();
+        rulerPocketToggleOutline = CreateOutline(pocketBtn.transform, SubtleGoldBorder);
+        rulerPocketToggleLabel = CreateRulerPillButtonLabel(pocketBtn.transform, "Pocket Ruler: Show");
+
+        // 3. Unit Mode toggle (Tiles vs Grid Units)
+        Button unitsBtn = CreatePillButton(rulerControlsPillObj.transform, "BtnRulerUnitsToggle", "", NavyButtonFill, Vector2.zero, new Vector2(204f, 46f), 18, OnToggleRulerUnitsClicked);
+        LayoutElement unitsLe = unitsBtn.gameObject.AddComponent<LayoutElement>();
+        unitsLe.flexibleWidth = 0.9f;
+        unitsLe.minWidth = 140f;
+        unitsLe.preferredHeight = 46f;
+        rulerUnitsToggleBg = unitsBtn.GetComponent<Image>();
+        rulerUnitsToggleOutline = CreateOutline(unitsBtn.transform, GoldAccent);
+        rulerUnitsToggleLabel = CreateRulerPillButtonLabel(unitsBtn.transform, "Units: Tiles");
+
+        // 4. Compact dismiss button
+        Button closeBtn = CreatePillButton(rulerControlsPillObj.transform, "BtnCloseRulerPill", "×", NavyPanelDark, Vector2.zero, new Vector2(46f, 46f), 26, CloseRulerControlsPill);
+        LayoutElement closeLe = closeBtn.gameObject.AddComponent<LayoutElement>();
+        closeLe.preferredWidth = 46f;
+        closeLe.minWidth = 44f;
+        closeLe.preferredHeight = 46f;
+        CreateOutline(closeBtn.transform, SubtleGoldBorder);
+        TMP_Text closeTxt = closeBtn.GetComponentInChildren<TMP_Text>();
+        if (closeTxt != null) closeTxt.color = GoldAccent;
+
+        rulerControlsPillObj.SetActive(false);
+    }
+
+    private TMP_Text CreateRulerPillButtonLabel(Transform parent, string initialText)
+    {
+        TMP_Text lbl = CreateText(parent, "Label", initialText, 18, FontStyles.Bold, Color.white, Vector2.zero, Vector2.zero);
+        RectTransform rt = lbl.GetComponent<RectTransform>();
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = new Vector2(8f, 2f);
+        rt.offsetMax = new Vector2(-8f, -2f);
+        lbl.alignment = TextAlignmentOptions.Center;
+        lbl.enableWordWrapping = false;
+        lbl.enableAutoSizing = true;
+        lbl.fontSizeMin = 12f;
+        lbl.fontSizeMax = 18f;
+        lbl.raycastTarget = false;
+        return lbl;
+    }
+
+    private void PositionRulerControlsPill()
+    {
+        if (rulerControlsPillRect == null) return;
+        float barH = config.ShowIconLabels ? 110f : 84f;
+        bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
+        float topY = hasSubRow ? -(barH + 64f) : -(barH + 14f);
+        if (config.ShowEdgeRulers) topY -= (EdgeRulerThickness + 4f);
+        float leftOffset = config.ShowEdgeRulers ? (EdgeRulerThickness + 8f) : 12f;
+        rulerControlsPillRect.anchoredPosition = new Vector2((leftOffset - 12f) * 0.5f, topY);
+        rulerControlsPillRect.sizeDelta = new Vector2(-(leftOffset + 12f), 60f);
+    }
+
+    private void ToggleRulerControlsPill()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (rulerControlsPillObj == null) return;
+        bool willOpen = !rulerControlsPillObj.activeSelf;
+        if (willOpen)
+        {
+            CloseSettingsPopover();
+            CloseLayoutsModal();
+            CloseTextInputModal();
+            if (drawMode) SetDrawMode(false);
+            rulerControlsPillObj.SetActive(true);
+            PositionRulerControlsPill();
+            SyncRulerControlsPillUI();
+            rulerControlsPillObj.transform.SetAsLastSibling();
+            if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
+        }
+        else
+        {
+            rulerControlsPillObj.SetActive(false);
+        }
+        PositionToastBanner();
+        RefreshToolbarActiveHighlights();
+    }
+
+    private void CloseRulerControlsPill()
+    {
+        if (rulerControlsPillObj != null && rulerControlsPillObj.activeSelf)
+        {
+            rulerControlsPillObj.SetActive(false);
+            PositionToastBanner();
+            RefreshToolbarActiveHighlights();
+        }
+    }
+
+    private void SyncRulerControlsPillUI()
+    {
+        if (rulerEdgeToggleBg != null && rulerEdgeToggleLabel != null)
+        {
+            bool on = config.ShowEdgeRulers;
+            rulerEdgeToggleBg.color = on ? ActiveGoldFill : NavyButtonFill;
+            rulerEdgeToggleOutline.color = on ? GoldAccent : SubtleGoldBorder;
+            rulerEdgeToggleLabel.color = on ? GoldAccent : MutedTextCol;
+            rulerEdgeToggleLabel.text = on ? "Edge Rulers: ON" : "Edge Rulers: OFF";
+        }
+
+        if (rulerPocketToggleBg != null && rulerPocketToggleLabel != null)
+        {
+            bool visible = pocketRulerState != null && pocketRulerState.IsVisible;
+            rulerPocketToggleBg.color = visible ? ActiveGoldFill : NavyButtonFill;
+            rulerPocketToggleOutline.color = visible ? GoldAccent : SubtleGoldBorder;
+            rulerPocketToggleLabel.color = visible ? GoldAccent : MutedTextCol;
+            rulerPocketToggleLabel.text = visible ? "Pocket Ruler: Hide" : "Pocket Ruler: Show";
+        }
+
+        if (rulerUnitsToggleBg != null && rulerUnitsToggleLabel != null)
+        {
+            bool tilesMode = config.RulerUnitMode == SandboxRulerUnitMode.Tiles;
+            rulerUnitsToggleBg.color = NavyPanelDark;
+            rulerUnitsToggleOutline.color = GoldAccent;
+            rulerUnitsToggleLabel.color = GoldAccent;
+            rulerUnitsToggleLabel.text = tilesMode ? "Units: Tiles" : "Units: Grid Units";
+        }
+
+        if (edgeRulerCornerUnitLabel != null)
+        {
+            edgeRulerCornerUnitLabel.text = config.RulerUnitMode == SandboxRulerUnitMode.Tiles ? "×" : "u";
+        }
+    }
+
+    private void OnToggleEdgeRulersClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        config.ShowEdgeRulers = !config.ShowEdgeRulers;
+        SandboxTableConfig.SaveShowEdgeRulersPref(config.ShowEdgeRulers);
+        SyncRulerControlsPillUI();
+        UpdateEdgeRulersLayout();
+        UpdateEdgeRulers(force: true);
+        PositionRulerControlsPill();
+        PositionDrawPaletteBar();
+        PositionToastBanner();
+        RefreshToolbarActiveHighlights();
+        ShowToast(config.ShowEdgeRulers ? "Table Edge Rulers ON" : "Table Edge Rulers OFF", 1.4f);
+    }
+
+    private void OnTogglePocketRulerClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (pocketRulerState == null) pocketRulerState = new SandboxPocketRulerData();
+        pocketRulerState.HasSavedState = true;
+        pocketRulerState.IsVisible = !pocketRulerState.IsVisible;
+        if (pocketRulerState.IsVisible)
+        {
+            BringPocketRulerIntoViewportIfOffscreen();
+        }
+        pocketRulerState.SaveToPrefs();
+        SyncPocketRulerVisual(force: true);
+        SyncRulerControlsPillUI();
+        edgeRulersDirty = true;
+        UpdateEdgeRulers(force: false);
+        RefreshToolbarActiveHighlights();
+        ShowToast(pocketRulerState.IsVisible ? "Pocket Ruler Shown • Drag body, end grip, or rotate handle" : "Pocket Ruler Hidden", 1.8f);
+    }
+
+    private void OnToggleRulerUnitsClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        config.RulerUnitMode = config.RulerUnitMode == SandboxRulerUnitMode.Tiles
+            ? SandboxRulerUnitMode.GridUnits
+            : SandboxRulerUnitMode.Tiles;
+        SandboxTableConfig.SaveRulerUnitModePref(config.RulerUnitMode);
+        SyncRulerControlsPillUI();
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+        UpdateEdgeRulers(force: true);
+        ShowToast(
+            config.RulerUnitMode == SandboxRulerUnitMode.Tiles
+                ? "Ruler Units: Tiles (1.00× = 1 domino length)"
+                : "Ruler Units: Raw Board Grid Units (124 u = 1 tile)",
+            1.7f);
+    }
+
+    // ==================== TABLE EDGE RULERS (WORD / EXCEL STYLE) ====================
+
+    private void BuildTableEdgeRulers()
+    {
+        edgeRulersRootObj = new GameObject("SandboxTableEdgeRulers");
+        edgeRulersRootObj.transform.SetParent(sandboxRoot.transform, false);
+        RectTransform rootRt = edgeRulersRootObj.AddComponent<RectTransform>();
+        rootRt.anchorMin = Vector2.zero;
+        rootRt.anchorMax = Vector2.one;
+        rootRt.offsetMin = Vector2.zero;
+        rootRt.offsetMax = Vector2.zero;
+
+        CanvasGroup cg = edgeRulersRootObj.AddComponent<CanvasGroup>();
+        cg.blocksRaycasts = false;
+        cg.interactable = false;
+
+        Color stripBg = new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.94f);
+
+        // 1. Top-Left Corner Unit Origin Square
+        GameObject cornerObj = new GameObject("EdgeRulerCorner");
+        cornerObj.transform.SetParent(edgeRulersRootObj.transform, false);
+        edgeRulerCornerRect = cornerObj.AddComponent<RectTransform>();
+        edgeRulerCornerRect.anchorMin = new Vector2(0f, 1f);
+        edgeRulerCornerRect.anchorMax = new Vector2(0f, 1f);
+        edgeRulerCornerRect.pivot = new Vector2(0f, 1f);
+        edgeRulerCornerRect.sizeDelta = new Vector2(EdgeRulerThickness, EdgeRulerThickness);
+
+        Image cornerBg = cornerObj.AddComponent<Image>();
+        cornerBg.color = new Color(NavyPanelDark.r, NavyPanelDark.g, NavyPanelDark.b, 0.97f);
+        cornerBg.raycastTarget = false;
+
+        CreateStaticRail(cornerObj.transform, "CornerBottomBorder", new Vector2(0f, 0f), new Vector2(1f, 0f), Vector2.zero, new Vector2(0f, 1.5f), GoldAccent);
+        CreateStaticRail(cornerObj.transform, "CornerRightBorder", new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-1.5f, 0f), Vector2.zero, GoldAccent);
+
+        edgeRulerCornerUnitLabel = CreateText(cornerObj.transform, "UnitGlyph", "×", 16, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(EdgeRulerThickness - 4f, EdgeRulerThickness - 4f));
+        edgeRulerCornerUnitLabel.enableWordWrapping = false;
+        edgeRulerCornerUnitLabel.raycastTarget = false;
+
+        // 2. Top Horizontal Edge Ruler Strip
+        GameObject topObj = new GameObject("TopEdgeRuler");
+        topObj.transform.SetParent(edgeRulersRootObj.transform, false);
+        topEdgeRulerRect = topObj.AddComponent<RectTransform>();
+        topEdgeRulerRect.anchorMin = new Vector2(0f, 1f);
+        topEdgeRulerRect.anchorMax = new Vector2(1f, 1f);
+        topEdgeRulerRect.pivot = new Vector2(0.5f, 1f);
+
+        Image topBg = topObj.AddComponent<Image>();
+        topBg.color = stripBg;
+        topBg.raycastTarget = false;
+        topObj.AddComponent<RectMask2D>();
+
+        GameObject topGraphicObj = new GameObject("TopTicksGraphic");
+        topGraphicObj.transform.SetParent(topObj.transform, false);
+        RectTransform topGrt = topGraphicObj.AddComponent<RectTransform>();
+        topGrt.anchorMin = Vector2.zero;
+        topGrt.anchorMax = Vector2.one;
+        topGrt.offsetMin = Vector2.zero;
+        topGrt.offsetMax = Vector2.zero;
+        topEdgeRulerGraphic = topGraphicObj.AddComponent<SandboxEdgeRulerGraphic>();
+        topEdgeRulerGraphic.raycastTarget = false;
+
+        GameObject topLabelsObj = new GameObject("TopLabels");
+        topLabelsObj.transform.SetParent(topObj.transform, false);
+        topEdgeRulerLabelsRoot = topLabelsObj.AddComponent<RectTransform>();
+        topEdgeRulerLabelsRoot.anchorMin = Vector2.zero;
+        topEdgeRulerLabelsRoot.anchorMax = Vector2.one;
+        topEdgeRulerLabelsRoot.offsetMin = Vector2.zero;
+        topEdgeRulerLabelsRoot.offsetMax = Vector2.zero;
+
+        // 3. Left Vertical Edge Ruler Strip
+        GameObject leftObj = new GameObject("LeftEdgeRuler");
+        leftObj.transform.SetParent(edgeRulersRootObj.transform, false);
+        leftEdgeRulerRect = leftObj.AddComponent<RectTransform>();
+        leftEdgeRulerRect.anchorMin = new Vector2(0f, 0f);
+        leftEdgeRulerRect.anchorMax = new Vector2(0f, 1f);
+        leftEdgeRulerRect.pivot = new Vector2(0f, 0.5f);
+
+        Image leftBg = leftObj.AddComponent<Image>();
+        leftBg.color = stripBg;
+        leftBg.raycastTarget = false;
+        leftObj.AddComponent<RectMask2D>();
+
+        GameObject leftGraphicObj = new GameObject("LeftTicksGraphic");
+        leftGraphicObj.transform.SetParent(leftObj.transform, false);
+        RectTransform leftGrt = leftGraphicObj.AddComponent<RectTransform>();
+        leftGrt.anchorMin = Vector2.zero;
+        leftGrt.anchorMax = Vector2.one;
+        leftGrt.offsetMin = Vector2.zero;
+        leftGrt.offsetMax = Vector2.zero;
+        leftEdgeRulerGraphic = leftGraphicObj.AddComponent<SandboxEdgeRulerGraphic>();
+        leftEdgeRulerGraphic.raycastTarget = false;
+
+        GameObject leftLabelsObj = new GameObject("LeftLabels");
+        leftLabelsObj.transform.SetParent(leftObj.transform, false);
+        leftEdgeRulerLabelsRoot = leftLabelsObj.AddComponent<RectTransform>();
+        leftEdgeRulerLabelsRoot.anchorMin = Vector2.zero;
+        leftEdgeRulerLabelsRoot.anchorMax = Vector2.one;
+        leftEdgeRulerLabelsRoot.offsetMin = Vector2.zero;
+        leftEdgeRulerLabelsRoot.offsetMax = Vector2.zero;
+
+        edgeRulersRootObj.SetActive(config.ShowEdgeRulers);
+    }
+
+    private float GetEdgeRulerTopInset()
+    {
+        float barH = config.ShowIconLabels ? 110f : 84f;
+        bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
+        return hasSubRow ? (barH + 60f) : (barH + 12f);
+    }
+
+    private float GetEdgeRulerBottomInset()
+    {
+        float trayH = trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight;
+        return trayH + 10f;
+    }
+
+    private void UpdateEdgeRulersLayout()
+    {
+        if (edgeRulersRootObj == null) return;
+        edgeRulersRootObj.SetActive(config.ShowEdgeRulers);
+        if (!config.ShowEdgeRulers) return;
+
+        float topInset = GetEdgeRulerTopInset();
+        float bottomInset = GetEdgeRulerBottomInset();
+
+        if (edgeRulerCornerRect != null)
+        {
+            edgeRulerCornerRect.anchoredPosition = new Vector2(0f, -topInset);
+            edgeRulerCornerRect.sizeDelta = new Vector2(EdgeRulerThickness, EdgeRulerThickness);
+        }
+
+        if (topEdgeRulerRect != null)
+        {
+            topEdgeRulerRect.anchorMin = new Vector2(0f, 1f);
+            topEdgeRulerRect.anchorMax = new Vector2(1f, 1f);
+            topEdgeRulerRect.pivot = new Vector2(0.5f, 1f);
+            topEdgeRulerRect.offsetMin = new Vector2(EdgeRulerThickness, -(topInset + EdgeRulerThickness));
+            topEdgeRulerRect.offsetMax = new Vector2(0f, -topInset);
+        }
+
+        if (leftEdgeRulerRect != null)
+        {
+            leftEdgeRulerRect.anchorMin = new Vector2(0f, 0f);
+            leftEdgeRulerRect.anchorMax = new Vector2(0f, 1f);
+            leftEdgeRulerRect.pivot = new Vector2(0f, 0.5f);
+            leftEdgeRulerRect.offsetMin = new Vector2(0f, bottomInset);
+            leftEdgeRulerRect.offsetMax = new Vector2(EdgeRulerThickness, -(topInset + EdgeRulerThickness));
+        }
+
+        edgeRulersDirty = true;
+    }
+
+    private void UpdateEdgeRulers(bool force)
+    {
+        if (edgeRulersRootObj == null || tableViewport == null) return;
+        if (!config.ShowEdgeRulers)
+        {
+            if (edgeRulersRootObj.activeSelf) edgeRulersRootObj.SetActive(false);
+            return;
+        }
+        if (!edgeRulersRootObj.activeSelf)
+        {
+            edgeRulersRootObj.SetActive(true);
+            UpdateEdgeRulersLayout();
+        }
+
+        Rect vpRect = tableViewport.rect;
+        if (vpRect.width < 20f || vpRect.height < 20f) return;
+
+        float topInset = GetEdgeRulerTopInset();
+        float bottomInset = GetEdgeRulerBottomInset();
+
+        bool hasGuide = TryComputeActiveEdgeRulerGuide(out Vector4 guideX, out Vector4 guideY, out bool emphasis);
+
+        bool changed = force || edgeRulersDirty ||
+                       Mathf.Abs(currentZoom - lastRulerZoom) > 0.0004f ||
+                       (currentPan - lastRulerPan).sqrMagnitude > 0.01f ||
+                       (vpRect.size - lastRulerVpSize).sqrMagnitude > 0.25f ||
+                       Mathf.Abs(topInset - lastRulerTopInset) > 0.25f ||
+                       Mathf.Abs(bottomInset - lastRulerBottomInset) > 0.25f ||
+                       config.RulerUnitMode != lastRulerUnitMode ||
+                       hasGuide != lastRulerHasGuide ||
+                       emphasis != lastRulerGuideEmphasis ||
+                       (hasGuide && ((guideX - lastRulerGuideX).sqrMagnitude > 0.04f || (guideY - lastRulerGuideY).sqrMagnitude > 0.04f));
+
+        if (!changed) return;
+
+        edgeRulersDirty = false;
+        lastRulerZoom = currentZoom;
+        lastRulerPan = currentPan;
+        lastRulerVpSize = vpRect.size;
+        lastRulerTopInset = topInset;
+        lastRulerBottomInset = bottomInset;
+        lastRulerUnitMode = config.RulerUnitMode;
+        lastRulerHasGuide = hasGuide;
+        lastRulerGuideEmphasis = emphasis;
+        lastRulerGuideX = guideX;
+        lastRulerGuideY = guideY;
+
+        float zoom = Mathf.Max(0.05f, currentZoom);
+
+        // Top Horizontal Strip mapping: localX = (currentPan.x + bx * zoom) - (vpRect.xMin + EdgeRulerThickness)
+        float topStartVpX = vpRect.xMin + EdgeRulerThickness;
+        float topStripW = Mathf.Max(1f, vpRect.xMax - topStartVpX);
+        float topOriginLocalX = currentPan.x - topStartVpX;
+
+        if (topEdgeRulerGraphic != null)
+        {
+            Vector4 topGuideLocal = hasGuide
+                ? new Vector4(
+                    topOriginLocalX + guideX.x * zoom,
+                    topOriginLocalX + guideX.y * zoom,
+                    topOriginLocalX + guideX.z * zoom,
+                    guideX.w)
+                : Vector4.zero;
+            topEdgeRulerGraphic.Configure(
+                vertical: false,
+                originLocalOffset: topOriginLocalX,
+                pixelsPerTileUnit: TileUnitSize * zoom,
+                hasGuide: hasGuide,
+                guidePrimaryLocal: topGuideLocal.x,
+                guideSecondaryLocal: topGuideLocal.y,
+                guideSpanMinLocal: Mathf.Min(topGuideLocal.x, topGuideLocal.y),
+                guideSpanMaxLocal: Mathf.Max(topGuideLocal.x, topGuideLocal.y),
+                guideHasSpan: topGuideLocal.w > 0.5f,
+                guideEmphasis: emphasis,
+                goldColor: GoldAccent,
+                guideColor: GhostCyan);
+        }
+
+        UpdateEdgeRulerLabels(
+            isVertical: false,
+            stripLength: topStripW,
+            originLocalOffset: topOriginLocalX,
+            pixelsPerTileUnit: TileUnitSize * zoom,
+            labelsRoot: topEdgeRulerLabelsRoot,
+            pool: topEdgeRulerLabels);
+
+        // Left Vertical Strip mapping: localY = (currentPan.y + by * zoom) - (vpRect.yMin + bottomInset)
+        float leftStartVpY = vpRect.yMin + bottomInset;
+        float leftEndVpY = vpRect.yMax - topInset - EdgeRulerThickness;
+        float leftStripH = Mathf.Max(1f, leftEndVpY - leftStartVpY);
+        float leftOriginLocalY = currentPan.y - leftStartVpY;
+
+        if (leftEdgeRulerGraphic != null)
+        {
+            Vector4 leftGuideLocal = hasGuide
+                ? new Vector4(
+                    leftOriginLocalY + guideY.x * zoom,
+                    leftOriginLocalY + guideY.y * zoom,
+                    leftOriginLocalY + guideY.z * zoom,
+                    guideY.w)
+                : Vector4.zero;
+            leftEdgeRulerGraphic.Configure(
+                vertical: true,
+                originLocalOffset: leftOriginLocalY,
+                pixelsPerTileUnit: TileUnitSize * zoom,
+                hasGuide: hasGuide,
+                guidePrimaryLocal: leftGuideLocal.x,
+                guideSecondaryLocal: leftGuideLocal.y,
+                guideSpanMinLocal: Mathf.Min(leftGuideLocal.x, leftGuideLocal.y),
+                guideSpanMaxLocal: Mathf.Max(leftGuideLocal.x, leftGuideLocal.y),
+                guideHasSpan: leftGuideLocal.w > 0.5f,
+                guideEmphasis: emphasis,
+                goldColor: GoldAccent,
+                guideColor: GhostCyan);
+        }
+
+        UpdateEdgeRulerLabels(
+            isVertical: true,
+            stripLength: leftStripH,
+            originLocalOffset: leftOriginLocalY,
+            pixelsPerTileUnit: TileUnitSize * zoom,
+            labelsRoot: leftEdgeRulerLabelsRoot,
+            pool: leftEdgeRulerLabels);
+    }
+
+    private void UpdateEdgeRulerLabels(
+        bool isVertical,
+        float stripLength,
+        float originLocalOffset,
+        float pixelsPerTileUnit,
+        RectTransform labelsRoot,
+        List<TMP_Text> pool)
+    {
+        if (labelsRoot == null || pixelsPerTileUnit < 1f) return;
+
+        bool gridUnits = config.RulerUnitMode == SandboxRulerUnitMode.GridUnits;
+
+        // Pick a clean label step (0.5, 1, 2, or 5 tiles) so numeric labels never collide
+        float labelStepTiles;
+        float minSpacingPx = gridUnits ? 58f : 44f;
+        if (pixelsPerTileUnit * 0.5f >= minSpacingPx + 24f) labelStepTiles = 0.5f;
+        else if (pixelsPerTileUnit >= minSpacingPx) labelStepTiles = 1f;
+        else if (pixelsPerTileUnit * 2f >= minSpacingPx) labelStepTiles = 2f;
+        else labelStepTiles = 5f;
+
+        float minTile = -originLocalOffset / pixelsPerTileUnit;
+        float maxTile = (stripLength - originLocalOffset) / pixelsPerTileUnit;
+
+        int firstIdx = Mathf.FloorToInt(minTile / labelStepTiles) - 1;
+        int lastIdx = Mathf.CeilToInt(maxTile / labelStepTiles) + 1;
+
+        int usedCount = 0;
+        const int maxLabelsPerAxis = 64;
+
+        for (int idx = firstIdx; idx <= lastIdx && usedCount < maxLabelsPerAxis; idx++)
+        {
+            float tileVal = idx * labelStepTiles;
+            float localPos = originLocalOffset + tileVal * pixelsPerTileUnit;
+            if (localPos < -24f || localPos > stripLength + 24f) continue;
+
+            TMP_Text lbl = AcquireEdgeRulerLabel(labelsRoot, pool, usedCount, isVertical);
+            usedCount++;
+
+            bool isOrigin = idx == 0;
+            bool isHalf = Mathf.Abs(tileVal - Mathf.Round(tileVal)) > 0.01f;
+
+            if (gridUnits)
+            {
+                int rawUnits = Mathf.RoundToInt(tileVal * TileUnitSize);
+                lbl.text = rawUnits.ToString();
+            }
+            else
+            {
+                lbl.text = isHalf ? $"{tileVal:0.0}" : $"{Mathf.RoundToInt(tileVal)}";
+            }
+
+            lbl.color = isOrigin ? Color.white : (isHalf ? MutedTextCol : GoldAccent);
+            lbl.fontStyle = isOrigin ? FontStyles.Bold : (isHalf ? FontStyles.Normal : FontStyles.Bold);
+
+            RectTransform rt = lbl.rectTransform;
+            if (isVertical)
+            {
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.zero;
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.anchoredPosition = new Vector2(10.5f, localPos);
+                rt.localRotation = Quaternion.Euler(0f, 0f, 90f);
+            }
+            else
+            {
+                rt.anchorMin = new Vector2(0f, 1f);
+                rt.anchorMax = new Vector2(0f, 1f);
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.anchoredPosition = new Vector2(localPos, -10.5f);
+                rt.localRotation = Quaternion.identity;
+            }
+        }
+
+        for (int i = usedCount; i < pool.Count; i++)
+        {
+            if (pool[i] != null && pool[i].gameObject.activeSelf)
+            {
+                pool[i].gameObject.SetActive(false);
+            }
+        }
+    }
+
+    private TMP_Text AcquireEdgeRulerLabel(RectTransform parent, List<TMP_Text> pool, int index, bool isVertical)
+    {
+        while (pool.Count <= index)
+        {
+            TMP_Text lbl = CreateText(
+                parent,
+                isVertical ? $"VLbl_{pool.Count}" : $"HLbl_{pool.Count}",
+                "",
+                12,
+                FontStyles.Bold,
+                GoldAccent,
+                Vector2.zero,
+                new Vector2(56f, 18f));
+            lbl.alignment = TextAlignmentOptions.Center;
+            lbl.enableWordWrapping = false;
+            lbl.enableAutoSizing = true;
+            lbl.fontSizeMin = 9f;
+            lbl.fontSizeMax = 12f;
+            lbl.raycastTarget = false;
+            pool.Add(lbl);
+        }
+
+        TMP_Text item = pool[index];
+        if (!item.gameObject.activeSelf) item.gameObject.SetActive(true);
+        return item;
+    }
+
+    private bool TryComputeActiveEdgeRulerGuide(out Vector4 guideX, out Vector4 guideY, out bool emphasis)
+    {
+        // Format: (primaryBoardCoord, secondaryBoardCoord, centerBoardCoord, hasSpanFlag)
+        if (hasActiveTileDragGuide)
+        {
+            float x0 = activeTileDragGuideCenter.x - activeTileDragGuideHalfExtents.x;
+            float x1 = activeTileDragGuideCenter.x + activeTileDragGuideHalfExtents.x;
+            float y0 = activeTileDragGuideCenter.y - activeTileDragGuideHalfExtents.y;
+            float y1 = activeTileDragGuideCenter.y + activeTileDragGuideHalfExtents.y;
+            guideX = new Vector4(x0, x1, activeTileDragGuideCenter.x, 1f);
+            guideY = new Vector4(y0, y1, activeTileDragGuideCenter.y, 1f);
+            emphasis = true;
+            return true;
+        }
+
+        if (pocketRulerState != null && pocketRulerState.IsVisible)
+        {
+            Vector2 p0 = pocketRulerState.Position;
+            Vector2 dir = GetPocketRulerDirection(pocketRulerState.AngleDegrees);
+            Vector2 p1 = p0 + dir * (pocketRulerState.LengthTiles * TileUnitSize);
+            bool spanX = Mathf.Abs(p1.x - p0.x) > 2f;
+            bool spanY = Mathf.Abs(p1.y - p0.y) > 2f;
+            guideX = new Vector4(p0.x, p1.x, (p0.x + p1.x) * 0.5f, spanX ? 1f : 0f);
+            guideY = new Vector4(p0.y, p1.y, (p0.y + p1.y) * 0.5f, spanY ? 1f : 0f);
+            emphasis = isDraggingPocketRuler || isResizingPocketRuler || isRotatingPocketRuler;
+            return true;
+        }
+
+        guideX = Vector4.zero;
+        guideY = Vector4.zero;
+        emphasis = false;
+        return false;
+    }
+
+    private Vector2 ComputeTileHalfExtents(float angleDegrees, float tileScale)
+    {
+        float effectiveScale = Mathf.Max(0.2f, tileScale * config.GlobalTileScale);
+        float w = BaseTileW * effectiveScale;
+        float h = BaseTileH * effectiveScale;
+        float rad = angleDegrees * Mathf.Deg2Rad;
+        float absCos = Mathf.Abs(Mathf.Cos(rad));
+        float absSin = Mathf.Abs(Mathf.Sin(rad));
+        return new Vector2(0.5f * (w * absCos + h * absSin), 0.5f * (w * absSin + h * absCos));
+    }
+
+    private void SetActiveTileDragGuide(Vector2 boardCenter, float angleDegrees, float tileScale)
+    {
+        hasActiveTileDragGuide = true;
+        activeTileDragGuideCenter = boardCenter;
+        activeTileDragGuideHalfExtents = ComputeTileHalfExtents(angleDegrees, tileScale);
+        edgeRulersDirty = true;
+    }
+
+    private void SetActiveBoundsDragGuide(Vector2 boardCenter, Vector2 halfExtents)
+    {
+        hasActiveTileDragGuide = true;
+        activeTileDragGuideCenter = boardCenter;
+        activeTileDragGuideHalfExtents = halfExtents;
+        edgeRulersDirty = true;
+    }
+
+    private void ClearActiveTileDragGuide()
+    {
+        if (!hasActiveTileDragGuide) return;
+        hasActiveTileDragGuide = false;
+        edgeRulersDirty = true;
+    }
+
+    // ==================== DRAGGABLE & ROTATABLE BOARD-SPACE POCKET RULER ====================
+
+    private void BuildPocketRulerVisual()
+    {
+        pocketRulerRootObj = new GameObject("SandboxPocketRuler");
+        pocketRulerRootObj.transform.SetParent(pocketRulerLayer, false);
+        pocketRulerRect = pocketRulerRootObj.AddComponent<RectTransform>();
+        pocketRulerRect.anchorMin = new Vector2(0.5f, 0.5f);
+        pocketRulerRect.anchorMax = new Vector2(0.5f, 0.5f);
+        pocketRulerRect.pivot = new Vector2(0f, 0.5f);
+        pocketRulerRect.anchoredPosition = Vector2.zero;
+        pocketRulerRect.sizeDelta = new Vector2(SandboxPocketRulerData.DefaultLengthTiles * TileUnitSize, PocketRulerBodyHeight);
+
+        // 1. Translucent Dark-Navy Straightedge Body (Draggable to move)
+        GameObject bodyObj = new GameObject("PocketRulerBody");
+        bodyObj.transform.SetParent(pocketRulerRootObj.transform, false);
+        pocketRulerBodyRect = bodyObj.AddComponent<RectTransform>();
+        pocketRulerBodyRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerBodyRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerBodyRect.pivot = new Vector2(0f, 0.5f);
+        pocketRulerBodyRect.anchoredPosition = Vector2.zero;
+        pocketRulerBodyRect.sizeDelta = new Vector2(SandboxPocketRulerData.DefaultLengthTiles * TileUnitSize, PocketRulerBodyHeight);
+
+        pocketRulerBodyBg = bodyObj.AddComponent<Image>();
+        pocketRulerBodyBg.sprite = RoatanVisualAssets.RoundedCardSprite;
+        pocketRulerBodyBg.type = Image.Type.Sliced;
+        pocketRulerBodyBg.color = new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.80f);
+        pocketRulerBodyBg.raycastTarget = true;
+
+        pocketRulerBodyOutline = CreateOutline(bodyObj.transform, GoldAccent);
+        pocketRulerBodyOutline.raycastTarget = false;
+
+        SandboxPocketRulerBodyHandler bodyHandler = bodyObj.AddComponent<SandboxPocketRulerBodyHandler>();
+        bodyHandler.Bind(this);
+
+        // Procedural Vector Graduation Marks Graphic
+        GameObject gradObj = new GameObject("PocketRulerGraduations");
+        gradObj.transform.SetParent(bodyObj.transform, false);
+        RectTransform gradRt = gradObj.AddComponent<RectTransform>();
+        gradRt.anchorMin = Vector2.zero;
+        gradRt.anchorMax = Vector2.one;
+        gradRt.offsetMin = Vector2.zero;
+        gradRt.offsetMax = Vector2.zero;
+        pocketRulerGraphic = gradObj.AddComponent<SandboxPocketRulerGraphic>();
+        pocketRulerGraphic.raycastTarget = false;
+
+        // Tick Labels Layer
+        GameObject labelsObj = new GameObject("PocketRulerTickLabels");
+        labelsObj.transform.SetParent(bodyObj.transform, false);
+        pocketRulerLabelsRoot = labelsObj.AddComponent<RectTransform>();
+        pocketRulerLabelsRoot.anchorMin = Vector2.zero;
+        pocketRulerLabelsRoot.anchorMax = Vector2.one;
+        pocketRulerLabelsRoot.offsetMin = Vector2.zero;
+        pocketRulerLabelsRoot.offsetMax = Vector2.zero;
+
+        // 2. Quick-Flip 0° / 90° Button at the 0-origin end
+        Button flipBtn = CreatePillButton(pocketRulerRootObj.transform, "BtnPocketQuickFlip", "", NavyPanelDark, new Vector2(-46f, 0f), new Vector2(68f, 54f), 16, OnPocketRulerQuickFlipClicked);
+        pocketRulerFlipBtnRect = flipBtn.GetComponent<RectTransform>();
+        pocketRulerFlipBtnRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerFlipBtnRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerFlipBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        pocketRulerFlipBtnRect.anchoredPosition = new Vector2(-44f, 0f);
+        CreateOutline(flipBtn.transform, GoldAccent);
+
+        pocketRulerFlipBtnLabel = CreateText(flipBtn.transform, "FlipLbl", "0°/90°", 16, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(62f, 44f));
+        pocketRulerFlipBtnLabel.enableWordWrapping = false;
+        pocketRulerFlipBtnLabel.enableAutoSizing = true;
+        pocketRulerFlipBtnLabel.fontSizeMin = 11f;
+        pocketRulerFlipBtnLabel.fontSizeMax = 16f;
+        pocketRulerFlipBtnLabel.raycastTarget = false;
+
+        // 3. Resize / Extend End-Cap Grip at the far end (2..16 tiles)
+        GameObject gripObj = CreateRoundedCard(pocketRulerRootObj.transform, "PocketRulerResizeGrip", NavyButtonFill, Vector2.zero, new Vector2(46f, PocketRulerBodyHeight + 6f));
+        pocketRulerResizeGripRect = gripObj.GetComponent<RectTransform>();
+        pocketRulerResizeGripRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerResizeGripRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerResizeGripRect.pivot = new Vector2(0.5f, 0.5f);
+        pocketRulerResizeGripBg = gripObj.GetComponent<Image>();
+        pocketRulerResizeGripBg.raycastTarget = true;
+        pocketRulerResizeGripOutline = CreateOutline(gripObj.transform, GoldAccent);
+
+        // Tactile triple vertical grip bars on the extend handle
+        for (int i = -1; i <= 1; i++)
+        {
+            GameObject bar = new GameObject($"GripBar_{i + 1}");
+            bar.transform.SetParent(gripObj.transform, false);
+            RectTransform brt = bar.AddComponent<RectTransform>();
+            brt.anchorMin = new Vector2(0.5f, 0.5f);
+            brt.anchorMax = new Vector2(0.5f, 0.5f);
+            brt.pivot = new Vector2(0.5f, 0.5f);
+            brt.anchoredPosition = new Vector2(i * 7f, 0f);
+            brt.sizeDelta = new Vector2(2.6f, 34f);
+            Image bImg = bar.AddComponent<Image>();
+            bImg.color = GoldAccent;
+            bImg.raycastTarget = false;
+        }
+
+        SandboxPocketRulerResizeHandler resizeHandler = gripObj.AddComponent<SandboxPocketRulerResizeHandler>();
+        resizeHandler.Bind(this);
+
+        // 4. Free Angle Rotate Handle extending beyond the end cap
+        GameObject stemObj = new GameObject("PocketRulerRotateStem");
+        stemObj.transform.SetParent(pocketRulerRootObj.transform, false);
+        pocketRulerRotateStemRect = stemObj.AddComponent<RectTransform>();
+        pocketRulerRotateStemRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerRotateStemRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerRotateStemRect.pivot = new Vector2(0f, 0.5f);
+        pocketRulerRotateStemRect.sizeDelta = new Vector2(42f, 4f);
+        Image stemImg = stemObj.AddComponent<Image>();
+        stemImg.color = GoldAccent;
+        stemImg.raycastTarget = false;
+
+        GameObject rotObj = new GameObject("PocketRulerRotateHandle");
+        rotObj.transform.SetParent(pocketRulerRootObj.transform, false);
+        pocketRulerRotateHandleRect = rotObj.AddComponent<RectTransform>();
+        pocketRulerRotateHandleRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerRotateHandleRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerRotateHandleRect.pivot = new Vector2(0.5f, 0.5f);
+        pocketRulerRotateHandleRect.sizeDelta = new Vector2(54f, 54f);
+
+        pocketRulerRotateHandleBg = rotObj.AddComponent<Image>();
+        pocketRulerRotateHandleBg.sprite = RoatanVisualAssets.CircleSprite;
+        pocketRulerRotateHandleBg.color = NavyPanelDark;
+        pocketRulerRotateHandleBg.raycastTarget = true;
+
+        GameObject rotOutlineObj = new GameObject("RotateRing");
+        rotOutlineObj.transform.SetParent(rotObj.transform, false);
+        RectTransform rotOutRt = rotOutlineObj.AddComponent<RectTransform>();
+        rotOutRt.anchorMin = Vector2.zero;
+        rotOutRt.anchorMax = Vector2.one;
+        rotOutRt.offsetMin = Vector2.zero;
+        rotOutRt.offsetMax = Vector2.zero;
+        pocketRulerRotateHandleOutline = rotOutlineObj.AddComponent<Image>();
+        pocketRulerRotateHandleOutline.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        pocketRulerRotateHandleOutline.color = GoldAccent;
+        pocketRulerRotateHandleOutline.raycastTarget = false;
+
+        CreateIcon(rotObj.transform, "RotateIcon", RoatanVisualAssets.IconRotateCwSprite, GoldAccent, Vector2.zero, new Vector2(28f, 28f));
+
+        SandboxPocketRulerRotateHandler rotateHandler = rotObj.AddComponent<SandboxPocketRulerRotateHandler>();
+        rotateHandler.Bind(this);
+
+        // 5. Floating Live Span Readout Badge (always upright above ruler midpoint)
+        GameObject badgeObj = CreateRoundedCard(pocketRulerRootObj.transform, "PocketRulerSpanBadge", new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.95f), Vector2.zero, new Vector2(268f, 40f));
+        pocketRulerReadoutBadgeRect = badgeObj.GetComponent<RectTransform>();
+        pocketRulerReadoutBadgeRect.anchorMin = new Vector2(0f, 0.5f);
+        pocketRulerReadoutBadgeRect.anchorMax = new Vector2(0f, 0.5f);
+        pocketRulerReadoutBadgeRect.pivot = new Vector2(0.5f, 0.5f);
+        badgeObj.GetComponent<Image>().raycastTarget = false;
+        CreateOutline(badgeObj.transform, GoldAccent);
+
+        pocketRulerReadoutLabel = CreateText(badgeObj.transform, "SpanText", "Span: 4.00× tiles  •  0°", 18, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(252f, 34f));
+        pocketRulerReadoutLabel.enableWordWrapping = false;
+        pocketRulerReadoutLabel.enableAutoSizing = true;
+        pocketRulerReadoutLabel.fontSizeMin = 12f;
+        pocketRulerReadoutLabel.fontSizeMax = 18f;
+        pocketRulerReadoutLabel.raycastTarget = false;
+
+        pocketRulerRootObj.SetActive(false);
+    }
+
+    private void SyncPocketRulerVisual(bool force)
+    {
+        if (pocketRulerRootObj == null || pocketRulerState == null) return;
+        pocketRulerState.Sanitize();
+
+        bool visible = pocketRulerState.IsVisible;
+        if (pocketRulerRootObj.activeSelf != visible)
+        {
+            pocketRulerRootObj.SetActive(visible);
+        }
+        if (pocketRulerCanvasGroup != null)
+        {
+            pocketRulerCanvasGroup.blocksRaycasts = visible && !drawMode;
+            pocketRulerCanvasGroup.interactable = visible && !drawMode;
+        }
+        if (!visible) return;
+
+        float lengthPx = pocketRulerState.LengthTiles * TileUnitSize;
+        float angle = pocketRulerState.AngleDegrees;
+
+        pocketRulerRect.anchoredPosition = pocketRulerState.Position;
+        pocketRulerRect.localRotation = Quaternion.Euler(0f, 0f, angle);
+        pocketRulerRect.sizeDelta = new Vector2(lengthPx, PocketRulerBodyHeight);
+
+        if (pocketRulerBodyRect != null)
+        {
+            pocketRulerBodyRect.sizeDelta = new Vector2(lengthPx, PocketRulerBodyHeight);
+        }
+
+        if (pocketRulerBodyBg != null)
+        {
+            pocketRulerBodyBg.color = isDraggingPocketRuler
+                ? new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.88f)
+                : new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.78f);
+        }
+        if (pocketRulerBodyOutline != null)
+        {
+            pocketRulerBodyOutline.color = (isDraggingPocketRuler || isResizingPocketRuler || isRotatingPocketRuler)
+                ? Color.white
+                : GoldAccent;
+        }
+
+        if (pocketRulerGraphic != null)
+        {
+            pocketRulerGraphic.Configure(pocketRulerState.LengthTiles, TileUnitSize, GoldAccent);
+        }
+
+        UpdatePocketRulerTickLabels(lengthPx, angle);
+
+        if (pocketRulerReadoutLabel != null)
+        {
+            pocketRulerReadoutLabel.text = FormatPocketRulerSpanText(pocketRulerState.LengthTiles, angle, config.RulerUnitMode);
+        }
+
+        if (pocketRulerResizeGripBg != null && pocketRulerResizeGripOutline != null)
+        {
+            pocketRulerResizeGripBg.color = isResizingPocketRuler ? ActiveGoldFill : NavyButtonFill;
+            pocketRulerResizeGripOutline.color = isResizingPocketRuler ? Color.white : GoldAccent;
+        }
+        if (pocketRulerRotateHandleBg != null && pocketRulerRotateHandleOutline != null)
+        {
+            pocketRulerRotateHandleBg.color = isRotatingPocketRuler ? ActiveGoldFill : NavyPanelDark;
+            pocketRulerRotateHandleOutline.color = isRotatingPocketRuler ? Color.white : GoldAccent;
+        }
+
+        if (force) lastPocketRulerHandleZoom = -1f;
+        UpdatePocketRulerZoomAdaptiveHandles();
+    }
+
+    private void UpdatePocketRulerZoomAdaptiveHandles()
+    {
+        if (pocketRulerRootObj == null || !pocketRulerRootObj.activeSelf || pocketRulerState == null) return;
+
+        float zoom = Mathf.Max(0.25f, currentZoom);
+        if (Mathf.Abs(zoom - lastPocketRulerHandleZoom) < 0.002f && !isResizingPocketRuler && !isRotatingPocketRuler) return;
+        lastPocketRulerHandleZoom = zoom;
+
+        float lengthPx = pocketRulerState.LengthTiles * TileUnitSize;
+        float angle = pocketRulerState.AngleDegrees;
+        float uiScale = Mathf.Clamp(1f / zoom, 0.72f, 1.90f);
+
+        if (pocketRulerFlipBtnRect != null)
+        {
+            pocketRulerFlipBtnRect.localScale = Vector3.one * uiScale;
+            pocketRulerFlipBtnRect.anchoredPosition = new Vector2(-(36f * uiScale + 8f), 0f);
+            if (pocketRulerFlipBtnLabel != null)
+            {
+                pocketRulerFlipBtnLabel.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -angle);
+            }
+        }
+
+        if (pocketRulerResizeGripRect != null)
+        {
+            float gripScale = Mathf.Clamp(1f / zoom, 0.85f, 1.65f);
+            pocketRulerResizeGripRect.localScale = new Vector3(gripScale, Mathf.Max(1f, gripScale * 0.9f), 1f);
+            pocketRulerResizeGripRect.anchoredPosition = new Vector2(lengthPx + 18f * gripScale, 0f);
+        }
+
+        float gripRightEdge = lengthPx + 41f * Mathf.Clamp(1f / zoom, 0.85f, 1.65f);
+        float stemLen = 28f * uiScale;
+
+        if (pocketRulerRotateStemRect != null)
+        {
+            pocketRulerRotateStemRect.anchoredPosition = new Vector2(gripRightEdge, 0f);
+            pocketRulerRotateStemRect.sizeDelta = new Vector2(stemLen, Mathf.Max(3.5f, 3.5f * uiScale));
+        }
+
+        if (pocketRulerRotateHandleRect != null)
+        {
+            pocketRulerRotateHandleRect.localScale = Vector3.one * uiScale;
+            pocketRulerRotateHandleRect.anchoredPosition = new Vector2(gripRightEdge + stemLen + 24f * uiScale, 0f);
+        }
+
+        if (pocketRulerReadoutBadgeRect != null)
+        {
+            pocketRulerReadoutBadgeRect.localScale = Vector3.one * uiScale;
+            pocketRulerReadoutBadgeRect.localRotation = Quaternion.Euler(0f, 0f, -angle);
+            float badgeOffsetY = PocketRulerBodyHeight * 0.5f + 34f * uiScale;
+            pocketRulerReadoutBadgeRect.anchoredPosition = new Vector2(lengthPx * 0.5f, badgeOffsetY);
+        }
+    }
+
+    private void UpdatePocketRulerTickLabels(float lengthPx, float angleDegrees)
+    {
+        if (pocketRulerLabelsRoot == null || pocketRulerState == null) return;
+
+        bool gridUnits = config.RulerUnitMode == SandboxRulerUnitMode.GridUnits;
+        int maxWholeTiles = Mathf.FloorToInt(pocketRulerState.LengthTiles + 0.001f);
+        bool flipTextUpright = angleDegrees > 90f && angleDegrees <= 270f;
+        Quaternion textRot = flipTextUpright ? Quaternion.Euler(0f, 0f, 180f) : Quaternion.identity;
+
+        int usedCount = 0;
+        for (int i = 0; i <= maxWholeTiles; i++)
+        {
+            float x = i * TileUnitSize;
+            if (x > lengthPx + 0.5f) break;
+
+            // Keep 0 and end labels comfortably inside the straightedge border
+            float drawX = x;
+            if (i == 0) drawX += 14f;
+            else if (Mathf.Abs(lengthPx - x) < 18f) drawX -= 14f;
+
+            while (pocketRulerLabels.Count <= usedCount)
+            {
+                TMP_Text created = CreateText(
+                    pocketRulerLabelsRoot,
+                    $"PRLbl_{pocketRulerLabels.Count}",
+                    "",
+                    16,
+                    FontStyles.Bold,
+                    GoldAccent,
+                    Vector2.zero,
+                    new Vector2(64f, 24f));
+                created.alignment = TextAlignmentOptions.Center;
+                created.enableWordWrapping = false;
+                created.enableAutoSizing = true;
+                created.fontSizeMin = 11f;
+                created.fontSizeMax = 16f;
+                created.raycastTarget = false;
+                pocketRulerLabels.Add(created);
+            }
+
+            TMP_Text lbl = pocketRulerLabels[usedCount];
+            usedCount++;
+            if (!lbl.gameObject.activeSelf) lbl.gameObject.SetActive(true);
+
+            lbl.text = gridUnits ? $"{Mathf.RoundToInt(i * TileUnitSize)}" : $"{i}";
+            lbl.color = i == 0 ? Color.white : GoldAccent;
+
+            RectTransform rt = lbl.rectTransform;
+            rt.anchorMin = new Vector2(0f, 0.5f);
+            rt.anchorMax = new Vector2(0f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = new Vector2(drawX, -2f);
+            rt.localRotation = textRot;
+        }
+
+        for (int i = usedCount; i < pocketRulerLabels.Count; i++)
+        {
+            if (pocketRulerLabels[i] != null && pocketRulerLabels[i].gameObject.activeSelf)
+            {
+                pocketRulerLabels[i].gameObject.SetActive(false);
+            }
+        }
+    }
+
+    private static Vector2 GetPocketRulerDirection(float angleDegrees)
+    {
+        float rad = angleDegrees * Mathf.Deg2Rad;
+        return new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
+    }
+
+    private static string FormatPocketRulerSpanText(float lengthTiles, float angleDegrees, SandboxRulerUnitMode unitMode)
+    {
+        int roundedAngle = Mathf.RoundToInt(SandboxTileData.NormalizeAngle(angleDegrees)) % 360;
+        if (unitMode == SandboxRulerUnitMode.GridUnits)
+        {
+            int rawUnits = Mathf.RoundToInt(lengthTiles * TileUnitSize);
+            return $"Span: {rawUnits} u  •  {roundedAngle}°";
+        }
+
+        bool cleanTenth = lengthTiles >= 10f && Mathf.Abs(lengthTiles * 10f - Mathf.Round(lengthTiles * 10f)) < 0.01f;
+        string tilesStr = cleanTenth ? $"{lengthTiles:0.0}×" : $"{lengthTiles:0.00}×";
+        return $"Span: {tilesStr} tiles  •  {roundedAngle}°";
+    }
+
+    private void BringPocketRulerIntoViewportIfOffscreen()
+    {
+        if (pocketRulerState == null || tableViewport == null) return;
+        Vector2 dir = GetPocketRulerDirection(pocketRulerState.AngleDegrees);
+        float lenPx = pocketRulerState.LengthTiles * TileUnitSize;
+        Vector2 midpointBoard = pocketRulerState.Position + dir * (lenPx * 0.5f);
+
+        Vector2 midpointVp = currentPan + midpointBoard * currentZoom;
+        Rect vpRect = tableViewport.rect;
+        float marginX = Mathf.Min(120f, vpRect.width * 0.15f);
+        float marginY = Mathf.Min(180f, vpRect.height * 0.18f);
+        bool onScreen = midpointVp.x >= vpRect.xMin + marginX &&
+                        midpointVp.x <= vpRect.xMax - marginX &&
+                        midpointVp.y >= vpRect.yMin + marginY &&
+                        midpointVp.y <= vpRect.yMax - marginY;
+
+        if (!onScreen)
+        {
+            Vector2 centerBoard = GetViewportCenterInBoardSpace();
+            Vector2 newOrigin = centerBoard - dir * (lenPx * 0.5f);
+            if (config.MagnetSnapEnabled)
+            {
+                newOrigin = SnapBoardPositionToQuarterTile(newOrigin);
+            }
+            pocketRulerState.Position = newOrigin;
+        }
+    }
+
+    private static Vector2 SnapBoardPositionToQuarterTile(Vector2 boardPos)
+    {
+        float step = SandboxPocketRulerData.SnapIncrementTiles * TileUnitSize;
+        return new Vector2(
+            Mathf.Round(boardPos.x / step) * step,
+            Mathf.Round(boardPos.y / step) * step);
+    }
+
+    private void OnPocketRulerQuickFlipClicked()
+    {
+        if (pocketRulerState == null) return;
+        RoatanSoundFX.Instance?.PlayTap();
+
+        float oldAngle = SandboxTileData.NormalizeAngle(pocketRulerState.AngleDegrees);
+        bool currentlyVertical = (oldAngle >= 45f && oldAngle < 135f) || (oldAngle >= 225f && oldAngle < 315f);
+        float newAngle = currentlyVertical ? 0f : 90f;
+
+        float lengthPx = pocketRulerState.LengthTiles * TileUnitSize;
+        Vector2 oldDir = GetPocketRulerDirection(oldAngle);
+        Vector2 midpoint = pocketRulerState.Position + oldDir * (lengthPx * 0.5f);
+        Vector2 newDir = GetPocketRulerDirection(newAngle);
+        Vector2 newOrigin = midpoint - newDir * (lengthPx * 0.5f);
+        if (config.MagnetSnapEnabled)
+        {
+            newOrigin = SnapBoardPositionToQuarterTile(newOrigin);
+        }
+
+        pocketRulerState.Position = newOrigin;
+        pocketRulerState.AngleDegrees = newAngle;
+        pocketRulerState.SaveToPrefs();
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+        UpdateEdgeRulers(force: false);
+    }
+
+    internal bool BeginPocketRulerBodyDrag(PointerEventData eventData, out Vector2 startRulerPos, out Vector2 pointerStartBoardPos)
+    {
+        startRulerPos = Vector2.zero;
+        pointerStartBoardPos = Vector2.zero;
+        if (pocketRulerState == null || !pocketRulerState.IsVisible || drawMode) return false;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out pointerStartBoardPos))
+        {
+            return false;
+        }
+        CloseSettingsPopover();
+        isDraggingPocketRuler = true;
+        startRulerPos = pocketRulerState.Position;
+        SyncPocketRulerVisual(force: false);
+        edgeRulersDirty = true;
+        return true;
+    }
+
+    internal void UpdatePocketRulerBodyDrag(Vector2 startRulerPos, Vector2 pointerStartBoardPos, PointerEventData eventData)
+    {
+        if (!isDraggingPocketRuler || pocketRulerState == null) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 currentBoardPt))
+        {
+            return;
+        }
+        Vector2 rawPos = startRulerPos + (currentBoardPt - pointerStartBoardPos);
+        pocketRulerState.Position = config.MagnetSnapEnabled ? SnapBoardPositionToQuarterTile(rawPos) : rawPos;
+        SyncPocketRulerVisual(force: false);
+        edgeRulersDirty = true;
+    }
+
+    internal void EndPocketRulerBodyDrag()
+    {
+        if (!isDraggingPocketRuler) return;
+        isDraggingPocketRuler = false;
+        pocketRulerState?.SaveToPrefs();
+        SyncPocketRulerVisual(force: false);
+        edgeRulersDirty = true;
+    }
+
+    internal bool BeginPocketRulerResize(PointerEventData eventData)
+    {
+        if (pocketRulerState == null || !pocketRulerState.IsVisible || drawMode) return false;
+        CloseSettingsPopover();
+        isResizingPocketRuler = true;
+        SyncPocketRulerVisual(force: false);
+        edgeRulersDirty = true;
+        return true;
+    }
+
+    internal void UpdatePocketRulerResize(PointerEventData eventData)
+    {
+        if (!isResizingPocketRuler || pocketRulerState == null) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 currentBoardPt))
+        {
+            return;
+        }
+        Vector2 dir = GetPocketRulerDirection(pocketRulerState.AngleDegrees);
+        float projectedPx = Vector2.Dot(currentBoardPt - pocketRulerState.Position, dir);
+        float rawTiles = projectedPx / TileUnitSize;
+        if (config.MagnetSnapEnabled)
+        {
+            rawTiles = Mathf.Round(rawTiles / SandboxPocketRulerData.SnapIncrementTiles) * SandboxPocketRulerData.SnapIncrementTiles;
+        }
+        else
+        {
+            rawTiles = Mathf.Round(rawTiles * 20f) / 20f;
+        }
+        pocketRulerState.LengthTiles = Mathf.Clamp(rawTiles, SandboxPocketRulerData.MinLengthTiles, SandboxPocketRulerData.MaxLengthTiles);
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+    }
+
+    internal void EndPocketRulerResize()
+    {
+        if (!isResizingPocketRuler) return;
+        isResizingPocketRuler = false;
+        pocketRulerState?.SaveToPrefs();
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+    }
+
+    internal bool BeginPocketRulerRotate(PointerEventData eventData)
+    {
+        if (pocketRulerState == null || !pocketRulerState.IsVisible || drawMode) return false;
+        CloseSettingsPopover();
+        isRotatingPocketRuler = true;
+        SyncPocketRulerVisual(force: false);
+        edgeRulersDirty = true;
+        return true;
+    }
+
+    internal void UpdatePocketRulerRotate(PointerEventData eventData)
+    {
+        if (!isRotatingPocketRuler || pocketRulerState == null) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 currentBoardPt))
+        {
+            return;
+        }
+        Vector2 delta = currentBoardPt - pocketRulerState.Position;
+        if (delta.sqrMagnitude < 16f) return;
+
+        float angle = SandboxTileData.NormalizeAngle(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg);
+        if (config.MagnetSnapEnabled)
+        {
+            float snapDeg = Mathf.Clamp(config.RotationSnapDegrees, 1f, 90f);
+            angle = SandboxTileData.NormalizeAngle(Mathf.Round(angle / snapDeg) * snapDeg);
+            // Magnetic detent onto exact cardinals (0°, 90°, 180°, 270°)
+            float nearestCardinal = Mathf.Round(angle / 90f) * 90f;
+            if (Mathf.Abs(Mathf.DeltaAngle(angle, nearestCardinal)) <= 3f)
+            {
+                angle = SandboxTileData.NormalizeAngle(nearestCardinal);
+            }
+        }
+
+        pocketRulerState.AngleDegrees = angle;
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+    }
+
+    internal void EndPocketRulerRotate()
+    {
+        if (!isRotatingPocketRuler) return;
+        isRotatingPocketRuler = false;
+        pocketRulerState?.SaveToPrefs();
+        SyncPocketRulerVisual(force: true);
+        edgeRulersDirty = true;
+    }
+
+    // ==================== RULER GRAPHIC & INPUT HELPER COMPONENTS ====================
+
+    /// <summary>
+    /// Procedural vector graduation renderer for the pinned top (X) and left (Y) Table Edge Rulers.
+    /// Draws major 1.0-tile ticks, 0.5/0.25 subdivisions, origin accent, and live crosshair guide ticks in a single mesh.
+    /// </summary>
+    private sealed class SandboxEdgeRulerGraphic : MaskableGraphic
+    {
+        private bool isVertical;
+        private float originLocalOffset;
+        private float pixelsPerTileUnit = TileUnitSize;
+        private bool hasGuide;
+        private float guidePrimaryLocal;
+        private float guideSecondaryLocal;
+        private float guideSpanMinLocal;
+        private float guideSpanMaxLocal;
+        private bool guideHasSpan;
+        private bool guideEmphasis;
+        private Color goldCol = GoldAccent;
+        private Color guideCol = GhostCyan;
+
+        public void Configure(
+            bool vertical,
+            float originLocalOffset,
+            float pixelsPerTileUnit,
+            bool hasGuide,
+            float guidePrimaryLocal,
+            float guideSecondaryLocal,
+            float guideSpanMinLocal,
+            float guideSpanMaxLocal,
+            bool guideHasSpan,
+            bool guideEmphasis,
+            Color goldColor,
+            Color guideColor)
+        {
+            isVertical = vertical;
+            this.originLocalOffset = originLocalOffset;
+            this.pixelsPerTileUnit = Mathf.Max(1f, pixelsPerTileUnit);
+            this.hasGuide = hasGuide;
+            this.guidePrimaryLocal = guidePrimaryLocal;
+            this.guideSecondaryLocal = guideSecondaryLocal;
+            this.guideSpanMinLocal = guideSpanMinLocal;
+            this.guideSpanMaxLocal = guideSpanMaxLocal;
+            this.guideHasSpan = guideHasSpan;
+            this.guideEmphasis = guideEmphasis;
+            goldCol = goldColor;
+            guideCol = guideColor;
+            SetVerticesDirty();
+        }
+
+        protected override void OnPopulateMesh(VertexHelper vh)
+        {
+            vh.Clear();
+            Rect r = rectTransform.rect;
+            if (r.width <= 1f || r.height <= 1f || pixelsPerTileUnit < 1f) return;
+
+            float stripLen = isVertical ? r.height : r.width;
+            float thickness = isVertical ? r.width : r.height;
+
+            // 1. Subtle crosshair guide span highlight band (behind ticks)
+            if (hasGuide && guideHasSpan)
+            {
+                float s0 = Mathf.Clamp(guideSpanMinLocal, 0f, stripLen);
+                float s1 = Mathf.Clamp(guideSpanMaxLocal, 0f, stripLen);
+                if (s1 - s0 > 1f)
+                {
+                    Color32 spanCol = guideEmphasis
+                        ? new Color(guideCol.r, guideCol.g, guideCol.b, 0.24f)
+                        : new Color(goldCol.r, goldCol.g, goldCol.b, 0.16f);
+                    if (isVertical)
+                    {
+                        AddRect(vh, r.xMax - 15f, r.yMin + s0, r.xMax, r.yMin + s1, spanCol);
+                    }
+                    else
+                    {
+                        AddRect(vh, r.xMin + s0, r.yMin, r.xMin + s1, r.yMin + 15f, spanCol);
+                    }
+                }
+            }
+
+            // 2. Crisp gold border line along the felt edge
+            Color32 borderCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.85f);
+            if (isVertical)
+            {
+                AddRect(vh, r.xMax - 1.5f, r.yMin, r.xMax, r.yMax, borderCol);
+            }
+            else
+            {
+                AddRect(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1.5f, borderCol);
+            }
+
+            // 3. Graduations anchored to board (0, 0): major 1.0, half 0.5, quarter 0.25
+            bool showQuarters = pixelsPerTileUnit * 0.25f >= 6f;
+            bool showHalves = pixelsPerTileUnit * 0.5f >= 8f;
+            int stepDivisions = showQuarters ? 4 : (showHalves ? 2 : 1);
+            float stepPx = pixelsPerTileUnit / stepDivisions;
+
+            int firstTick = Mathf.FloorToInt(-originLocalOffset / stepPx) - 1;
+            int lastTick = Mathf.CeilToInt((stripLen - originLocalOffset) / stepPx) + 1;
+            int maxTicks = 600;
+            if (lastTick - firstTick > maxTicks)
+            {
+                stepDivisions = 1;
+                stepPx = pixelsPerTileUnit;
+                firstTick = Mathf.FloorToInt(-originLocalOffset / stepPx) - 1;
+                lastTick = Mathf.CeilToInt((stripLen - originLocalOffset) / stepPx) + 1;
+            }
+
+            Color32 majorCol = goldCol;
+            Color32 halfCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.72f);
+            Color32 quarterCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.42f);
+            Color32 originCol = Color.white;
+
+            for (int t = firstTick; t <= lastTick; t++)
+            {
+                float pos = originLocalOffset + t * stepPx;
+                if (pos < -2f || pos > stripLen + 2f) continue;
+
+                int mod = ((t % stepDivisions) + stepDivisions) % stepDivisions;
+                bool isOrigin = t == 0;
+                bool isMajor = mod == 0;
+                bool isHalf = !isMajor && stepDivisions == 4 && mod == 2;
+
+                float tickLen;
+                float halfW;
+                Color32 col;
+                if (isOrigin)
+                {
+                    tickLen = thickness - 2f;
+                    halfW = 1.3f;
+                    col = originCol;
+                }
+                else if (isMajor)
+                {
+                    tickLen = 15f;
+                    halfW = 1.0f;
+                    col = majorCol;
+                }
+                else if (isHalf)
+                {
+                    tickLen = 10.5f;
+                    halfW = 0.8f;
+                    col = halfCol;
+                }
+                else
+                {
+                    tickLen = 6.5f;
+                    halfW = 0.6f;
+                    col = quarterCol;
+                }
+
+                if (isVertical)
+                {
+                    float y = r.yMin + pos;
+                    AddRect(vh, r.xMax - tickLen, y - halfW, r.xMax, y + halfW, col);
+                }
+                else
+                {
+                    float x = r.xMin + pos;
+                    AddRect(vh, x - halfW, r.yMin, x + halfW, r.yMin + tickLen, col);
+                }
+            }
+
+            // 4. Live Crosshair Guide Ticks (active dragged tile or pocket ruler position)
+            if (hasGuide)
+            {
+                Color32 markerCol = guideEmphasis
+                    ? (Color32)guideCol
+                    : (Color32)new Color(guideCol.r, guideCol.g, guideCol.b, 0.82f);
+
+                DrawGuideMarker(vh, r, stripLen, thickness, guidePrimaryLocal, markerCol, primary: true);
+                if (guideHasSpan && Mathf.Abs(guideSecondaryLocal - guidePrimaryLocal) > 2f)
+                {
+                    DrawGuideMarker(vh, r, stripLen, thickness, guideSecondaryLocal, markerCol, primary: false);
+                }
+            }
+        }
+
+        private void DrawGuideMarker(VertexHelper vh, Rect r, float stripLen, float thickness, float localPos, Color32 col, bool primary)
+        {
+            if (localPos < -8f || localPos > stripLen + 8f) return;
+
+            float lineHalfW = primary ? 1.3f : 1.0f;
+            float caretHalf = primary ? 5.5f : 4.2f;
+            float caretDepth = primary ? 7.5f : 6.0f;
+
+            if (isVertical)
+            {
+                float y = r.yMin + localPos;
+                AddRect(vh, r.xMin, y - lineHalfW, r.xMax, y + lineHalfW, col);
+                AddTriangle(
+                    vh,
+                    new Vector2(r.xMax, y),
+                    new Vector2(r.xMax - caretDepth, y + caretHalf),
+                    new Vector2(r.xMax - caretDepth, y - caretHalf),
+                    col);
+            }
+            else
+            {
+                float x = r.xMin + localPos;
+                AddRect(vh, x - lineHalfW, r.yMin, x + lineHalfW, r.yMin + thickness, col);
+                AddTriangle(
+                    vh,
+                    new Vector2(x, r.yMin),
+                    new Vector2(x - caretHalf, r.yMin + caretDepth),
+                    new Vector2(x + caretHalf, r.yMin + caretDepth),
+                    col);
+            }
+        }
+
+        private static void AddRect(VertexHelper vh, float x0, float y0, float x1, float y1, Color32 col)
+        {
+            int idx = vh.currentVertCount;
+            UIVertex v = UIVertex.simpleVert;
+            v.color = col;
+            v.position = new Vector2(x0, y0); vh.AddVert(v);
+            v.position = new Vector2(x0, y1); vh.AddVert(v);
+            v.position = new Vector2(x1, y1); vh.AddVert(v);
+            v.position = new Vector2(x1, y0); vh.AddVert(v);
+            vh.AddTriangle(idx, idx + 1, idx + 2);
+            vh.AddTriangle(idx, idx + 2, idx + 3);
+        }
+
+        private static void AddTriangle(VertexHelper vh, Vector2 a, Vector2 b, Vector2 c, Color32 col)
+        {
+            int idx = vh.currentVertCount;
+            UIVertex v = UIVertex.simpleVert;
+            v.color = col;
+            v.position = a; vh.AddVert(v);
+            v.position = b; vh.AddVert(v);
+            v.position = c; vh.AddVert(v);
+            vh.AddTriangle(idx, idx + 1, idx + 2);
+        }
+    }
+
+    /// <summary>
+    /// Procedural world-space graduation renderer for the translucent Pocket Ruler straightedge.
+    /// Renders crisp 1.0, 0.5, and 0.25 tile ticks along both edges plus zero/span end hairlines.
+    /// </summary>
+    private sealed class SandboxPocketRulerGraphic : MaskableGraphic
+    {
+        private float lengthTiles = SandboxPocketRulerData.DefaultLengthTiles;
+        private float tileUnitPx = TileUnitSize;
+        private Color goldCol = GoldAccent;
+
+        public void Configure(float lengthInTiles, float tileUnitPixels, Color goldColor)
+        {
+            lengthTiles = Mathf.Clamp(lengthInTiles, SandboxPocketRulerData.MinLengthTiles, SandboxPocketRulerData.MaxLengthTiles);
+            tileUnitPx = Mathf.Max(10f, tileUnitPixels);
+            goldCol = goldColor;
+            SetVerticesDirty();
+        }
+
+        protected override void OnPopulateMesh(VertexHelper vh)
+        {
+            vh.Clear();
+            Rect r = rectTransform.rect;
+            if (r.width <= 2f || r.height <= 2f) return;
+
+            Color32 majorCol = goldCol;
+            Color32 halfCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.78f);
+            Color32 quarterCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.48f);
+            Color32 hairlineCol = new Color(1f, 1f, 1f, 0.90f);
+            Color32 railCol = new Color(goldCol.r, goldCol.g, goldCol.b, 0.22f);
+
+            // Subtle longitudinal drafting centerline
+            float midY = (r.yMin + r.yMax) * 0.5f;
+            AddRect(vh, r.xMin + 2f, midY - 0.8f, r.xMax - 2f, midY + 0.8f, railCol);
+
+            // Crisp top measuring edge highlight
+            AddRect(vh, r.xMin, r.yMax - 2.5f, r.xMax, r.yMax, majorCol);
+
+            int maxQuarterSteps = Mathf.FloorToInt(lengthTiles * 4f + 0.001f);
+            float quarterPx = tileUnitPx * 0.25f;
+
+            for (int q = 0; q <= maxQuarterSteps; q++)
+            {
+                float x = r.xMin + q * quarterPx;
+                if (x > r.xMax + 0.5f) break;
+
+                bool isMajor = (q % 4) == 0;
+                bool isHalf = !isMajor && (q % 2) == 0;
+
+                float topLen = isMajor ? 20f : (isHalf ? 13f : 8f);
+                float botLen = isMajor ? 12f : (isHalf ? 8f : 5f);
+                float halfW = isMajor ? 1.4f : (isHalf ? 1.05f : 0.8f);
+                Color32 col = isMajor ? majorCol : (isHalf ? halfCol : quarterCol);
+
+                float x0 = Mathf.Max(r.xMin, x - halfW);
+                float x1 = Mathf.Min(r.xMax, x + halfW);
+
+                AddRect(vh, x0, r.yMax - topLen, x1, r.yMax, col);
+                AddRect(vh, x0, r.yMin, x1, r.yMin + botLen, col);
+            }
+
+            // Full-height 0-origin and end-span precision hairlines
+            AddRect(vh, r.xMin, r.yMin, r.xMin + 3f, r.yMax, hairlineCol);
+            AddRect(vh, r.xMax - 3f, r.yMin, r.xMax, r.yMax, hairlineCol);
+        }
+
+        private static void AddRect(VertexHelper vh, float x0, float y0, float x1, float y1, Color32 col)
+        {
+            int idx = vh.currentVertCount;
+            UIVertex v = UIVertex.simpleVert;
+            v.color = col;
+            v.position = new Vector2(x0, y0); vh.AddVert(v);
+            v.position = new Vector2(x0, y1); vh.AddVert(v);
+            v.position = new Vector2(x1, y1); vh.AddVert(v);
+            v.position = new Vector2(x1, y0); vh.AddVert(v);
+            vh.AddTriangle(idx, idx + 1, idx + 2);
+            vh.AddTriangle(idx, idx + 2, idx + 3);
+        }
+    }
+
+    private sealed class SandboxPocketRulerBodyHandler : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+    {
+        private RoatanSandboxController owner;
+        private bool isDragging;
+        private Vector2 startRulerPos;
+        private Vector2 pointerStartBoardPos;
+
+        public void Bind(RoatanSandboxController controller)
+        {
+            owner = controller;
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            if (owner == null || Input.touchCount >= 2) return;
+            isDragging = owner.BeginPocketRulerBodyDrag(eventData, out startRulerPos, out pointerStartBoardPos);
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            owner.UpdatePocketRulerBodyDrag(startRulerPos, pointerStartBoardPos, eventData);
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            isDragging = false;
+            owner.EndPocketRulerBodyDrag();
+        }
+    }
+
+    private sealed class SandboxPocketRulerResizeHandler : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+    {
+        private RoatanSandboxController owner;
+        private bool isDragging;
+
+        public void Bind(RoatanSandboxController controller)
+        {
+            owner = controller;
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            if (owner == null || Input.touchCount >= 2) return;
+            isDragging = owner.BeginPocketRulerResize(eventData);
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            owner.UpdatePocketRulerResize(eventData);
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            isDragging = false;
+            owner.EndPocketRulerResize();
+        }
+    }
+
+    private sealed class SandboxPocketRulerRotateHandler : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+    {
+        private RoatanSandboxController owner;
+        private bool isDragging;
+
+        public void Bind(RoatanSandboxController controller)
+        {
+            owner = controller;
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            if (owner == null || Input.touchCount >= 2) return;
+            isDragging = owner.BeginPocketRulerRotate(eventData);
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            owner.UpdatePocketRulerRotate(eventData);
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            isDragging = false;
+            owner.EndPocketRulerRotate();
         }
     }
 }

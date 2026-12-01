@@ -20,6 +20,7 @@ public class SandboxLayoutSnapshot
     public List<SandboxTileData> Tiles = new List<SandboxTileData>();
     public List<SandboxTextBoxData> TextBoxes = new List<SandboxTextBoxData>();
     public List<SandboxDrawStrokeData> DrawStrokes = new List<SandboxDrawStrokeData>();
+    public SandboxPocketRulerData PocketRuler = new SandboxPocketRulerData();
 
     public SandboxLayoutSnapshot()
     {
@@ -31,6 +32,7 @@ public class SandboxLayoutSnapshot
         Tiles = new List<SandboxTileData>();
         TextBoxes = new List<SandboxTextBoxData>();
         DrawStrokes = new List<SandboxDrawStrokeData>();
+        PocketRuler = new SandboxPocketRulerData();
     }
 }
 
@@ -80,6 +82,8 @@ public static class SandboxLayoutSerializer
         if (snapshot.Tiles == null) snapshot.Tiles = new List<SandboxTileData>();
         if (snapshot.TextBoxes == null) snapshot.TextBoxes = new List<SandboxTextBoxData>();
         if (snapshot.DrawStrokes == null) snapshot.DrawStrokes = new List<SandboxDrawStrokeData>();
+        if (snapshot.PocketRuler == null) snapshot.PocketRuler = new SandboxPocketRulerData();
+        snapshot.PocketRuler.Sanitize();
 
         for (int i = 0; i < snapshot.TextBoxes.Count; i++)
         {
