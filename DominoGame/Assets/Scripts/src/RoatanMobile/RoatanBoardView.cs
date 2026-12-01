@@ -20,6 +20,10 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private const float MaxArmX = 315f;
     private const float MaxArmY = 365f;
     private const int SerpentineTurnSteps = 2;
+    public const int VerticalColumnCapTiles = 10;
+    public const float VerticalColumnMaxSpan = VerticalColumnCapTiles * TileH + (VerticalColumnCapTiles - 1) * TileGap;
+    public const float VerticalBridgeMinClearGap = 1.25f * TileW;
+    public const float VerticalBridgeMaxClearGap = 1.85f * TileW;
     public const float OnlineGridCellSize = 65f;
     private const float DoubleTapMaxInterval = 0.34f;
     private const float DoubleTapMaxDistancePx = 80f;
@@ -136,6 +140,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         public bool TipIsDouble;
         public int TurnStepsRemaining;
         public Vector2 PendingReverseDir;
+        public float ColumnSpanY;
+        public float ColumnOuterBoundX;
+        public float BridgePrevColumnOuterX;
+        public bool BridgeNeedsTileBeforeTurn;
+        public float NextVerticalAttachOffsetX;
     }
 
     private const float OpenEndBeaconSize = 58f;
@@ -683,6 +692,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         // Initialize arms according to locked Table Style
         if (isVerticalStyle)
         {
+            float centerSpanY = centerIsDouble ? TileW : TileH;
             leftArm = new ArmLayoutState
             {
                 TipPos = Vector2.zero,
@@ -690,7 +700,9 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 TipHalfExtent = centerHalfY,
                 TipIsDouble = centerIsDouble,
                 TurnStepsRemaining = 0,
-                PendingReverseDir = Vector2.up
+                PendingReverseDir = Vector2.up,
+                ColumnSpanY = centerSpanY,
+                ColumnOuterBoundX = -centerHalfX
             };
             rightArm = new ArmLayoutState
             {
@@ -699,7 +711,9 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 TipHalfExtent = centerHalfY,
                 TipIsDouble = centerIsDouble,
                 TurnStepsRemaining = 0,
-                PendingReverseDir = Vector2.down
+                PendingReverseDir = Vector2.down,
+                ColumnSpanY = centerSpanY,
+                ColumnOuterBoundX = centerHalfX
             };
         }
         else
@@ -1126,8 +1140,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             return nextPos;
         }
 
-        // Anchor right near the open connection face of the next cell so the beacon sits cleanly beside the chain tip
-        return nextPos - nextState.TipDir * (TileH * 0.24f);
+        // Anchor squarely on the attaching inner half of the next tile so the beacon previews the exact attachment face
+        return nextPos - nextState.TipDir * (TileH * 0.25f);
     }
 
     public void ClearSlots()
@@ -1248,7 +1262,9 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     /// <summary>
     /// Deterministic serpentine layout step driven strictly by RoatanTableStyle:
     /// - Horizontal: branches grow Left/Right, fold 90 deg vertically (2 steps + any double), and reverse Left/Right.
-    /// - Vertical: branches grow Up/Down, fold 90 deg horizontally (2 steps + any double), and reverse Up/Down.
+    /// - Vertical: branches grow Up/Down along columns capped at ~10 standard vertical tiles (accounting for perpendicular
+    ///   horizontal doubles), turn 90 deg into a horizontal bridge sized for a 1.25x-1.85x tile-width clear column gap
+    ///   (accounting for protruding perpendicular doubles), and reverse back into an opposite-direction vertical column.
     /// - Straight-run doubles sit perpendicular to their local travel axis and never consume fold steps.
     /// - Corner-turn doubles form a 90 deg L-corner hinge: oriented parallel to the exiting segment,
     ///   stepped flush against the exiting tile's long edge with outer short edge aligned flush,
@@ -1265,22 +1281,21 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         out float rotZ,
         out ArmLayoutState nextState)
     {
-        bool isVerticalStyle = style == RoatanTableStyle.Vertical;
-        Vector2 bendDir = isVerticalStyle
-            ? (isUpperArm ? Vector2.right : Vector2.left)
-            : (isUpperArm ? Vector2.up : Vector2.down);
+        if (style == RoatanTableStyle.Vertical)
+        {
+            _ = maxArmX;
+            _ = maxArmY;
+            ComputeNextVerticalSerpentinePlacement(isDouble, isUpperArm, state, out nextPos, out rotZ, out nextState);
+            return;
+        }
 
-        bool movingAlongPrimary = isVerticalStyle
-            ? Mathf.Abs(state.TipDir.y) > 0.5f
-            : Mathf.Abs(state.TipDir.x) > 0.5f;
+        Vector2 bendDir = isUpperArm ? Vector2.up : Vector2.down;
+        bool movingAlongPrimary = Mathf.Abs(state.TipDir.x) > 0.5f;
 
         if (movingAlongPrimary)
         {
-            bool atEdge = isVerticalStyle
-                ? ((state.TipDir.y > 0.5f && state.TipPos.y + state.TipHalfExtent + TileH > maxArmY) ||
-                   (state.TipDir.y < -0.5f && state.TipPos.y - state.TipHalfExtent - TileH < -maxArmY))
-                : ((state.TipDir.x > 0.5f && state.TipPos.x + state.TipHalfExtent + TileH > maxArmX) ||
-                   (state.TipDir.x < -0.5f && state.TipPos.x - state.TipHalfExtent - TileH < -maxArmX));
+            bool atEdge = (state.TipDir.x > 0.5f && state.TipPos.x + state.TipHalfExtent + TileH > maxArmX) ||
+                          (state.TipDir.x < -0.5f && state.TipPos.x - state.TipHalfExtent - TileH < -maxArmX);
 
             if (atEdge)
             {
@@ -1386,9 +1401,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         Vector2 revDir = state.PendingReverseDir;
         if (revDir.sqrMagnitude < 0.25f)
         {
-            revDir = isVerticalStyle
-                ? (state.TipPos.y >= 0f ? Vector2.down : Vector2.up)
-                : (state.TipPos.x >= 0f ? Vector2.left : Vector2.right);
+            revDir = state.TipPos.x >= 0f ? Vector2.left : Vector2.right;
         }
 
         if (isDouble)
@@ -1424,6 +1437,213 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             TipIsDouble = false,
             TurnStepsRemaining = 0,
             PendingReverseDir = -revDir
+        };
+    }
+
+    private static void ComputeNextVerticalSerpentinePlacement(
+        bool isDouble,
+        bool isUpperArm,
+        ArmLayoutState state,
+        out Vector2 nextPos,
+        out float rotZ,
+        out ArmLayoutState nextState)
+    {
+        Vector2 bendDir = isUpperArm ? Vector2.right : Vector2.left;
+        float bendSign = isUpperArm ? 1f : -1f;
+        bool movingAlongVertical = Mathf.Abs(state.TipDir.y) > 0.5f;
+
+        if (movingAlongVertical)
+        {
+            bool atColumnCap = state.ColumnSpanY >= VerticalColumnMaxSpan - 0.5f;
+            if (atColumnCap)
+            {
+                if (isDouble)
+                {
+                    ComputeCornerTurnDoublePlacement(
+                        state,
+                        newDir: bendDir,
+                        nextTurnSteps: 1,
+                        nextPendingReverseDir: -state.TipDir,
+                        out nextPos,
+                        out rotZ,
+                        out nextState);
+                    nextState.ColumnSpanY = 0f;
+                    nextState.ColumnOuterBoundX = state.ColumnOuterBoundX;
+                    nextState.BridgePrevColumnOuterX = state.ColumnOuterBoundX;
+                    nextState.BridgeNeedsTileBeforeTurn = true;
+                    nextState.NextVerticalAttachOffsetX = 0f;
+                    return;
+                }
+
+                // Begin 90-degree turn into a horizontal bridge using flush cap-attach above/below the exiting column tip.
+                // Inner half aligns over the vertical column center; outer half extends in bendDir.
+                float myHalf = TileH * 0.5f;
+                float capLateralOffset = TileH * 0.5f - TileW * 0.5f;
+                nextPos = state.TipPos
+                        + state.TipDir * (state.TipHalfExtent + TileGap + TileW * 0.5f)
+                        + bendDir * capLateralOffset;
+
+                rotZ = DirectionToRotation(bendDir, isDouble: false);
+                nextState = new ArmLayoutState
+                {
+                    TipPos = nextPos,
+                    TipDir = bendDir,
+                    TipHalfExtent = myHalf,
+                    TipIsDouble = false,
+                    TurnStepsRemaining = 1,
+                    PendingReverseDir = -state.TipDir,
+                    ColumnSpanY = 0f,
+                    ColumnOuterBoundX = state.ColumnOuterBoundX,
+                    BridgePrevColumnOuterX = state.ColumnOuterBoundX,
+                    BridgeNeedsTileBeforeTurn = false,
+                    NextVerticalAttachOffsetX = 0f
+                };
+                return;
+            }
+
+            // Continue straight along active vertical column
+            float lateralAttach = state.NextVerticalAttachOffsetX;
+            if (isDouble)
+            {
+                // Straight-run perpendicular horizontal double across the vertical column.
+                float myExtent = TileW * 0.5f;
+                nextPos = new Vector2(state.TipPos.x + lateralAttach, state.TipPos.y)
+                        + state.TipDir * (state.TipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(state.TipDir, isDouble: true);
+                float outerEdge = nextPos.x + bendSign * (TileH * 0.5f);
+                float updatedOuterBound = isUpperArm
+                    ? Mathf.Max(state.ColumnOuterBoundX, outerEdge)
+                    : Mathf.Min(state.ColumnOuterBoundX, outerEdge);
+                nextState = state;
+                nextState.TipPos = nextPos;
+                nextState.TipHalfExtent = myExtent;
+                nextState.TipIsDouble = true;
+                nextState.ColumnSpanY = state.ColumnSpanY + TileGap + TileW;
+                nextState.ColumnOuterBoundX = updatedOuterBound;
+                nextState.NextVerticalAttachOffsetX = 0f;
+                return;
+            }
+
+            float straightHalf = TileH * 0.5f;
+            nextPos = new Vector2(state.TipPos.x + lateralAttach, state.TipPos.y)
+                    + state.TipDir * (state.TipHalfExtent + TileGap + straightHalf);
+            rotZ = DirectionToRotation(state.TipDir, isDouble: false);
+            float vertOuterEdge = nextPos.x + bendSign * (TileW * 0.5f);
+            float nextOuterBound = isUpperArm
+                ? Mathf.Max(state.ColumnOuterBoundX, vertOuterEdge)
+                : Mathf.Min(state.ColumnOuterBoundX, vertOuterEdge);
+            nextState = new ArmLayoutState
+            {
+                TipPos = nextPos,
+                TipDir = state.TipDir,
+                TipHalfExtent = straightHalf,
+                TipIsDouble = false,
+                TurnStepsRemaining = 0,
+                PendingReverseDir = -state.TipDir,
+                ColumnSpanY = state.ColumnSpanY + TileGap + TileH,
+                ColumnOuterBoundX = nextOuterBound,
+                BridgePrevColumnOuterX = 0f,
+                BridgeNeedsTileBeforeTurn = false,
+                NextVerticalAttachOffsetX = 0f
+            };
+            return;
+        }
+
+        // Currently traveling along a horizontal bridge between vertical columns.
+        // Measure clear horizontal gap between the adjacent vertical column's outer bounding edge
+        // (including protruding perpendicular doubles) and the inner edge of the next vertical column.
+        bool canTurnBackVertical = false;
+        if (!state.BridgeNeedsTileBeforeTurn && !state.TipIsDouble)
+        {
+            // Turning flush under/above this horizontal bridge tile's outer half places the next column's
+            // inner edge directly at state.TipPos.x.
+            float projectedNextColInnerX = state.TipPos.x;
+            float clearGap = bendSign * (projectedNextColInnerX - state.BridgePrevColumnOuterX);
+            canTurnBackVertical = clearGap >= VerticalBridgeMinClearGap - 0.5f;
+        }
+
+        if (!canTurnBackVertical)
+        {
+            if (isDouble)
+            {
+                // Straight-run perpendicular vertical double inside a horizontal bridge.
+                float myExtent = TileW * 0.5f;
+                nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(state.TipDir, isDouble: true);
+                nextState = state;
+                nextState.TipPos = nextPos;
+                nextState.TipHalfExtent = myExtent;
+                nextState.TipIsDouble = true;
+                nextState.BridgeNeedsTileBeforeTurn = true;
+                return;
+            }
+
+            float turnHalf = TileH * 0.5f;
+            nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + turnHalf);
+            rotZ = DirectionToRotation(state.TipDir, isDouble: false);
+            nextState = new ArmLayoutState
+            {
+                TipPos = nextPos,
+                TipDir = state.TipDir,
+                TipHalfExtent = turnHalf,
+                TipIsDouble = false,
+                TurnStepsRemaining = state.TurnStepsRemaining,
+                PendingReverseDir = state.PendingReverseDir,
+                ColumnSpanY = 0f,
+                ColumnOuterBoundX = state.ColumnOuterBoundX,
+                BridgePrevColumnOuterX = state.BridgePrevColumnOuterX,
+                BridgeNeedsTileBeforeTurn = false,
+                NextVerticalAttachOffsetX = 0f
+            };
+            return;
+        }
+
+        // Horizontal bridge reached the 1.25x-1.85x clear column gap -> turn 90 deg back into a vertical column.
+        Vector2 revDir = state.PendingReverseDir;
+        if (revDir.sqrMagnitude < 0.25f)
+        {
+            revDir = state.TipPos.y >= 0f ? Vector2.down : Vector2.up;
+        }
+
+        if (isDouble)
+        {
+            ComputeCornerTurnDoublePlacement(
+                state,
+                newDir: revDir,
+                nextTurnSteps: 0,
+                nextPendingReverseDir: -revDir,
+                out nextPos,
+                out rotZ,
+                out nextState);
+
+            // Align the subsequent vertical tile to this corner double's outer long face (flush with bridge outer edge)
+            // so the clear column gap stays within 1.25x-1.85x and matches DominoPlacer.cs.
+            float outerHalfOffset = bendSign * (TileH * 0.5f - TileW * 0.5f);
+            nextState.ColumnSpanY = TileW;
+            nextState.ColumnOuterBoundX = nextPos.x + bendSign * (TileH * 0.5f);
+            nextState.BridgePrevColumnOuterX = 0f;
+            nextState.BridgeNeedsTileBeforeTurn = false;
+            nextState.NextVerticalAttachOffsetX = outerHalfOffset;
+            return;
+        }
+
+        float reverseHalf = TileH * 0.5f;
+        float offsetAlongPrev = Mathf.Max(0f, state.TipHalfExtent - TileW * 0.5f);
+        nextPos = state.TipPos + state.TipDir * offsetAlongPrev + revDir * (TileW * 0.5f + TileGap + reverseHalf);
+        rotZ = DirectionToRotation(revDir, isDouble: false);
+        nextState = new ArmLayoutState
+        {
+            TipPos = nextPos,
+            TipDir = revDir,
+            TipHalfExtent = reverseHalf,
+            TipIsDouble = false,
+            TurnStepsRemaining = 0,
+            PendingReverseDir = -revDir,
+            ColumnSpanY = TileH,
+            ColumnOuterBoundX = nextPos.x + bendSign * (TileW * 0.5f),
+            BridgePrevColumnOuterX = 0f,
+            BridgeNeedsTileBeforeTurn = false,
+            NextVerticalAttachOffsetX = 0f
         };
     }
 

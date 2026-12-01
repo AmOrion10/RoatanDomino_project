@@ -9,7 +9,12 @@ public class DominoEndPosition(
     int branchSide,
     Orientation travelDirection = Orientation.HorizontalRight,
     int foldStepsRemaining = 0,
-    Orientation pendingReverseDirection = Orientation.HorizontalLeft)
+    Orientation pendingReverseDirection = Orientation.HorizontalLeft,
+    int verticalColumnSpanCells = 0,
+    int verticalColumnCenterCol = -1,
+    bool verticalColumnHasDouble = false,
+    double bridgePrevColumnOuterEdge = 0.0,
+    bool isBridgeTurnReady = false)
 {
     public GridCell GridCell { get; } = gridCell;
     public Domino Domino { get; } = domino;
@@ -18,4 +23,9 @@ public class DominoEndPosition(
     public Orientation TravelDirection { get; } = travelDirection;
     public int FoldStepsRemaining { get; } = foldStepsRemaining;
     public Orientation PendingReverseDirection { get; } = pendingReverseDirection;
+    public int VerticalColumnSpanCells { get; } = verticalColumnSpanCells;
+    public int VerticalColumnCenterCol { get; } = verticalColumnCenterCol;
+    public bool VerticalColumnHasDouble { get; } = verticalColumnHasDouble;
+    public double BridgePrevColumnOuterEdge { get; } = bridgePrevColumnOuterEdge;
+    public bool IsBridgeTurnReady { get; } = isBridgeTurnReady;
 }
