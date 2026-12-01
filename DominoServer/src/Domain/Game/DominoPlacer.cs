@@ -235,7 +235,7 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
 
         if (isCornerTurnDouble)
         {
-            return CanPlaceCornerTurnDouble(move.Domino, new GridCell(move.Row, move.Col), move.Orientation, endPos, cornerNewTravelDir);
+            return CanPlaceCornerTurnDouble(move.Domino, new GridCell(move.Row, move.Col), endPos, cornerNewTravelDir);
         }
 
         return move.Orientation switch
@@ -473,8 +473,9 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     bridgePrevRowOuterEdge: prevOuter);
             }
 
-            // Exiting vertical bridge via corner-turn double into a new horizontal row:
-            // the vertical corner double occupies 1 horizontal col (0.5 standard tile) and extends inward (away from next fold).
+            // Exiting vertical bridge via staggered corner-turn double into a new horizontal row:
+            // the vertical corner double is centered on move.Row (protruding 1 cell outward in both directions)
+            // and occupies 1 horizontal col (0.5 standard tile) with the next tile exiting centered from move.Row.
             return new DominoEndPosition(
                 nextCell,
                 move.Domino,
@@ -487,7 +488,7 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 isCenterSpine: false,
                 horizontalRowSpanCells: 1,
                 horizontalRowCenterRow: move.Row,
-                horizontalRowHasDouble: false,
+                horizontalRowHasDouble: true,
                 bridgePrevRowOuterEdge: 0.0);
         }
 
@@ -713,8 +714,9 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     isCenterSpine: false);
             }
 
-            // Exiting horizontal bridge via corner-turn double into a new vertical column:
-            // the horizontal corner double occupies 1 vertical row (0.5 standard tile) and extends inward (away from next fold).
+            // Exiting horizontal bridge via staggered corner-turn double into a new vertical column:
+            // the horizontal corner double is centered on move.Col (protruding 1 cell outward in both directions)
+            // and occupies 1 vertical row (0.5 standard tile) with the next tile exiting centered from move.Col.
             return new DominoEndPosition(
                 nextCell,
                 move.Domino,
@@ -725,7 +727,7 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 pendingReverseDirection: nextPendingReverse,
                 verticalColumnSpanCells: 1,
                 verticalColumnCenterCol: move.Col,
-                verticalColumnHasDouble: false,
+                verticalColumnHasDouble: true,
                 bridgePrevColumnOuterEdge: 0.0,
                 isBridgeTurnReady: false,
                 isCenterSpine: false);
@@ -1173,22 +1175,30 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
             isEnteringTurn = false;
         }
 
-        // Exact 90-degree L-corner hinge geometry:
-        // Step laterally from the exiting tile's outer half into the new perpendicular axis,
-        // oriented parallel to the incoming segment (extending inward so the outer short edge stays flush).
-        if (!isEnteringTurn && endPos.IsBridgeTurnReady)
-        {
-            // For Vertical mode's horizontal bridge exit, endPos.GridCell is already stepped laterally
-            // onto the exact attachment face of the bridge tile's outer half.
-            cornerCell = endPos.GridCell;
-            cornerOrientation = OppositeDirection(prevDir);
-            return true;
-        }
+        // Staggered half-tile 90-degree L-corner hinge geometry:
+        // Step laterally by 1 cell into the new perpendicular axis AND shift forward by 1 cell
+        // along the exiting segment so ONLY the double's trailing half touches outerHalfCell
+        // (never flush against the previous tile's non-matching half), and the next tile exits
+        // centered on the double's outer long face at cornerCell + newTravelDir.
+        GridCell outerHalfCell = (!isEnteringTurn && endPos.IsBridgeTurnReady)
+            ? OffsetCell(endPos.GridCell, OppositeDirection(newTravelDir))
+            : OffsetCell(endPos.GridCell, OppositeDirection(prevDir));
 
-        GridCell outerHalfCell = OffsetCell(endPos.GridCell, OppositeDirection(prevDir));
-        cornerCell = OffsetCell(outerHalfCell, newTravelDir);
-        cornerOrientation = OppositeDirection(prevDir);
+        cornerCell = OffsetCell(OffsetCell(outerHalfCell, prevDir), newTravelDir);
+        cornerOrientation = GetCornerDoubleOrientation(newTravelDir);
         return true;
+    }
+
+    private static Orientation GetCornerDoubleOrientation(Orientation newTravelDir)
+    {
+        return newTravelDir switch
+        {
+            Orientation.HorizontalRight => Orientation.PerpendicularVerticalFromLeft,
+            Orientation.HorizontalLeft => Orientation.PerpendicularVerticalFromRight,
+            Orientation.VerticalUp => Orientation.PerpendicularHorizontalFromBottom,
+            Orientation.VerticalDown => Orientation.PerpendicularHorizontalFromTop,
+            _ => Orientation.PerpendicularVerticalFromLeft
+        };
     }
 
     private DominoEndPosition? FindEndPositionForMove(
@@ -1232,26 +1242,30 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
     private bool CanPlaceCornerTurnDouble(
         Domino domino,
         GridCell cornerCell,
-        Orientation cornerOrientation,
         DominoEndPosition endPos,
         Orientation newTravelDir)
     {
         if (!domino.IsDouble()) return false;
 
+        Orientation prevDir = endPos.TravelDirection;
         GridCell outerHalfCell = endPos.IsBridgeTurnReady
             ? OffsetCell(endPos.GridCell, OppositeDirection(newTravelDir))
-            : OffsetCell(endPos.GridCell, OppositeDirection(endPos.TravelDirection));
-        GridCell secondCell = OffsetCell(cornerCell, cornerOrientation);
+            : OffsetCell(endPos.GridCell, OppositeDirection(prevDir));
+        GridCell trailingCell = OffsetCell(cornerCell, OppositeDirection(prevDir));
+        GridCell leadingCell = OffsetCell(cornerCell, prevDir);
         GridCell next1 = OffsetCell(cornerCell, newTravelDir);
         GridCell next2 = OffsetCell(next1, newTravelDir);
-        GridCell secondForward = OffsetCell(secondCell, newTravelDir);
+        GridCell trailingForward = OffsetCell(trailingCell, newTravelDir);
+        GridCell leadingForward = OffsetCell(leadingCell, newTravelDir);
 
         if (!IsCellInsideMargin(outerHalfCell) ||
+            !IsCellInsideMargin(trailingCell) ||
             !IsCellInsideMargin(cornerCell) ||
-            !IsCellInsideMargin(secondCell) ||
+            !IsCellInsideMargin(leadingCell) ||
             !IsCellInsideMargin(next1) ||
             !IsCellInsideMargin(next2) ||
-            !IsCellInsideMargin(secondForward))
+            !IsCellInsideMargin(trailingForward) ||
+            !IsCellInsideMargin(leadingForward))
         {
             return false;
         }
@@ -1261,11 +1275,13 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
             return false;
         }
 
-        return gridDto.Grid[cornerCell.Row][cornerCell.Col] == GameGridDto.EmptySpotValue &&
-               gridDto.Grid[secondCell.Row][secondCell.Col] == GameGridDto.EmptySpotValue &&
+        return gridDto.Grid[trailingCell.Row][trailingCell.Col] == GameGridDto.EmptySpotValue &&
+               gridDto.Grid[cornerCell.Row][cornerCell.Col] == GameGridDto.EmptySpotValue &&
+               gridDto.Grid[leadingCell.Row][leadingCell.Col] == GameGridDto.EmptySpotValue &&
                gridDto.Grid[next1.Row][next1.Col] == GameGridDto.EmptySpotValue &&
                gridDto.Grid[next2.Row][next2.Col] == GameGridDto.EmptySpotValue &&
-               gridDto.Grid[secondForward.Row][secondForward.Col] == GameGridDto.EmptySpotValue;
+               gridDto.Grid[trailingForward.Row][trailingForward.Col] == GameGridDto.EmptySpotValue &&
+               gridDto.Grid[leadingForward.Row][leadingForward.Col] == GameGridDto.EmptySpotValue;
     }
 
     private bool IsCellInsideMargin(GridCell cell)

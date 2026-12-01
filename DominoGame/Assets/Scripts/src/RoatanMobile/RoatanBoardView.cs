@@ -1233,10 +1233,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
         if (selectedIsDouble)
         {
+            // Straight-run doubles and staggered corner-turn doubles both preview at their exact placement center
             return nextPos;
         }
 
-        // Anchor squarely on the attaching inner half of the next tile so the beacon previews the exact attachment face
+        // Anchor squarely on the attaching inner half of the next tile (including centered exits from corner-turn doubles)
         return nextPos - nextState.TipDir * (TileH * 0.25f);
     }
 
@@ -1357,9 +1358,10 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     ///   double is placed) with a 1.25x-1.85x tile-width clear column gap, reversing into independent folded vertical
     ///   columns each capped at 16.0x (~8 standard vertical tiles).
     /// - Straight-run doubles sit perpendicular to their local travel axis and never consume fold steps.
-    /// - Corner-turn doubles form a 90 deg L-corner hinge: oriented parallel to the exiting segment,
-    ///   stepped flush against the exiting tile's long edge with outer short edge aligned flush,
-    ///   and transitioning travel onto the double's opposite long face along the new perpendicular axis.
+    /// - Corner-turn doubles form a staggered half-tile 90 deg L-corner hinge: oriented parallel to the exiting segment,
+    ///   stepped laterally by 1 tile short-side toward the turn and shifted forward by half a tile (0.5 * TileH) so ONLY
+    ///   the double's trailing half touches the previous tile's matching outer half, with the next tile exiting centered
+    ///   on the double's outer long face along the new perpendicular axis.
     /// </summary>
     private static void ComputeNextSerpentinePlacement(
         RoatanTableStyle style,
@@ -1593,14 +1595,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 out rotZ,
                 out nextState);
 
-            // Align the subsequent horizontal tile to this corner double's outer long face (flush with bridge outer edge)
-            // so vertical clearance stays exact and matches DominoPlacer.cs.
-            float outerHalfOffset = bendSign * (TileH * 0.5f - TileW * 0.5f);
+            // Subsequent horizontal tile attaches centered on the staggered corner double's outer long face
+            // (aligned with the double's center divider line, matching DominoPlacer.cs).
             nextState.RowSpanX = TileW;
             nextState.RowOuterBoundY = nextPos.y + bendSign * (TileH * 0.5f);
             nextState.BridgePrevRowOuterY = 0f;
             nextState.BridgeNeedsTileBeforeTurn = false;
-            nextState.NextHorizontalAttachOffsetY = outerHalfOffset;
+            nextState.NextHorizontalAttachOffsetY = 0f;
             nextState.IsOnCenterSpine = false;
             return;
         }
@@ -1832,14 +1833,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 out rotZ,
                 out nextState);
 
-            // Align the subsequent vertical tile to this corner double's outer long face (flush with bridge outer edge)
-            // so the clear column gap stays within 1.25x-1.85x and matches DominoPlacer.cs.
-            float outerHalfOffset = bendSign * (TileH * 0.5f - TileW * 0.5f);
+            // Subsequent vertical tile attaches centered on the staggered corner double's outer long face
+            // (aligned with the double's center divider line, matching DominoPlacer.cs).
             nextState.ColumnSpanY = TileW;
             nextState.ColumnOuterBoundX = nextPos.x + bendSign * (TileH * 0.5f);
             nextState.BridgePrevColumnOuterX = 0f;
             nextState.BridgeNeedsTileBeforeTurn = false;
-            nextState.NextVerticalAttachOffsetX = outerHalfOffset;
+            nextState.NextVerticalAttachOffsetX = 0f;
             nextState.IsOnCenterSpine = false;
             return;
         }
@@ -1877,12 +1877,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         Vector2 prevDir = state.TipDir;
         float prevHalfAlongPrev = state.TipHalfExtent;
         float prevHalfAlongNew = state.TipIsDouble ? TileH * 0.5f : TileW * 0.5f;
-        float doubleHalfAlongPrev = TileH * 0.5f;
         float doubleHalfAlongNew = TileW * 0.5f;
 
-        // Align the corner double's outer short edge flush with the exiting segment's outer short edge,
-        // and step laterally flush against the exiting tile's long edge in the new turn direction.
-        float offsetAlongPrev = prevHalfAlongPrev - doubleHalfAlongPrev;
+        // Staggered half-tile 90-degree L-corner hinge geometry:
+        // Step laterally by 1 tile short-side toward newDir and shift forward by half a tile (0.5 * TileH)
+        // along prevDir so ONLY the double's trailing half touches the previous tile's matching outer half,
+        // and the next tile exits centered on the double's outer long face (aligned with its center divider).
+        float offsetAlongPrev = prevHalfAlongPrev;
         nextPos = state.TipPos
                 + prevDir * offsetAlongPrev
                 + newDir * (prevHalfAlongNew + TileGap + doubleHalfAlongNew);

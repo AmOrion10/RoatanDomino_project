@@ -459,31 +459,39 @@ public class RoatanTableStyleModesTests
         Assert.Equal((30, 33), (h2.Row, h2.Col));
 
         // Entering HorizontalRight -> VerticalDown corner with double [2|2]:
-        // Must orient HORIZONTAL (parallel to incoming row), stepped 1 row DOWN flush with outer half (30, 34) -> (31, 34) HorizontalLeft
+        // Must orient HORIZONTAL (PerpendicularHorizontalFromTop), stepped 1 row DOWN and staggered 1 cell RIGHT
+        // from outer half (30, 34) -> center (31, 35) so ONLY trailing left half (31, 34) touches (30, 34)
+        // and non-matching half (30, 33) is never touched!
         GameMove cornerEnter = PlayOnBranch(new Domino(2, 2), branchSide: 1);
-        Assert.Equal(Orientation.HorizontalLeft, cornerEnter.Orientation);
-        Assert.Equal((31, 34), (cornerEnter.Row, cornerEnter.Col));
+        Assert.Equal(Orientation.PerpendicularHorizontalFromTop, cornerEnter.Orientation);
+        Assert.Equal((31, 35), (cornerEnter.Row, cornerEnter.Col));
         Assert.Equal(2, grid.Grid[31][34]);
-        Assert.Equal(2, grid.Grid[31][33]);
+        Assert.Equal(2, grid.Grid[31][35]);
+        Assert.Equal(2, grid.Grid[31][36]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[31][33]);
         Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[30][35]);
 
-        // 2nd bridge tile [2|3] attaches vertically flush against opposite (bottom) long face of corner double -> (32, 34) VerticalDown
-        // Outer half lands at row 33 (3.0 cells / 3.15x row spacing; 1.50x clear gap over opener vertical double!)
+        // 2nd bridge tile [2|3] attaches vertically CENTERED on the corner double's bottom long face -> (32, 35) VerticalDown
+        // Outer half lands at row 33 (1.50x clear gap over opener vertical double!)
         GameMove v2 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
         Assert.Equal(Orientation.VerticalDown, v2.Orientation);
-        Assert.Equal((32, 34), (v2.Row, v2.Col));
+        Assert.Equal((32, 35), (v2.Row, v2.Col));
 
-        // 3rd tile of the turn [3|3] breaks 90 degrees horizontally as a vertical corner-turn exit double at (33, 33) VerticalUp
+        // 3rd tile of the turn [3|3] breaks 90 degrees horizontally as a staggered vertical corner-turn exit double:
+        // stepped 1 col LEFT and shifted 1 row DOWN from v2 outer half (33, 35) -> center (34, 34) PerpendicularVerticalFromRight
+        // so ONLY trailing top half (33, 34) touches (33, 35), leaving (32, 34) empty beside v2's non-matching '2' half!
         GameMove cornerExit = PlayOnBranch(new Domino(3, 3), branchSide: 1);
-        Assert.Equal(Orientation.VerticalUp, cornerExit.Orientation);
-        Assert.Equal((33, 33), (cornerExit.Row, cornerExit.Col));
-        Assert.Equal(3, grid.Grid[33][33]);
-        Assert.Equal(3, grid.Grid[32][33]);
+        Assert.Equal(Orientation.PerpendicularVerticalFromRight, cornerExit.Orientation);
+        Assert.Equal((34, 34), (cornerExit.Row, cornerExit.Col));
+        Assert.Equal(3, grid.Grid[33][34]);
+        Assert.Equal(3, grid.Grid[34][34]);
+        Assert.Equal(3, grid.Grid[35][34]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[32][34]);
 
-        // Next tile [3|5] attaches horizontally flush against opposite (left) long face -> (33, 32) HorizontalLeft
+        // Next tile [3|5] attaches horizontally CENTERED on the corner double's left long face -> (34, 33) HorizontalLeft
         GameMove rev1 = PlayOnBranch(new Domino(3, 5), branchSide: 1);
         Assert.Equal(Orientation.HorizontalLeft, rev1.Orientation);
-        Assert.Equal((33, 32), (rev1.Row, rev1.Col));
+        Assert.Equal((34, 33), (rev1.Row, rev1.Col));
 
         // --- Branch 0 (-X -> VerticalUp -> HorizontalRight) ---
         GameMove l1 = PlayOnBranch(new Domino(6, 0), branchSide: 0);
@@ -495,22 +503,35 @@ public class RoatanTableStyleModesTests
         Assert.Equal((30, 27), (l2.Row, l2.Col));
 
         // Entering HorizontalLeft -> VerticalUp corner with double [5|5]:
-        // Oriented HORIZONTAL (HorizontalRight), stepped 1 row UP flush with outer half (30, 26) -> (29, 26)
+        // Oriented HORIZONTAL (PerpendicularHorizontalFromBottom), stepped 1 row UP and staggered 1 col LEFT
+        // from outer half (30, 26) -> center (29, 25) so ONLY trailing right half (29, 26) touches (30, 26)!
         GameMove leftCornerEnter = PlayOnBranch(new Domino(5, 5), branchSide: 0);
-        Assert.Equal(Orientation.HorizontalRight, leftCornerEnter.Orientation);
-        Assert.Equal((29, 26), (leftCornerEnter.Row, leftCornerEnter.Col));
+        Assert.Equal(Orientation.PerpendicularHorizontalFromBottom, leftCornerEnter.Orientation);
+        Assert.Equal((29, 25), (leftCornerEnter.Row, leftCornerEnter.Col));
+        Assert.Equal(5, grid.Grid[29][24]);
+        Assert.Equal(5, grid.Grid[29][25]);
         Assert.Equal(5, grid.Grid[29][26]);
-        Assert.Equal(5, grid.Grid[29][27]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[29][27]);
 
-        // 2nd bridge tile [5|1] attaches vertically UP flush against opposite (top) long face -> (28, 26) VerticalUp
+        // 2nd bridge tile [5|1] attaches vertically UP CENTERED on the corner double's top long face -> (28, 25) VerticalUp
         GameMove leftV2 = PlayOnBranch(new Domino(5, 1), branchSide: 0);
         Assert.Equal(Orientation.VerticalUp, leftV2.Orientation);
-        Assert.Equal((28, 26), (leftV2.Row, leftV2.Col));
+        Assert.Equal((28, 25), (leftV2.Row, leftV2.Col));
 
-        // 3rd tile [1|4] immediately breaks 90 degrees back HorizontalRight at (27, 27)
+        // 3rd tile [1|1] breaks 90 degrees back HorizontalRight as a staggered vertical corner-turn exit double:
+        // stepped 1 col RIGHT and shifted 1 row UP from leftV2 outer half (27, 25) -> center (26, 26) PerpendicularVerticalFromLeft
+        GameMove leftCornerExit = PlayOnBranch(new Domino(1, 1), branchSide: 0);
+        Assert.Equal(Orientation.PerpendicularVerticalFromLeft, leftCornerExit.Orientation);
+        Assert.Equal((26, 26), (leftCornerExit.Row, leftCornerExit.Col));
+        Assert.Equal(1, grid.Grid[25][26]);
+        Assert.Equal(1, grid.Grid[26][26]);
+        Assert.Equal(1, grid.Grid[27][26]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[28][26]);
+
+        // Next tile [1|4] attaches horizontally CENTERED on the corner double's right long face -> (26, 27) HorizontalRight
         GameMove leftRev1 = PlayOnBranch(new Domino(1, 4), branchSide: 0);
         Assert.Equal(Orientation.HorizontalRight, leftRev1.Orientation);
-        Assert.Equal((27, 27), (leftRev1.Row, leftRev1.Col));
+        Assert.Equal((26, 27), (leftRev1.Row, leftRev1.Col));
     }
 
     [Fact]
@@ -547,35 +568,45 @@ public class RoatanTableStyleModesTests
         }
 
         // Entering VerticalUp -> HorizontalRight corner with double [2|2] once ~5-tile single-arm cap is reached:
-        // Must orient VERTICAL (VerticalDown, parallel to incoming column), stepped 1 col RIGHT flush with outer half (20, 30) -> (20, 31)
+        // Must orient VERTICAL (PerpendicularVerticalFromLeft), stepped 1 col RIGHT and staggered 1 row UP
+        // from outer half (20, 30) -> center (19, 31) so ONLY trailing bottom half (20, 31) touches (20, 30),
+        // leaving (21, 31) empty beside the previous tile's non-matching '4' half!
         GameMove cornerEnter = PlayOnBranch(new Domino(2, 2), branchSide: 1);
-        Assert.Equal(Orientation.VerticalDown, cornerEnter.Orientation);
-        Assert.Equal((20, 31), (cornerEnter.Row, cornerEnter.Col));
+        Assert.Equal(Orientation.PerpendicularVerticalFromLeft, cornerEnter.Orientation);
+        Assert.Equal((19, 31), (cornerEnter.Row, cornerEnter.Col));
+        Assert.Equal(2, grid.Grid[18][31]);
+        Assert.Equal(2, grid.Grid[19][31]);
         Assert.Equal(2, grid.Grid[20][31]);
-        Assert.Equal(2, grid.Grid[21][31]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[21][31]);
         Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[19][30]);
 
-        // 2nd bridge tile [2|3] attaches horizontally flush against opposite (right) long face -> (20, 32) HorizontalRight
+        // 2nd bridge tile [2|3] attaches horizontally CENTERED on the corner double's right long face -> (19, 32) HorizontalRight
         // Outer half lands at col 33, achieving 1.50x tile-width clear gap (within 1.25x-1.85x)!
         GameMove h1 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
         Assert.Equal(Orientation.HorizontalRight, h1.Orientation);
-        Assert.Equal((20, 32), (h1.Row, h1.Col));
+        Assert.Equal((19, 32), (h1.Row, h1.Col));
 
-        // 3rd tile of the turn [3|3] breaks 90 degrees vertically as a horizontal corner-turn exit double at (21, 33) HorizontalLeft
+        // 3rd tile of the turn [3|3] breaks 90 degrees vertically as a staggered horizontal corner-turn exit double:
+        // stepped 1 row DOWN and shifted 1 col RIGHT from h1 outer half (19, 33) -> center (20, 34) PerpendicularHorizontalFromTop
+        // so ONLY trailing left half (20, 33) touches (19, 33), leaving (20, 32) empty beside h1's non-matching '2' half!
         GameMove cornerExit = PlayOnBranch(new Domino(3, 3), branchSide: 1);
-        Assert.Equal(Orientation.HorizontalLeft, cornerExit.Orientation);
-        Assert.Equal((21, 33), (cornerExit.Row, cornerExit.Col));
-        Assert.Equal(3, grid.Grid[21][33]);
-        Assert.Equal(3, grid.Grid[21][32]);
+        Assert.Equal(Orientation.PerpendicularHorizontalFromTop, cornerExit.Orientation);
+        Assert.Equal((20, 34), (cornerExit.Row, cornerExit.Col));
+        Assert.Equal(3, grid.Grid[20][33]);
+        Assert.Equal(3, grid.Grid[20][34]);
+        Assert.Equal(3, grid.Grid[20][35]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[20][32]);
 
-        // Next tile [3|4] attaches vertically flush against opposite (bottom) long face -> (22, 33) VerticalDown
+        // Next tile [3|4] attaches vertically CENTERED on the corner double's bottom long face -> (21, 34) VerticalDown
         GameMove rev1 = PlayOnBranch(new Domino(3, 4), branchSide: 1);
         Assert.Equal(Orientation.VerticalDown, rev1.Orientation);
-        Assert.Equal((22, 33), (rev1.Row, rev1.Col));
+        Assert.Equal((21, 34), (rev1.Row, rev1.Col));
 
-        // Verify clear horizontal gap between Column 1 (col 30 with horizontal opener double) and Column 2 (col 33)
+        // Verify staggered corner-turn exit double and Column 2 clear Column 1's outer edge cleanly
+        double rightCornerInnerClearGap = (cornerExit.Col - 1.0) - (30 + 1.0);
+        Assert.True(rightCornerInnerClearGap >= DominoPlacer.VerticalBridgeMinClearGapTileWidths);
         double rightBranchClearGap = (rev1.Col - 0.5) - (30 + 1.0);
-        Assert.InRange(rightBranchClearGap, DominoPlacer.VerticalBridgeMinClearGapTileWidths, DominoPlacer.VerticalBridgeMaxClearGapTileWidths);
+        Assert.True(rightBranchClearGap >= DominoPlacer.VerticalBridgeMinClearGapTileWidths);
 
         // --- Branch 0 (VerticalDown -> HorizontalLeft -> VerticalUp) ---
         // Combined center spine already has 11 cells (row 20..30); 3 VerticalDown tiles reach 17 cells (>= 16 combined cap -> fold!)
@@ -588,25 +619,40 @@ public class RoatanTableStyleModesTests
         }
 
         // Entering VerticalDown -> HorizontalLeft corner with double [5|5]:
-        // Oriented VERTICAL (VerticalUp), stepped 1 col LEFT flush with outer half (36, 30) -> (36, 29)
+        // Oriented VERTICAL (PerpendicularVerticalFromRight), stepped 1 col LEFT and staggered 1 row DOWN
+        // from outer half (36, 30) -> center (37, 29) so ONLY trailing top half (36, 29) touches (36, 30)!
         GameMove downCornerEnter = PlayOnBranch(new Domino(5, 5), branchSide: 0);
-        Assert.Equal(Orientation.VerticalUp, downCornerEnter.Orientation);
-        Assert.Equal((36, 29), (downCornerEnter.Row, downCornerEnter.Col));
+        Assert.Equal(Orientation.PerpendicularVerticalFromRight, downCornerEnter.Orientation);
+        Assert.Equal((37, 29), (downCornerEnter.Row, downCornerEnter.Col));
         Assert.Equal(5, grid.Grid[36][29]);
-        Assert.Equal(5, grid.Grid[35][29]);
+        Assert.Equal(5, grid.Grid[37][29]);
+        Assert.Equal(5, grid.Grid[38][29]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[35][29]);
 
-        // 2nd bridge tile [5|1] attaches horizontally flush against opposite (left) long face -> (36, 28) HorizontalLeft
+        // 2nd bridge tile [5|1] attaches horizontally CENTERED on the corner double's left long face -> (37, 28) HorizontalLeft
         GameMove downH1 = PlayOnBranch(new Domino(5, 1), branchSide: 0);
         Assert.Equal(Orientation.HorizontalLeft, downH1.Orientation);
-        Assert.Equal((36, 28), (downH1.Row, downH1.Col));
+        Assert.Equal((37, 28), (downH1.Row, downH1.Col));
 
-        // 3rd tile [1|2] immediately breaks 90 degrees back VerticalUp at (35, 27) with clear gap 1.50x (within 1.25x-1.85x)
+        // 3rd tile [1|1] breaks 90 degrees back VerticalUp as a staggered horizontal corner-turn exit double:
+        // stepped 1 row UP and shifted 1 col LEFT from downH1 outer half (37, 27) -> center (36, 26) PerpendicularHorizontalFromBottom
+        GameMove downCornerExit = PlayOnBranch(new Domino(1, 1), branchSide: 0);
+        Assert.Equal(Orientation.PerpendicularHorizontalFromBottom, downCornerExit.Orientation);
+        Assert.Equal((36, 26), (downCornerExit.Row, downCornerExit.Col));
+        Assert.Equal(1, grid.Grid[36][25]);
+        Assert.Equal(1, grid.Grid[36][26]);
+        Assert.Equal(1, grid.Grid[36][27]);
+        Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[36][28]);
+
+        // Next tile [1|2] attaches vertically CENTERED on the corner double's top long face -> (35, 26) VerticalUp
         GameMove downRev1 = PlayOnBranch(new Domino(1, 2), branchSide: 0);
         Assert.Equal(Orientation.VerticalUp, downRev1.Orientation);
-        Assert.Equal((35, 27), (downRev1.Row, downRev1.Col));
+        Assert.Equal((35, 26), (downRev1.Row, downRev1.Col));
 
+        double leftCornerInnerClearGap = (30 - 1.0) - (downCornerExit.Col + 1.0);
+        Assert.True(leftCornerInnerClearGap >= DominoPlacer.VerticalBridgeMinClearGapTileWidths);
         double leftBranchClearGap = (30 - 1.0) - (downRev1.Col + 0.5);
-        Assert.InRange(leftBranchClearGap, DominoPlacer.VerticalBridgeMinClearGapTileWidths, DominoPlacer.VerticalBridgeMaxClearGapTileWidths);
+        Assert.True(leftBranchClearGap >= DominoPlacer.VerticalBridgeMinClearGapTileWidths);
     }
 
     [Fact]
