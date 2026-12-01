@@ -45,6 +45,7 @@ public class LobbyFrameHandlers(
         handler.RegisterHandler(FrameCommandType.RemoveTableBot, RemoveTableBotCallback);
         handler.RegisterHandler(FrameCommandType.StartTableMatch, StartTableMatchCallback);
         handler.RegisterHandler(FrameCommandType.SendTableInvite, SendTableInviteCallback);
+        handler.RegisterHandler(FrameCommandType.UpdateLobbySettings, UpdateLobbySettingsCallback);
     }
 
     private async Task CreateLobbyCallback(MessageFrame frame, IClient client)
@@ -61,7 +62,8 @@ public class LobbyFrameHandlers(
             OneOnePlayoff = dto.OneOnePlayoff,
             TurnTimerSeconds = dto.TurnTimerSeconds,
             AutoSkipSeconds = dto.AutoSkipSeconds,
-            BotSpeedMode = dto.BotSpeedMode.HasValue ? DominoCommon.com.domino.common.Scripts.Enums.MatchTimingConfig.DefaultOnlineBotSpeedMode : null
+            BotSpeedMode = dto.BotSpeedMode.HasValue ? DominoCommon.com.domino.common.Scripts.Enums.MatchTimingConfig.DefaultOnlineBotSpeedMode : null,
+            RoatanTableStyle = dto.RoatanTableStyle
         });
         ResponseObjectDto<LobbyDto> response = DtoBuilder.GetLobbyDto(lobby);
         Chat chat = await dispatcher.Dispatch(new GetChatQuery(lobby.ChatId));
@@ -478,6 +480,51 @@ public class LobbyFrameHandlers(
         catch
         {
         }
+    }
+
+    private async Task UpdateLobbySettingsCallback(MessageFrame frame, IClient client)
+    {
+        LobbySettingsUpdateDto dto = string.IsNullOrWhiteSpace(frame.Message)
+            ? new LobbySettingsUpdateDto()
+            : frame.GetObjectFromMessage<LobbySettingsUpdateDto>();
+
+        Game? activeGame = gameManager?.GetForClient(client);
+        if (activeGame is null && dto.LobbyId > 0 && client.User is not null)
+        {
+            Game? byId = gameManager?.GetById(dto.LobbyId);
+            if (byId is not null && !byId.IsMatchOver && byId.Players.Any(p => p.Id == client.User.Id))
+            {
+                activeGame = byId;
+            }
+        }
+
+        if (activeGame is not null && !activeGame.IsMatchOver)
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.Unknown, "Table Style is locked once the match has started."),
+                frame.CommandType)));
+            return;
+        }
+
+        Lobby? lobby = lobbyManager.GetLobbyForClient(client);
+        if (lobby is null)
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.PlayerNotInALobby, "Table Style can only be changed during pre-match table setup."),
+                frame.CommandType)));
+            return;
+        }
+
+        if (!lobbyManager.TryUpdateRoatanTableStyle(client, lobby.Id, dto.TableStyle, out string error))
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.Unknown, error),
+                frame.CommandType)));
+            return;
+        }
+
+        await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(DtoBuilder.GetLobbyDto(lobby), frame.CommandType)));
+        await BroadcastTableStateAsync(lobby, excludeClientId: client.Id);
     }
 
     private async Task SendTableInviteCallback(MessageFrame frame, IClient client)

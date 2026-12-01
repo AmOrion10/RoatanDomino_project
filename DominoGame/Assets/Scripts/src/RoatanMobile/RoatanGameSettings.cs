@@ -23,6 +23,7 @@ public static class RoatanGameSettings
     private const string PrefMuteOpponentTalkKey = "RoatanDomino_MuteOpponentTableTalk";
     private const string PrefDmTeammatesOnlyKey = "RoatanDomino_DmTeammatesOnly";
     private const string PrefSelectedThemeKey = "RoatanDomino_SelectedThemeId";
+    private const string PrefTableStyleKey = "RoatanDomino_TableStyle";
 
     public const int DefaultTurnTimerSeconds = MatchTimingConfig.DefaultClientTurnTimerSeconds; // 15s
     public const int DefaultAutoSkipSeconds = MatchTimingConfig.DefaultAutoSkipSeconds;         // 5s
@@ -35,6 +36,7 @@ public static class RoatanGameSettings
     private static int turnTimerSeconds = DefaultTurnTimerSeconds;
     private static int autoSkipSeconds = DefaultAutoSkipSeconds;
     private static BotSpeedMode botSpeedMode = BotSpeedMode.Natural;
+    private static RoatanTableStyle tableStyle = RoatanTableStyle.Horizontal;
     private static bool sfxEnabled = true;
     private static int sfxVolumePercent = 100;
     private static bool hapticsEnabled = true;
@@ -57,6 +59,11 @@ public static class RoatanGameSettings
     public static BotSpeedMode BotSpeedMode
     {
         get { EnsureInitialized(); return botSpeedMode; }
+    }
+
+    public static RoatanTableStyle TableStyle
+    {
+        get { EnsureInitialized(); return tableStyle; }
     }
 
     public static bool SfxEnabled
@@ -128,6 +135,11 @@ public static class RoatanGameSettings
 
         int rawBotSpeed = PlayerPrefs.GetInt(PrefBotSpeedKey, (int)BotSpeedMode.Natural);
         botSpeedMode = MatchTimingConfig.NormalizeBotSpeed((BotSpeedMode)rawBotSpeed, BotSpeedMode.Natural);
+
+        int rawTableStyle = PlayerPrefs.GetInt(PrefTableStyleKey, (int)RoatanTableStyle.Horizontal);
+        tableStyle = rawTableStyle == (int)RoatanTableStyle.Vertical
+            ? RoatanTableStyle.Vertical
+            : RoatanTableStyle.Horizontal;
 
         if (PlayerPrefs.HasKey(PrefSfxEnabledKey))
         {
@@ -212,6 +224,19 @@ public static class RoatanGameSettings
         if (botSpeedMode == normalized) return;
         botSpeedMode = normalized;
         PlayerPrefs.SetInt(PrefBotSpeedKey, (int)botSpeedMode);
+        PlayerPrefs.Save();
+        NotifyChanged();
+    }
+
+    public static void SetTableStyle(RoatanTableStyle style)
+    {
+        EnsureInitialized();
+        RoatanTableStyle normalized = style == RoatanTableStyle.Vertical
+            ? RoatanTableStyle.Vertical
+            : RoatanTableStyle.Horizontal;
+        if (tableStyle == normalized) return;
+        tableStyle = normalized;
+        PlayerPrefs.SetInt(PrefTableStyleKey, (int)tableStyle);
         PlayerPrefs.Save();
         NotifyChanged();
     }
@@ -407,6 +432,11 @@ public static class RoatanGameSettings
             case BotSpeedMode.Relaxed: return "Relaxed (2.2s – 3.5s per move)";
             default: return "Natural (1.1s – 2.2s per move)";
         }
+    }
+
+    public static string FormatTableStyleLabel(RoatanTableStyle style)
+    {
+        return style == RoatanTableStyle.Vertical ? "Vertical" : "Horizontal";
     }
 
     private static void NotifyChanged()

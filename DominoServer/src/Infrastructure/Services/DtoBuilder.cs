@@ -48,6 +48,7 @@ public static class DtoBuilder
             Ranked = lobby.Ranked,
             Code = lobby.Code,
             TableStyle = lobby.TableStyle,
+            RoatanTableStyle = lobby.RoatanTableStyle,
             MatchFormat = lobby.MatchFormat,
             OneOnePlayoff = lobby.OneOnePlayoff,
             TurnTimerSeconds = lobby.EffectiveTurnTimerSeconds,
@@ -184,6 +185,7 @@ public static class DtoBuilder
             Name = l.Name,
             IsPublic = l.IsPublic,
             TableStyle = l.TableStyle,
+            RoatanTableStyle = l.RoatanTableStyle,
             MatchFormat = l.MatchFormat,
             OneOnePlayoff = l.OneOnePlayoff,
             TurnTimerSeconds = l.EffectiveTurnTimerSeconds,
@@ -226,6 +228,7 @@ public static class DtoBuilder
                     Name = string.IsNullOrWhiteSpace(game.MatchTitle) ? $"Live Match #{game.Id}" : game.MatchTitle,
                     IsPublic = true,
                     TableStyle = game.TableStyle,
+                    RoatanTableStyle = game.RoatanTableStyle,
                     MatchFormat = game.MatchFormat,
                     OneOnePlayoff = game.OneOnePlayoff,
                     TurnTimerSeconds = game.TurnTimerSeconds,
@@ -266,6 +269,7 @@ public static class DtoBuilder
             MatchTitle = string.IsNullOrWhiteSpace(game.MatchTitle) ? $"Live Match #{game.Id}" : game.MatchTitle,
             MatchFormat = game.MatchFormat,
             TableStyle = game.TableStyle,
+            RoatanTableStyle = game.RoatanTableStyle,
             HandNumber = game.HandNumber,
             CurrentTurnPlayerId = game.Players.Count > 0 ? game.PlayerPlaying.Id : 0,
             TurnTimer = GetTimerDto(game.PlayerTurnTimer),
@@ -538,6 +542,7 @@ public static class DtoBuilder
             dto.DealPresentationRemainingMs = game.GetDealPresentationRemainingMs();
             dto.PresentationDelayMs = Game.OpeningPresentationDelayMs;
             dto.RoundStartTimestampUtc = game.RoundStartTimestampUtc;
+            dto.RoatanTableStyle = game.RoatanTableStyle;
         }
         return dto;
     }
@@ -573,6 +578,7 @@ public static class DtoBuilder
                 RemainingGraceSeconds = remainingGraceSeconds,
                 MatchFormat = game.MatchFormat,
                 TableStyle = game.TableStyle,
+                RoatanTableStyle = game.RoatanTableStyle,
                 MatchTitle = game.MatchTitle
             }
         };
@@ -595,6 +601,7 @@ public static class DtoBuilder
             MatchTitle = game.MatchTitle,
             MatchFormat = game.MatchFormat,
             TableStyle = game.TableStyle,
+            RoatanTableStyle = game.RoatanTableStyle,
             OneOnePlayoff = game.OneOnePlayoff,
             TurnTimerSeconds = game.TurnTimerSeconds,
             AutoSkipSeconds = game.AutoSkipSeconds,

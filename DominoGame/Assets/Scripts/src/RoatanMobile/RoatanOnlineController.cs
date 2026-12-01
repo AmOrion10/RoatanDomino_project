@@ -312,11 +312,13 @@ public class RoatanOnlineController : MonoBehaviour
     private string teamInviteUsernameDraft = string.Empty;
     private int createLobbyMaxPlayers = 4;
     private TableStyle createTableStyle = TableStyle.BLOCK;
+    private RoatanTableStyle createBoardTableStyle = RoatanTableStyle.Horizontal;
     private MatchFormat createMatchFormat = MatchFormat.SIX_LOV;
     private bool createOneOnePlayoff = false;
     private readonly Dictionary<int, Image> createMaxPlayerBtns = new Dictionary<int, Image>();
     private readonly Dictionary<int, GameObject> createMaxPlayerObjs = new Dictionary<int, GameObject>();
     private readonly Dictionary<TableStyle, Image> createTableStyleBtns = new Dictionary<TableStyle, Image>();
+    private readonly Dictionary<RoatanTableStyle, Image> createBoardTableStyleBtns = new Dictionary<RoatanTableStyle, Image>();
     private readonly Dictionary<MatchFormat, Image> createMatchFormatBtns = new Dictionary<MatchFormat, Image>();
     private Button createOneOnePlayoffBtn;
     private Image createOneOnePlayoffImg;
@@ -332,6 +334,9 @@ public class RoatanOnlineController : MonoBehaviour
     private TMP_Text lobbyTimerLabel;
     private RectTransform tableDiagramRoot;
     private TMP_Text tableFeltLabel;
+    private TMP_Text lobbyTableStyleLabel;
+    private readonly Dictionary<RoatanTableStyle, Button> lobbyTableStyleBtnRefs = new Dictionary<RoatanTableStyle, Button>();
+    private readonly Dictionary<RoatanTableStyle, Image> lobbyTableStyleBtns = new Dictionary<RoatanTableStyle, Image>();
     private readonly List<GameObject> spawnedSeatCards = new List<GameObject>();
     private Button startMatchBtn;
     private Image startMatchBtnImg;
@@ -620,6 +625,7 @@ public class RoatanOnlineController : MonoBehaviour
     private int activeOnlineHandNumber = 1;
     private MatchFormat activeOnlineMatchFormat = MatchFormat.SIX_LOV;
     private TableStyle activeOnlineTableStyle = TableStyle.BLOCK;
+    private RoatanTableStyle activeOnlineBoardTableStyle = RoatanTableStyle.Horizontal;
     private bool activeOnlineOneOnePlayoff;
     private bool activeOnlineIsTeam2v2;
     private readonly Dictionary<int, int> activeOnlineTeamScores = new Dictionary<int, int>();
@@ -641,6 +647,8 @@ public class RoatanOnlineController : MonoBehaviour
     public bool IsInAnyOnlineMatchView =>
         onlineRoot != null && onlineRoot.activeSelf &&
         onlineGameView != null && onlineGameView.activeSelf;
+
+    public RoatanTableStyle ActiveOnlineBoardTableStyle => activeOnlineBoardTableStyle;
 
     public void RecenterOnlineBoard()
     {
@@ -982,6 +990,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.SwitchTableSeatResponseEvent += OnTableActionLobbyUpdatedResponse;
         eh.AddTableBotResponseEvent += OnTableActionLobbyUpdatedResponse;
         eh.RemoveTableBotResponseEvent += OnTableActionLobbyUpdatedResponse;
+        eh.UpdateLobbySettingsResponseEvent += OnTableActionLobbyUpdatedResponse;
         eh.StartTableMatchResponseEvent += OnStartTableMatchResponse;
         eh.TableStateUpdatedEvent += OnTableStateUpdated;
         eh.GetInfoProfileResponseEvent += OnGetInfoProfileResponse;
@@ -1063,6 +1072,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.SwitchTableSeatResponseEvent -= OnTableActionLobbyUpdatedResponse;
         eh.AddTableBotResponseEvent -= OnTableActionLobbyUpdatedResponse;
         eh.RemoveTableBotResponseEvent -= OnTableActionLobbyUpdatedResponse;
+        eh.UpdateLobbySettingsResponseEvent -= OnTableActionLobbyUpdatedResponse;
         eh.StartTableMatchResponseEvent -= OnStartTableMatchResponse;
         eh.TableStateUpdatedEvent -= OnTableStateUpdated;
         eh.GetInfoProfileResponseEvent -= OnGetInfoProfileResponse;
@@ -2098,10 +2108,25 @@ public class RoatanOnlineController : MonoBehaviour
             MaxNumberOfPlayer = effectiveMaxPlayers,
             Public = true,
             TableStyle = createTableStyle,
+            RoatanTableStyle = createBoardTableStyle,
             MatchFormat = createMatchFormat,
             OneOnePlayoff = createMatchFormat == MatchFormat.SIX_LOV ? createOneOnePlayoff : false,
             TurnTimerSeconds = createTurnTimerSeconds,
             AutoSkipSeconds = createAutoSkipSeconds
+        }));
+    }
+
+    private void RequestUpdateLobbyTableStyle(RoatanTableStyle style)
+    {
+        if (!EnsureConnectedForRequest() || currentLobby == null) return;
+        if (!IsLocalPlayerTableHost() || localReady) return;
+        if (currentLobby.RoatanTableStyle == style) return;
+
+        RoatanSoundFX.Instance?.PlayTap();
+        subscribedClient.AddToSendQueue(MessageFrameBuilder.UpdateLobbySettingsFrame(new LobbySettingsUpdateDto
+        {
+            LobbyId = currentLobby.Id,
+            TableStyle = style
         }));
     }
 
@@ -2216,6 +2241,63 @@ public class RoatanOnlineController : MonoBehaviour
         }
         subscribedClient.AddToSendQueue(MessageFrameBuilder.ReadyLobbyFrame());
         RefreshLobbyReadyButton();
+        RefreshLobbyTableStyleBar(IsLocalPlayerTableHost());
+    }
+
+    private void RefreshLobbyTableStyleBar(bool isHost)
+    {
+        if (currentLobby == null) return;
+        RoatanTableStyle lobbyBoardStyle = currentLobby.RoatanTableStyle;
+        bool hostCanEditStyle = isHost && !localReady;
+        if (lobbyTableStyleLabel != null)
+        {
+            if (hostCanEditStyle)
+            {
+                lobbyTableStyleLabel.text = "Table Style:";
+                lobbyTableStyleLabel.color = RoatanVisualAssets.BrightGold;
+            }
+            else if (isHost && localReady)
+            {
+                lobbyTableStyleLabel.text = "Table Style (Unready to edit):";
+                lobbyTableStyleLabel.color = new Color(1f, 0.80f, 0.36f);
+            }
+            else
+            {
+                lobbyTableStyleLabel.text = "Table Style (Host):";
+                lobbyTableStyleLabel.color = new Color(0.76f, 0.92f, 0.96f);
+            }
+        }
+
+        foreach (KeyValuePair<RoatanTableStyle, Image> kv in lobbyTableStyleBtns)
+        {
+            if (kv.Value == null) continue;
+            bool active = kv.Key == lobbyBoardStyle;
+            if (lobbyTableStyleBtnRefs.TryGetValue(kv.Key, out Button btnRef) && btnRef != null)
+            {
+                btnRef.interactable = hostCanEditStyle;
+            }
+
+            if (hostCanEditStyle)
+            {
+                kv.Value.color = active ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.InactiveSlate;
+                TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+                if (lbl != null)
+                {
+                    lbl.color = active ? new Color(0.06f, 0.09f, 0.13f, 1f) : Color.white;
+                }
+            }
+            else
+            {
+                kv.Value.color = active
+                    ? new Color(0.56f, 0.45f, 0.18f, 0.94f)
+                    : new Color(0.11f, 0.16f, 0.22f, 0.72f);
+                TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+                if (lbl != null)
+                {
+                    lbl.color = active ? new Color(1f, 0.94f, 0.72f, 0.98f) : new Color(0.56f, 0.64f, 0.70f, 0.75f);
+                }
+            }
+        }
     }
 
     private void LeaveCurrentLobby()
@@ -2801,7 +2883,7 @@ public class RoatanOnlineController : MonoBehaviour
                     ? $"  <color=#FF6B6B>[LIVE • {table.SpectatorCount}]</color>"
                     : (table.IsHouseTable ? "  <color=#F7C948>[HOUSE]</color>" : string.Empty));
             string hostName = string.IsNullOrWhiteSpace(table.Creator) ? "House" : table.Creator;
-            string modeBadge = FormatLobbyRulesBadge(table.MatchFormat, table.TableStyle, table.OneOnePlayoff, table.TurnTimerSeconds, table.AutoSkipSeconds, table.BotSpeedMode);
+            string modeBadge = FormatLobbyRulesBadge(table.MatchFormat, table.TableStyle, table.OneOnePlayoff, table.TurnTimerSeconds, table.AutoSkipSeconds, table.BotSpeedMode, table.RoatanTableStyle);
             string seatedSummary = (table.SeatedPlayers != null && table.SeatedPlayers.Count > 0)
                 ? string.Join(", ", table.SeatedPlayers)
                 : "Open — tap Join to sit!";
@@ -3192,6 +3274,7 @@ public class RoatanOnlineController : MonoBehaviour
             activeOnlineHandNumber = 1;
             activeOnlineMatchFormat = currentLobby?.MatchFormat ?? MatchFormat.SIX_LOV;
             activeOnlineTableStyle = currentLobby?.TableStyle ?? TableStyle.BLOCK;
+            activeOnlineBoardTableStyle = currentLobby?.RoatanTableStyle ?? RoatanTableStyle.Horizontal;
             activeOnlineOneOnePlayoff = currentLobby?.OneOnePlayoff ?? false;
             activeOnlinePlayers.Clear();
             if (currentLobby?.Players != null)
@@ -3273,7 +3356,7 @@ public class RoatanOnlineController : MonoBehaviour
             return $"Lead {topScore}/{targetWins}";
         }
 
-        return FormatLobbyRulesBadge(activeOnlineMatchFormat, activeOnlineTableStyle, activeOnlineOneOnePlayoff);
+        return FormatLobbyRulesBadge(activeOnlineMatchFormat, activeOnlineTableStyle, activeOnlineOneOnePlayoff, boardTableStyle: activeOnlineBoardTableStyle);
     }
 
     private int ResolveOnlinePlayerTeamId(long playerId)
@@ -3552,6 +3635,10 @@ public class RoatanOnlineController : MonoBehaviour
         RefreshOnlineSpectatorHUD();
 
         int resolvedMatchId = dto?.MatchId ?? (activeOnlineMatchId > 0 ? activeOnlineMatchId : (currentLobby != null ? currentLobby.Id : 0));
+        if (dto != null)
+        {
+            activeOnlineBoardTableStyle = dto.RoatanTableStyle;
+        }
 
         // Persist active match session in PlayerPrefs so player can rejoin after disconnect/crash
         if (dto != null && !string.IsNullOrWhiteSpace(dto.ReconnectToken) && subscribedClient?.User != null)
@@ -5030,7 +5117,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (rejoinModal != null)
         {
-            string rules = FormatLobbyRulesBadge(info.MatchFormat, info.TableStyle, null);
+            string rules = FormatLobbyRulesBadge(info.MatchFormat, info.TableStyle, null, boardTableStyle: info.RoatanTableStyle);
             string title = string.IsNullOrWhiteSpace(info.MatchTitle) ? $"Match #{info.MatchId}" : info.MatchTitle;
             rejoinModalBodyLabel.text = $"You have a reserved seat in an active match:\n<b>{title}</b>\n{rules}\n\nTap <b>PLAY</b> within the 60s window to reclaim your seat with zero penalty!";
             rejoinModalTimerLabel.text = $"Time remaining to rejoin: {info.RemainingGraceSeconds}s";
@@ -5168,6 +5255,7 @@ public class RoatanOnlineController : MonoBehaviour
         activeOnlineHandNumber = snapHandNum;
         activeOnlineMatchFormat = snap.MatchFormat;
         activeOnlineTableStyle = snap.TableStyle;
+        activeOnlineBoardTableStyle = snap.RoatanTableStyle;
         activeOnlineOneOnePlayoff = snap.OneOnePlayoff;
         activeOnlinePlayers.Clear();
         if (snap.Players != null)
@@ -5197,6 +5285,7 @@ public class RoatanOnlineController : MonoBehaviour
             Name = activeOnlineMatchTitle,
             MatchFormat = snap.MatchFormat,
             TableStyle = snap.TableStyle,
+            RoatanTableStyle = snap.RoatanTableStyle,
             OneOnePlayoff = snap.OneOnePlayoff,
             TurnTimerSeconds = activeOnlineRoomTurnTimerSeconds,
             AutoSkipSeconds = activeOnlineRoomAutoSkipSeconds,
@@ -5278,7 +5367,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Update header with live counts, round & scores
         List<string> headerParts = new List<string>();
-        string rulesShort = FormatLobbyRulesBadge(snap.MatchFormat, snap.TableStyle, snap.OneOnePlayoff);
+        string rulesShort = FormatLobbyRulesBadge(snap.MatchFormat, snap.TableStyle, snap.OneOnePlayoff, boardTableStyle: snap.RoatanTableStyle);
         headerParts.Add($"{rulesShort} • Rd {snapHandNum}");
         if (snap.Players != null && snap.NumberOfDominoPerPlayer != null)
         {
@@ -5637,26 +5726,9 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
-    private (int innerPip, int outerPip) ResolveOnlineMovePipPair(MoveDto move)
-    {
-        if (move == null || move.Domino == null) return (0, 0);
-        if (move.InnerPip.HasValue && move.OuterPip.HasValue)
-        {
-            return (move.InnerPip.Value, move.OuterPip.Value);
-        }
-        if (move.Domino.Side1 == move.Domino.Side2)
-        {
-            return (move.Domino.Side1, move.Domino.Side2);
-        }
-
-        int inner = ResolveFallbackInnerPip(move);
-        int outer = move.Domino.Side1 == inner ? move.Domino.Side2 : move.Domino.Side1;
-        return (inner, outer);
-    }
-
     private void OnOnlineEmptyFeltTapped()
     {
-        if (onlineSelectedDomino == null && !(onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen))
+        if (onlineSelectedDomino == null)
         {
             return;
         }
@@ -5693,7 +5765,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (matching.Count == 0)
         {
-            if (onlineSelectedDomino != null || (onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen))
+            if (onlineSelectedDomino != null)
             {
                 onlineSelectedDomino = null;
                 ClearOnlineSlots();
@@ -5705,10 +5777,27 @@ public class RoatanOnlineController : MonoBehaviour
 
         RoatanSoundFX.Instance?.PlayTap();
 
-        // One-Tap Single-End Auto-Play setting: immediately play if this tile has only one legal placement
-        if (matching.Count == 1 && RoatanGameSettings.OneTapAutoPlaySingleEnd)
+        bool alreadySelected = onlineSelectedDomino != null &&
+                               ((onlineSelectedDomino.Side1 == tile.Side1 && onlineSelectedDomino.Side2 == tile.Side2) ||
+                                (onlineSelectedDomino.Side1 == tile.Side2 && onlineSelectedDomino.Side2 == tile.Side1));
+
+        // Deduplicate by distinct open board end so single-end tiles place immediately on re-tap or One-Tap setting
+        List<MoveDto> distinctEndMoves = new List<MoveDto>();
+        HashSet<long> seenEndKeys = new HashSet<long>();
+        for (int i = 0; i < matching.Count; i++)
         {
-            SubmitOnlineMove(matching[0]);
+            MoveDto m = matching[i];
+            if (m == null) continue;
+            long key = ((long)m.Row << 16) | (uint)(m.Col & 0xFFFF);
+            if (seenEndKeys.Add(key))
+            {
+                distinctEndMoves.Add(m);
+            }
+        }
+
+        if (distinctEndMoves.Count == 1 && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
+        {
+            SubmitOnlineMove(distinctEndMoves[0]);
             return;
         }
 
@@ -5717,39 +5806,30 @@ public class RoatanOnlineController : MonoBehaviour
 
         if (onlineBoardView != null)
         {
-            // Keep active end tracking inside ShowOnlineMoveSlots so switching hand tiles seamlessly updates preview cards
             foreach (GameObject go in onlineSlotObjs)
             {
                 if (go != null) Destroy(go);
             }
             onlineSlotObjs.Clear();
 
-            onlineBoardView.ShowOnlineMoveSlots(matching, SubmitOnlineMove, ResolveOnlineMovePipPair);
+            onlineBoardView.ShowOnlineMoveSlots(distinctEndMoves, SubmitOnlineMove);
 
             if (onlineMatchStatus != null)
             {
-                int distinctEnds = matching.Select(m => ((long)m.Row << 16) | (uint)(m.Col & 0xFFFF)).Distinct().Count();
-                if (onlineBoardView.IsOrientationPickerOpen)
+                if (onlineSlamArmed)
                 {
-                    onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(onlineSlamArmed);
+                    onlineMatchStatus.text = distinctEndMoves.Count == 1
+                        ? "SLAM ARMED! Tap the glowing end to SLAM!"
+                        : "SLAM ARMED! Tap a glowing end to SLAM!";
                 }
-                else if (distinctEnds > 1)
+                else
                 {
-                    onlineMatchStatus.text = onlineSlamArmed
-                        ? "SLAM ARMED! Tap an open chain end to SLAM!"
-                        : "Tap an open chain end to choose orientation.";
+                    onlineMatchStatus.text = distinctEndMoves.Count == 1
+                        ? "Tap the glowing end to place (or tap tile again)."
+                        : "Tap a glowing end to place.";
                 }
             }
         }
-    }
-
-    private void OnOnlineOrientationPickerOpened()
-    {
-        if (onlineMatchStatus == null || onlineBoardView == null || !onlineBoardView.IsOrientationPickerOpen)
-        {
-            return;
-        }
-        onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(onlineSlamArmed);
     }
 
     private void OnOnlineSlamButtonClicked()
@@ -5772,20 +5852,13 @@ public class RoatanOnlineController : MonoBehaviour
         {
             if (onlineSlamArmed)
             {
-                if (onlineSelectedDomino != null && onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen)
-                {
-                    onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(slamArmed: true);
-                }
-                else
-                {
-                    onlineMatchStatus.text = onlineSelectedDomino != null
-                        ? "SLAM ARMED! Tap an open end or orientation to SLAM!"
-                        : "SLAM ARMED! Tap a glowing domino to SLAM!";
-                }
+                onlineMatchStatus.text = onlineSelectedDomino != null
+                    ? "SLAM ARMED! Tap a glowing end to SLAM!"
+                    : "SLAM ARMED! Tap a glowing domino to SLAM!";
             }
-            else if (onlineSelectedDomino != null && onlineBoardView != null && onlineBoardView.IsOrientationPickerOpen)
+            else if (onlineSelectedDomino != null)
             {
-                onlineMatchStatus.text = onlineBoardView.FormatOrientationPickerPrompt(slamArmed: false);
+                onlineMatchStatus.text = "Tap a glowing end to place.";
             }
             else
             {
@@ -6260,21 +6333,21 @@ public class RoatanOnlineController : MonoBehaviour
         quickRankedLabel = quickRankedBtn.GetComponentInChildren<TMP_Text>();
         quickRankedLabel.color = new Color(0.06f, 0.10f, 0.14f, 1f);
 
-        // Compact Create Table Card (Mode Pills, Host Timers, Sliders Icon & Private Table Code Row — zero bot settings)
-        GameObject createCard = CreateCard(hubView.transform, "CreateTableCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, 253f), new Vector2(972f, 552f));
+        // Compact Create Table Card (Mode Pills, Board Layout Style, Host Timers, Sliders Icon & Private Table Code Row)
+        GameObject createCard = CreateCard(hubView.transform, "CreateTableCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, 250f), new Vector2(972f, 584f));
         CreateOutline(createCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.80f));
 
-        CreateText(createCard.transform, "CreateHdr", "Create Table", 31, FontStyles.Bold, Color.white, new Vector2(-286f, 236f), new Vector2(340f, 44f)).alignment = TextAlignmentOptions.MidlineLeft;
-        createLobbyNameInput = CreateInputField(createCard.transform, "TableNameInput", "New Table Name", "Roatan Table", new Vector2(176f, 236f), new Vector2(560f, 52f));
+        CreateText(createCard.transform, "CreateHdr", "Create Table", 30, FontStyles.Bold, Color.white, new Vector2(-286f, 254f), new Vector2(340f, 44f)).alignment = TextAlignmentOptions.MidlineLeft;
+        createLobbyNameInput = CreateInputField(createCard.transform, "TableNameInput", "New Table Name", "Roatan Table", new Vector2(176f, 254f), new Vector2(560f, 48f));
 
-        // Table Style Row (Block | Draw)
+        // Game Variant Row (Block | Draw)
         TableStyle[] styles = { TableStyle.BLOCK, TableStyle.DRAW };
         string[] styleLabels = { "Block (Cerrado)", "Classic Draw" };
         float[] styleXs = { -232f, 232f };
         for (int i = 0; i < styles.Length; i++)
         {
             TableStyle st = styles[i];
-            Button sb = CreatePillButton(createCard.transform, $"Style_{st}", styleLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(styleXs[i], 166f), new Vector2(448f, 62f), 26, () =>
+            Button sb = CreatePillButton(createCard.transform, $"Style_{st}", styleLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(styleXs[i], 192f), new Vector2(448f, 54f), 25, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
                 createTableStyle = st;
@@ -6291,7 +6364,7 @@ public class RoatanOnlineController : MonoBehaviour
         for (int i = 0; i < formats.Length; i++)
         {
             MatchFormat mf = formats[i];
-            Button fb = CreatePillButton(createCard.transform, $"Fmt_{mf}", formatLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(fmtXs[i], 94f), new Vector2(294f, 62f), 25, () =>
+            Button fb = CreatePillButton(createCard.transform, $"Fmt_{mf}", formatLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(fmtXs[i], 130f), new Vector2(294f, 54f), 24, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
                 createMatchFormat = mf;
@@ -6307,7 +6380,7 @@ public class RoatanOnlineController : MonoBehaviour
         for (int i = 0; i < maxChoices.Length; i++)
         {
             int count = maxChoices[i];
-            Button b = CreatePillButton(createCard.transform, $"MaxP_{count}", $"{count} Players", RoatanVisualAssets.InactiveSlate, new Vector2(xs[i], 23f), new Vector2(294f, 60f), 24, () =>
+            Button b = CreatePillButton(createCard.transform, $"MaxP_{count}", $"{count} Players", RoatanVisualAssets.InactiveSlate, new Vector2(xs[i], 68f), new Vector2(294f, 54f), 23, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
                 createLobbyMaxPlayers = count;
@@ -6318,7 +6391,7 @@ public class RoatanOnlineController : MonoBehaviour
             createMaxPlayerObjs[count] = b.gameObject;
         }
 
-        createOneOnePlayoffBtn = CreatePillButton(createCard.transform, "BtnOnlineOneOne", "", RoatanVisualAssets.InactiveSlate, new Vector2(0f, 23f), new Vector2(912f, 60f), 25, () =>
+        createOneOnePlayoffBtn = CreatePillButton(createCard.transform, "BtnOnlineOneOne", "", RoatanVisualAssets.InactiveSlate, new Vector2(0f, 68f), new Vector2(912f, 54f), 24, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             createOneOnePlayoff = !createOneOnePlayoff;
@@ -6326,25 +6399,46 @@ public class RoatanOnlineController : MonoBehaviour
         });
         CreateOutline(createOneOnePlayoffBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
         createOneOnePlayoffImg = createOneOnePlayoffBtn.GetComponent<Image>();
-        createOneOnePlayoffLabel = CreateText(createOneOnePlayoffBtn.transform, "OneOneTxt", "4P (2v2 Partners)  •  1-1 Playoff: OFF", 25, FontStyles.Bold, Color.white, new Vector2(-36f, 0f), new Vector2(780f, 48f));
+        createOneOnePlayoffLabel = CreateText(createOneOnePlayoffBtn.transform, "OneOneTxt", "4P (2v2 Partners)  •  1-1 Playoff: OFF", 24, FontStyles.Bold, Color.white, new Vector2(-36f, 0f), new Vector2(780f, 44f));
         createOneOnePlayoffLabel.alignment = TextAlignmentOptions.MidlineLeft;
         createOneOnePlayoffLabel.raycastTarget = false;
-        CreateIcon(createOneOnePlayoffBtn.transform, "SlidersIco", RoatanVisualAssets.IconSlidersSprite, Color.white, new Vector2(414f, 0f), new Vector2(38f, 38f));
+        CreateIcon(createOneOnePlayoffBtn.transform, "SlidersIco", RoatanVisualAssets.IconSlidersSprite, Color.white, new Vector2(414f, 0f), new Vector2(36f, 36f));
+
+        // Table Style Row (Horizontal [Default] | Vertical) — locked when match starts
+        GameObject boardStyleRow = CreateCard(createCard.transform, "CreateTableStyleRow", RoatanVisualAssets.DeepNavyField, new Vector2(0f, 6f), new Vector2(912f, 54f));
+        CreateOutline(boardStyleRow.transform, new Color(0.28f, 0.46f, 0.58f, 0.52f));
+        TMP_Text btsLbl = CreateText(boardStyleRow.transform, "TableStyleLbl", "Table Style:", 22, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-334f, 0f), new Vector2(210f, 42f));
+        btsLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        RoatanTableStyle[] boardStyles = { RoatanTableStyle.Horizontal, RoatanTableStyle.Vertical };
+        string[] boardStyleLabels = { "Horizontal", "Vertical" };
+        float[] boardStyleXs = { -58f, 276f };
+        for (int i = 0; i < boardStyles.Length; i++)
+        {
+            RoatanTableStyle capturedBoardStyle = boardStyles[i];
+            Button bsb = CreatePillButton(boardStyleRow.transform, $"CreateBoardStyle_{capturedBoardStyle}", boardStyleLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(boardStyleXs[i], 0f), new Vector2(316f, 42f), 22, () =>
+            {
+                RoatanSoundFX.Instance?.PlayTap();
+                createBoardTableStyle = capturedBoardStyle;
+                RefreshCreateLobbySelections();
+            });
+            CreateOutline(bsb.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
+            createBoardTableStyleBtns[capturedBoardStyle] = bsb.GetComponent<Image>();
+        }
 
         // Host Turn Timer (5s–60s, 5s steps) + Auto-Skip Timer (0s–30s, 5s steps) Row
-        GameObject turnTimerBox = CreateCard(createCard.transform, "CreateTurnTimerBox", RoatanVisualAssets.DeepNavyField, new Vector2(-232f, -49f), new Vector2(448f, 62f));
+        GameObject turnTimerBox = CreateCard(createCard.transform, "CreateTurnTimerBox", RoatanVisualAssets.DeepNavyField, new Vector2(-232f, -58f), new Vector2(448f, 56f));
         CreateOutline(turnTimerBox.transform, new Color(0.28f, 0.46f, 0.58f, 0.52f));
         TMP_Text turnLbl = CreateText(turnTimerBox.transform, "TurnLbl", "Turn:", 22, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-168f, 0f), new Vector2(96f, 44f));
         turnLbl.alignment = TextAlignmentOptions.MidlineLeft;
-        Button turnMinusBtn = CreatePillButton(turnTimerBox.transform, "BtnTurnMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(-62f, 0f), new Vector2(62f, 48f), 32, () =>
+        Button turnMinusBtn = CreatePillButton(turnTimerBox.transform, "BtnTurnMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(-62f, 0f), new Vector2(62f, 44f), 30, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             createTurnTimerSeconds = MatchTimingConfig.NormalizeOnlineTurnTimer(createTurnTimerSeconds - MatchTimingConfig.TimerStepSeconds);
             RefreshCreateLobbySelections();
         });
         CreateOutline(turnMinusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
-        createTurnTimerValueLabel = CreateText(turnTimerBox.transform, "TurnVal", "15s", 24, FontStyles.Bold, Color.white, new Vector2(42f, 0f), new Vector2(126f, 46f));
-        Button turnPlusBtn = CreatePillButton(turnTimerBox.transform, "BtnTurnPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(150f, 0f), new Vector2(62f, 48f), 30, () =>
+        createTurnTimerValueLabel = CreateText(turnTimerBox.transform, "TurnVal", "15s", 24, FontStyles.Bold, Color.white, new Vector2(42f, 0f), new Vector2(126f, 44f));
+        Button turnPlusBtn = CreatePillButton(turnTimerBox.transform, "BtnTurnPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(150f, 0f), new Vector2(62f, 44f), 28, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             createTurnTimerSeconds = MatchTimingConfig.NormalizeOnlineTurnTimer(createTurnTimerSeconds + MatchTimingConfig.TimerStepSeconds);
@@ -6352,23 +6446,23 @@ public class RoatanOnlineController : MonoBehaviour
         });
         CreateOutline(turnPlusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
 
-        GameObject skipTimerBox = CreateCard(createCard.transform, "CreateAutoSkipBox", RoatanVisualAssets.DeepNavyField, new Vector2(232f, -49f), new Vector2(448f, 62f));
+        GameObject skipTimerBox = CreateCard(createCard.transform, "CreateAutoSkipBox", RoatanVisualAssets.DeepNavyField, new Vector2(232f, -58f), new Vector2(448f, 56f));
         CreateOutline(skipTimerBox.transform, new Color(0.28f, 0.46f, 0.58f, 0.52f));
         TMP_Text skipLbl = CreateText(skipTimerBox.transform, "SkipLbl", "Skip:", 22, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(-168f, 0f), new Vector2(96f, 44f));
         skipLbl.alignment = TextAlignmentOptions.MidlineLeft;
-        Button skipMinusBtn = CreatePillButton(skipTimerBox.transform, "BtnSkipMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(-62f, 0f), new Vector2(62f, 48f), 32, () =>
+        Button skipMinusBtn = CreatePillButton(skipTimerBox.transform, "BtnSkipMinus", "-", RoatanVisualAssets.DarkTealButton, new Vector2(-62f, 0f), new Vector2(62f, 44f), 30, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             createAutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(createAutoSkipSeconds - MatchTimingConfig.TimerStepSeconds);
             RefreshCreateLobbySelections();
         });
         CreateOutline(skipMinusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
-        createAutoSkipValueLabel = CreateText(skipTimerBox.transform, "SkipVal", "5s", 23, FontStyles.Bold, Color.white, new Vector2(42f, 0f), new Vector2(130f, 46f));
+        createAutoSkipValueLabel = CreateText(skipTimerBox.transform, "SkipVal", "5s", 23, FontStyles.Bold, Color.white, new Vector2(42f, 0f), new Vector2(130f, 44f));
         createAutoSkipValueLabel.enableWordWrapping = false;
         createAutoSkipValueLabel.enableAutoSizing = true;
         createAutoSkipValueLabel.fontSizeMin = 17;
         createAutoSkipValueLabel.fontSizeMax = 23;
-        Button skipPlusBtn = CreatePillButton(skipTimerBox.transform, "BtnSkipPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(150f, 0f), new Vector2(62f, 48f), 30, () =>
+        Button skipPlusBtn = CreatePillButton(skipTimerBox.transform, "BtnSkipPlus", "+", RoatanVisualAssets.DarkTealButton, new Vector2(150f, 0f), new Vector2(62f, 44f), 28, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             createAutoSkipSeconds = MatchTimingConfig.NormalizeAutoSkipSeconds(createAutoSkipSeconds + MatchTimingConfig.TimerStepSeconds);
@@ -6376,19 +6470,19 @@ public class RoatanOnlineController : MonoBehaviour
         });
         CreateOutline(skipPlusBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
 
-        Button createBtn = CreatePillButton(createCard.transform, "BtnCreateTable", "Create Table", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -130f), new Vector2(912f, 72f), 31, RequestCreateLobby);
+        Button createBtn = CreatePillButton(createCard.transform, "BtnCreateTable", "Create Table", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -134f), new Vector2(912f, 68f), 31, RequestCreateLobby);
         CreateOutline(createBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.70f));
         createLobbyBtnLabel = createBtn.GetComponentInChildren<TMP_Text>();
 
         // Private Table Code + Join Code Row integrated at bottom of Create Table Card
-        joinCodeInput = CreateInputField(createCard.transform, "JoinCodeInput", "Private Table Code", "", new Vector2(-156f, -216f), new Vector2(598f, 68f));
-        Button codeBtn = CreatePillButton(createCard.transform, "BtnJoinCode", "Join Code", RoatanVisualAssets.BrightLagoon, new Vector2(304f, -216f), new Vector2(302f, 68f), 27, RequestJoinByCode);
+        joinCodeInput = CreateInputField(createCard.transform, "JoinCodeInput", "Private Table Code", "", new Vector2(-156f, -218f), new Vector2(598f, 64f));
+        Button codeBtn = CreatePillButton(createCard.transform, "BtnJoinCode", "Join Code", RoatanVisualAssets.BrightLagoon, new Vector2(304f, -218f), new Vector2(302f, 64f), 27, RequestJoinByCode);
         joinCodeBtnLabel = codeBtn.GetComponentInChildren<TMP_Text>();
 
         RefreshCreateLobbySelections();
 
         // Expanded Browser Card: Icon-Driven Navigation Bar (Tables | Players | Ranks | Teams | Chat | Refresh)
-        GameObject listCard = CreateCard(hubView.transform, "TablesBrowserCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, -445f), new Vector2(972f, 810f));
+        GameObject listCard = CreateCard(hubView.transform, "TablesBrowserCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, -460f), new Vector2(972f, 780f));
         CreateOutline(listCard.transform, new Color(0.28f, 0.46f, 0.58f, 0.50f));
 
         const float tabY = 355f;
@@ -6664,7 +6758,7 @@ public class RoatanOnlineController : MonoBehaviour
         GameObject diagramObj = new GameObject("DominoTableDiagram");
         diagramObj.transform.SetParent(card.transform, false);
         tableDiagramRoot = diagramObj.AddComponent<RectTransform>();
-        tableDiagramRoot.anchoredPosition = new Vector2(0f, 174f);
+        tableDiagramRoot.anchoredPosition = new Vector2(0f, 196f);
         tableDiagramRoot.sizeDelta = new Vector2(920f, 640f);
 
         GameObject felt = CreateCard(tableDiagramRoot, "TableFelt", new Color(0.05f, 0.34f, 0.25f, 0.98f), Vector2.zero, new Vector2(380f, 232f));
@@ -6681,8 +6775,35 @@ public class RoatanOnlineController : MonoBehaviour
         fdImg.raycastTarget = false;
         tableFeltLabel = CreateText(felt.transform, "FeltLabel", "ROATAN TABLE\n2v2 Partners", 25, FontStyles.Bold, new Color(0.98f, 0.94f, 0.80f), new Vector2(0f, -44f), new Vector2(346f, 114f));
 
+        // Pre-Match Table Style Setup Bar (Host toggles Horizontal | Vertical before hitting Ready)
+        GameObject lobbyStyleBar = CreateCard(card.transform, "LobbyTableStyleBar", RoatanVisualAssets.DeepNavyField, new Vector2(0f, -176f), new Vector2(886f, 70f));
+        CreateOutline(lobbyStyleBar.transform, new Color(0.95f, 0.74f, 0.24f, 0.58f));
+        lobbyTableStyleLabel = CreateText(lobbyStyleBar.transform, "LobbyTableStyleLbl", "Table Style:", 22, FontStyles.Bold, RoatanVisualAssets.BrightGold, new Vector2(-248f, 0f), new Vector2(356f, 48f));
+        lobbyTableStyleLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        lobbyTableStyleLabel.enableWordWrapping = false;
+        lobbyTableStyleLabel.enableAutoSizing = true;
+        lobbyTableStyleLabel.fontSizeMin = 16;
+        lobbyTableStyleLabel.fontSizeMax = 22;
+
+        lobbyTableStyleBtnRefs.Clear();
+        lobbyTableStyleBtns.Clear();
+        RoatanTableStyle[] lobbyStyles = { RoatanTableStyle.Horizontal, RoatanTableStyle.Vertical };
+        string[] lobbyStyleLabels = { "Horizontal", "Vertical" };
+        float[] lobbyStyleXs = { 66f, 308f };
+        for (int i = 0; i < lobbyStyles.Length; i++)
+        {
+            RoatanTableStyle capturedStyle = lobbyStyles[i];
+            Button lsb = CreatePillButton(lobbyStyleBar.transform, $"BtnLobbyTableStyle_{capturedStyle}", lobbyStyleLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(lobbyStyleXs[i], 0f), new Vector2(226f, 52f), 22, () =>
+            {
+                RequestUpdateLobbyTableStyle(capturedStyle);
+            });
+            CreateOutline(lsb.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
+            lobbyTableStyleBtnRefs[capturedStyle] = lsb;
+            lobbyTableStyleBtns[capturedStyle] = lsb.GetComponent<Image>();
+        }
+
         // Full-Width Icon Button: Invite Online Players (Online bots are locked server-side to Relaxed pacing & competitive AI)
-        Button inviteBtn = CreatePillButton(card.transform, "BtnInviteOnlinePlayers", "", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -264f), new Vector2(886f, 82f), 27, () =>
+        Button inviteBtn = CreatePillButton(card.transform, "BtnInviteOnlinePlayers", "", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -268f), new Vector2(886f, 82f), 27, () =>
         {
             RoatanSoundFX.Instance?.PlayTap();
             RequestPlayerRoster();
@@ -6773,7 +6894,6 @@ public class RoatanOnlineController : MonoBehaviour
         onlineBoardView.Initialize(vpRect, uiFont);
         onlineBoardView.SetSafeMargins(left: 44f, right: 44f, top: 74f, bottom: 132f);
         onlineBoardView.EmptyFeltTapped += OnOnlineEmptyFeltTapped;
-        onlineBoardView.OrientationPickerOpened += OnOnlineOrientationPickerOpened;
         onlineBoardContent = onlineBoardView.BoardContent;
         onlineTilesLayer = onlineBoardView.TilesLayer;
         onlineSlotsLayer = onlineBoardView.SlotsLayer;
@@ -9796,6 +9916,7 @@ public class RoatanOnlineController : MonoBehaviour
         SpectatorMatchSnapshotDto snap = dto.Object;
         isSpectatingMatch = true;
         spectatingGameId = snap.GameId;
+        activeOnlineBoardTableStyle = snap.RoatanTableStyle;
         spectatingMatchTitle = !string.IsNullOrWhiteSpace(snap.MatchTitle) ? snap.MatchTitle : $"Live Match #{snap.GameId}";
         liveSpectatorCount = Math.Max(1, snap.SpectatorCount);
         spectatingPlayers.Clear();
@@ -10761,6 +10882,17 @@ public class RoatanOnlineController : MonoBehaviour
             kv.Value.color = kv.Key == createTableStyle ? RoatanVisualAssets.BrightLagoon : new Color(0.14f, 0.22f, 0.28f, 1f);
         }
 
+        foreach (KeyValuePair<RoatanTableStyle, Image> kv in createBoardTableStyleBtns)
+        {
+            bool active = kv.Key == createBoardTableStyle;
+            kv.Value.color = active ? RoatanVisualAssets.BrightGold : new Color(0.14f, 0.22f, 0.28f, 1f);
+            TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+            if (lbl != null)
+            {
+                lbl.color = active ? new Color(0.06f, 0.09f, 0.13f, 1f) : Color.white;
+            }
+        }
+
         foreach (KeyValuePair<MatchFormat, Image> kv in createMatchFormatBtns)
         {
             bool active = kv.Key == createMatchFormat;
@@ -10826,13 +10958,15 @@ public class RoatanOnlineController : MonoBehaviour
         bool? oneOnePlayoff,
         int? turnTimerSeconds = null,
         int? autoSkipSeconds = null,
-        BotSpeedMode? botSpeedMode = null)
+        BotSpeedMode? botSpeedMode = null,
+        RoatanTableStyle? boardTableStyle = null)
     {
         string fmtStr = !format.HasValue ? "Classic"
             : (format.Value == MatchFormat.SIX_LOV ? "Six-Lov (2v2)"
             : (format.Value == MatchFormat.TWO_BEST ? "Two-Best" : "Cut-Throat (FFA)"));
         string styleStr = !style.HasValue ? "Draw"
             : (style.Value == TableStyle.BLOCK ? "Block (Cerrado)" : "Classic Draw");
+        string layoutStr = $"  •  {RoatanGameSettings.FormatTableStyleLabel(boardTableStyle ?? RoatanTableStyle.Horizontal)}";
         string playoffStr = (format == MatchFormat.SIX_LOV && oneOnePlayoff == true) ? "  •  1-1 Playoff" : "";
         string timingStr = string.Empty;
         if (turnTimerSeconds.HasValue || autoSkipSeconds.HasValue)
@@ -10841,7 +10975,7 @@ public class RoatanOnlineController : MonoBehaviour
             int effSkip = MatchTimingConfig.NormalizeAutoSkipSeconds(autoSkipSeconds);
             timingStr = $"  •  Turn {effTurn}s / Skip {RoatanGameSettings.FormatAutoSkipCompact(effSkip)}";
         }
-        return $"{fmtStr}  •  {styleStr}{playoffStr}{timingStr}";
+        return $"{fmtStr}  •  {styleStr}{layoutStr}{playoffStr}{timingStr}";
     }
 
     private bool IsLocalPlayerTableHost()
@@ -10870,7 +11004,8 @@ public class RoatanOnlineController : MonoBehaviour
             currentLobby.OneOnePlayoff,
             currentLobby.TurnTimerSeconds,
             currentLobby.AutoSkipSeconds,
-            currentLobby.BotSpeedMode);
+            currentLobby.BotSpeedMode,
+            currentLobby.RoatanTableStyle);
         int seatedCount = currentLobby.Players != null ? currentLobby.Players.Count : 0;
         lobbyInfoLabel.text = $"{rulesBadge}{humansOnlyPart}\nSeated: {seatedCount}/{currentLobby.MaxNumberOfPlayer}{codePart}{deadlinePart}";
 
@@ -10929,6 +11064,8 @@ public class RoatanOnlineController : MonoBehaviour
                 break;
             }
         }
+
+        RefreshLobbyTableStyleBar(isHost);
 
         foreach (GameObject go in spawnedSeatCards) Destroy(go);
         spawnedSeatCards.Clear();

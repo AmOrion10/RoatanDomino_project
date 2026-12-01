@@ -46,7 +46,8 @@ public class GameManager(IChatManager chatManager) : IGameManager
         GameMode mode = lobby.Ranked ? GameMode.Ranked : GameMode.UnRanked;
         Game game;
         if (lobby.TableStyle.HasValue || lobby.MatchFormat.HasValue || lobby.OneOnePlayoff.HasValue ||
-            lobby.TurnTimerSeconds.HasValue || lobby.AutoSkipSeconds.HasValue || lobby.BotSpeedMode.HasValue || hasBots)
+            lobby.TurnTimerSeconds.HasValue || lobby.AutoSkipSeconds.HasValue || lobby.BotSpeedMode.HasValue ||
+            lobby.RoatanTableStyle != RoatanTableStyle.Horizontal || hasBots)
         {
             TableStyle tableStyle = lobby.TableStyle ?? TableStyle.DRAW;
             MatchFormat matchFormat = lobby.MatchFormat ?? MatchFormat.CUT_THROAT;
@@ -63,7 +64,8 @@ public class GameManager(IChatManager chatManager) : IGameManager
                 oneOnePlayoff: oneOnePlayoff,
                 turnTimerSeconds: lobby.TurnTimerSeconds,
                 autoSkipSeconds: lobby.AutoSkipSeconds,
-                botSpeedMode: lobby.EffectiveBotSpeedMode)
+                botSpeedMode: lobby.EffectiveBotSpeedMode,
+                roatanTableStyle: lobby.RoatanTableStyle)
             {
                 ChatId = chatManager.CreateChat("Game"),
                 LobbyId = lobby.Id,

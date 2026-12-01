@@ -19,6 +19,7 @@ public class CreateLobbyCommand : ICommand<Domain.Lobby>
     public int? TurnTimerSeconds { get; set; }
     public int? AutoSkipSeconds { get; set; }
     public BotSpeedMode? BotSpeedMode { get; set; }
+    public RoatanTableStyle? RoatanTableStyle { get; set; }
 }
 
 public class CreateLobbyCommandHandler(ILobbyManager lobbyManager) : ICommandHandler<CreateLobbyCommand, Domain.Lobby>
@@ -40,6 +41,7 @@ public class CreateLobbyCommandHandler(ILobbyManager lobbyManager) : ICommandHan
             oneOnePlayoff: request.OneOnePlayoff,
             turnTimerSeconds: request.TurnTimerSeconds,
             autoSkipSeconds: request.AutoSkipSeconds,
-            botSpeedMode: request.BotSpeedMode));
+            botSpeedMode: request.BotSpeedMode,
+            roatanTableStyle: request.RoatanTableStyle));
     }
 }

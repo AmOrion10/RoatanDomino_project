@@ -32,5 +32,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
 
         [JsonProperty(PropertyName = "bsm", NullValueHandling = NullValueHandling.Ignore)]
         public BotSpeedMode? BotSpeedMode { get; set; }
+
+        [JsonProperty(PropertyName = "rts", NullValueHandling = NullValueHandling.Ignore)]
+        public RoatanTableStyle? RoatanTableStyle { get; set; }
     }
 }

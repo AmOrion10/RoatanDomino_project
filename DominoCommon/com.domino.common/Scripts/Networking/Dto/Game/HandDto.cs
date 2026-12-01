@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 
+using DominoCommon.com.domino.common.Scripts.Enums;
+
 using Newtonsoft.Json;
 
 namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
@@ -33,5 +35,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "rst", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? RoundStartTimestampUtc { get; set; }
+
+        [JsonProperty(PropertyName = "rts", NullValueHandling = NullValueHandling.Ignore)]
+        public RoatanTableStyle RoatanTableStyle { get; set; } = RoatanTableStyle.Horizontal;
     }
 }

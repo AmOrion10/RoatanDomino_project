@@ -95,5 +95,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby
 
         [JsonProperty(PropertyName = "sv", NullValueHandling = NullValueHandling.Ignore)]
         public long StateVersion { get; set; }
+
+        [JsonProperty(PropertyName = "rts", NullValueHandling = NullValueHandling.Ignore)]
+        public RoatanTableStyle RoatanTableStyle { get; set; } = RoatanTableStyle.Horizontal;
     }
 }

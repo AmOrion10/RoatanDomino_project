@@ -37,6 +37,7 @@ public class Game
     public DateTime EndTime { get; set; }
     public GameMode Mode { get; set; }
     public TableStyle TableStyle { get; }
+    public RoatanTableStyle RoatanTableStyle { get; }
     public MatchFormat MatchFormat { get; }
     public bool OneOnePlayoff { get; }
     public int TurnTimerSeconds { get; }
@@ -196,13 +197,17 @@ public class Game
         bool oneOnePlayoff = false,
         int? turnTimerSeconds = null,
         int? autoSkipSeconds = null,
-        BotSpeedMode? botSpeedMode = null)
+        BotSpeedMode? botSpeedMode = null,
+        RoatanTableStyle roatanTableStyle = RoatanTableStyle.Horizontal)
     {
         Stack = new DominoStack(seed);
         botTimingRng = seed.HasValue ? new Random(seed.Value ^ 0x5A3C19) : new Random();
         Id = id;
         Players = players;
-        placer = new DominoPlacer(gridDto);
+        RoatanTableStyle = Enum.IsDefined(typeof(RoatanTableStyle), roatanTableStyle)
+            ? roatanTableStyle
+            : RoatanTableStyle.Horizontal;
+        placer = new DominoPlacer(gridDto, RoatanTableStyle);
         Mode = mode;
         TableStyle = tableStyle;
         MatchFormat = matchFormat;
@@ -326,7 +331,7 @@ public class Game
         TriggerBreakReset();
 
         gridDto = new GameGridDto(NumberOfRows, NumberOfCols);
-        placer = new DominoPlacer(gridDto);
+        placer = new DominoPlacer(gridDto, RoatanTableStyle);
         Stack.Reset(seed);
         DistributeDominoes();
         PlaceFirstDomino();
@@ -345,7 +350,7 @@ public class Game
 
         NextRoundAutoAdvanceRemainingSeconds = 0.0;
         gridDto = new GameGridDto(NumberOfRows, NumberOfCols);
-        placer = new DominoPlacer(gridDto);
+        placer = new DominoPlacer(gridDto, RoatanTableStyle);
         Stack.Reset(seed);
         DistributeDominoes();
     }
@@ -585,9 +590,10 @@ public class Game
 
     private void ApplyOpeningDomino(GamePlayer poser, Domino openingDomino)
     {
-        Orientation orientation = openingDomino.Side1 == openingDomino.Side2
-            ? Orientation.PerpendicularVerticalFromLeft
-            : Orientation.HorizontalLeft;
+        bool isDouble = openingDomino.Side1 == openingDomino.Side2;
+        Orientation orientation = RoatanTableStyle == RoatanTableStyle.Vertical
+            ? (isDouble ? Orientation.PerpendicularHorizontalFromBottom : Orientation.VerticalUp)
+            : (isDouble ? Orientation.PerpendicularVerticalFromLeft : Orientation.HorizontalLeft);
 
         GameMove move = new(openingDomino, NumberOfRows / 2, NumberOfCols / 2, orientation, poser.Id);
         placer.PlaceFirstDomino(poser, move);

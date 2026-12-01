@@ -133,5 +133,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame
 
         // Stateless Guest Authentication
         GuestLogin,
+
+        // Pre-Match Table Setup Settings (Host TableStyle Horizontal/Vertical)
+        UpdateLobbySettings,
     }
 }

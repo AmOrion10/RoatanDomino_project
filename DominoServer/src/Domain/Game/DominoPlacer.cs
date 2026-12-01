@@ -1,10 +1,17 @@
+using DominoCommon.com.domino.common.Scripts.Enums;
 using DominoCommon.com.domino.common.Scripts.Networking;
 
 namespace Domain.Game;
 
-public class DominoPlacer(GameGridDto gridDto)
+public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle = RoatanTableStyle.Horizontal)
 {
+    private const int HorizontalMaxColOffset = 5;
+    private const int VerticalMaxRowOffset = 5;
+    private const int SerpentineFoldSteps = 2;
+
     public MoveRecorder MoveHistory = new();
+    public RoatanTableStyle RoatanTableStyle { get; } = roatanTableStyle;
+
     private readonly MoveValidator validator = new(gridDto);
     private List<DominoEndPosition> endDominoes = [];
     private int openEndA = -1;
@@ -37,46 +44,124 @@ public class DominoPlacer(GameGridDto gridDto)
     {
         int newEndOuterPip;
         int newEndBranchSide;
+        Orientation newEndTravelDir;
+        Orientation newEndPendingReverse;
 
         switch (move.Orientation)
         {
             case Orientation.HorizontalLeft:
-                // Inner cell (row, col) exposes Side2 to the right branch; outer cell (row, col - 1) exposes Side1 to the left branch.
+                // Horizontal Table Style opening non-double:
+                // Inner cell (row, col) exposes Side2 to Branch 1 (+X); outer cell (row, col - 1) exposes Side1 to Branch 0 (-X).
                 gridDto.Grid[move.Row][move.Col] = move.Domino.Side2;
                 gridDto.Grid[move.Row][move.Col - 1] = move.Domino.Side1;
                 move.InnerPip = move.Domino.Side2;
                 move.OuterPip = move.Domino.Side1;
                 move.BranchSide = 0;
-                endDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 1), move.Domino, move.Domino.Side2, branchSide: 1));
+                endDominoes.Add(new DominoEndPosition(
+                    new GridCell(move.Row, move.Col + 1),
+                    move.Domino,
+                    move.Domino.Side2,
+                    branchSide: 1,
+                    travelDirection: Orientation.HorizontalRight,
+                    foldStepsRemaining: 0,
+                    pendingReverseDirection: Orientation.HorizontalLeft));
                 newEndOuterPip = move.Domino.Side1;
                 newEndBranchSide = 0;
+                newEndTravelDir = Orientation.HorizontalLeft;
+                newEndPendingReverse = Orientation.HorizontalRight;
                 break;
+
             case Orientation.PerpendicularVerticalFromLeft:
+                // Horizontal Table Style opening double (Option A: vertical / perpendicular across horizontal spine):
                 gridDto.Grid[move.Row - 1][move.Col] = move.Domino.Side1;
                 gridDto.Grid[move.Row][move.Col] = move.Domino.Side1;
                 gridDto.Grid[move.Row + 1][move.Col] = move.Domino.Side1;
                 move.InnerPip = move.Domino.Side1;
                 move.OuterPip = move.Domino.Side1;
                 move.BranchSide = 0;
-                endDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col - 1), move.Domino, move.Domino.Side1, branchSide: 0));
+                endDominoes.Add(new DominoEndPosition(
+                    new GridCell(move.Row, move.Col - 1),
+                    move.Domino,
+                    move.Domino.Side1,
+                    branchSide: 0,
+                    travelDirection: Orientation.HorizontalLeft,
+                    foldStepsRemaining: 0,
+                    pendingReverseDirection: Orientation.HorizontalRight));
                 newEndOuterPip = move.Domino.Side1;
                 newEndBranchSide = 1;
+                newEndTravelDir = Orientation.HorizontalRight;
+                newEndPendingReverse = Orientation.HorizontalLeft;
                 break;
+
+            case Orientation.VerticalUp:
+                // Vertical Table Style opening non-double:
+                // Inner cell (row, col) exposes Side1 to Branch 0 (Down); outer cell (row - 1, col) exposes Side2 to Branch 1 (Up).
+                gridDto.Grid[move.Row][move.Col] = move.Domino.Side1;
+                gridDto.Grid[move.Row - 1][move.Col] = move.Domino.Side2;
+                move.InnerPip = move.Domino.Side1;
+                move.OuterPip = move.Domino.Side2;
+                move.BranchSide = 1;
+                endDominoes.Add(new DominoEndPosition(
+                    new GridCell(move.Row + 1, move.Col),
+                    move.Domino,
+                    move.Domino.Side1,
+                    branchSide: 0,
+                    travelDirection: Orientation.VerticalDown,
+                    foldStepsRemaining: 0,
+                    pendingReverseDirection: Orientation.VerticalUp));
+                newEndOuterPip = move.Domino.Side2;
+                newEndBranchSide = 1;
+                newEndTravelDir = Orientation.VerticalUp;
+                newEndPendingReverse = Orientation.VerticalDown;
+                break;
+
+            case Orientation.PerpendicularHorizontalFromBottom:
+                // Vertical Table Style opening double (Option A: horizontal / perpendicular across vertical spine):
+                gridDto.Grid[move.Row][move.Col - 1] = move.Domino.Side1;
+                gridDto.Grid[move.Row][move.Col] = move.Domino.Side1;
+                gridDto.Grid[move.Row][move.Col + 1] = move.Domino.Side1;
+                move.InnerPip = move.Domino.Side1;
+                move.OuterPip = move.Domino.Side1;
+                move.BranchSide = 0;
+                endDominoes.Add(new DominoEndPosition(
+                    new GridCell(move.Row + 1, move.Col),
+                    move.Domino,
+                    move.Domino.Side1,
+                    branchSide: 0,
+                    travelDirection: Orientation.VerticalDown,
+                    foldStepsRemaining: 0,
+                    pendingReverseDirection: Orientation.VerticalUp));
+                newEndOuterPip = move.Domino.Side1;
+                newEndBranchSide = 1;
+                newEndTravelDir = Orientation.VerticalUp;
+                newEndPendingReverse = Orientation.VerticalDown;
+                break;
+
             default:
                 gridDto.Grid[move.Row][move.Col] = move.Domino.Side2;
                 gridDto.Grid[move.Row][move.Col - 1] = move.Domino.Side1;
                 move.InnerPip = move.Domino.Side2;
                 move.OuterPip = move.Domino.Side1;
                 move.BranchSide = 0;
-                endDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 1), move.Domino, move.Domino.Side2, branchSide: 1));
+                endDominoes.Add(new DominoEndPosition(
+                    new GridCell(move.Row, move.Col + 1),
+                    move.Domino,
+                    move.Domino.Side2,
+                    branchSide: 1,
+                    travelDirection: Orientation.HorizontalRight,
+                    foldStepsRemaining: 0,
+                    pendingReverseDirection: Orientation.HorizontalLeft));
                 newEndOuterPip = move.Domino.Side1;
                 newEndBranchSide = 0;
+                newEndTravelDir = Orientation.HorizontalLeft;
+                newEndPendingReverse = Orientation.HorizontalRight;
                 break;
         }
+
         openEndA = move.Domino.Side1;
         openEndB = move.Domino.Side2;
         MoveHistory.AddToHistory(move);
-        UpdatePlacementPositions(move, newEndOuterPip, newEndBranchSide);
+        UpdatePlacementPositions(move, previousEnd: null, newEndOuterPip, newEndBranchSide, newEndTravelDir, foldStepsOverride: 0, pendingReverseOverride: newEndPendingReverse);
     }
 
     private bool CanPlaceDomino(GameMove move)
@@ -117,27 +202,14 @@ public class DominoPlacer(GameGridDto gridDto)
             int innerPip = endPos.OpenPip;
             int outerPip = domino.Side1 == innerPip ? domino.Side2 : domino.Side1;
 
-            if (domino.IsDouble())
-            {
-                Orientation[] perpendicularOrientations = [Orientation.PerpendicularHorizontalFromBottom, Orientation.PerpendicularHorizontalFromTop, Orientation.PerpendicularVerticalFromLeft, Orientation.PerpendicularVerticalFromRight];
-                foreach (Orientation orientation in perpendicularOrientations)
-                {
-                    GameMove candidate = new(domino, endPos.GridCell.Row, endPos.GridCell.Col, orientation, playerId, innerPip, outerPip, endPos.BranchSide);
-                    if (CanPlaceDomino(candidate))
-                    {
-                        possibleMoves.Add(candidate);
-                    }
-                }
-                continue;
-            }
-
-            Orientation[] normalOrientations = [Orientation.HorizontalLeft, Orientation.HorizontalRight, Orientation.VerticalDown, Orientation.VerticalUp];
-            foreach (Orientation orientation in normalOrientations)
+            Orientation[] orderedCandidates = BuildDeterministicOrientations(endPos, domino.IsDouble());
+            foreach (Orientation orientation in orderedCandidates)
             {
                 GameMove candidate = new(domino, endPos.GridCell.Row, endPos.GridCell.Col, orientation, playerId, innerPip, outerPip, endPos.BranchSide);
                 if (CanPlaceDomino(candidate))
                 {
                     possibleMoves.Add(candidate);
+                    break;
                 }
             }
         }
@@ -206,52 +278,240 @@ public class DominoPlacer(GameGridDto gridDto)
         }
 
         MoveHistory.AddToHistory(move);
-        UpdatePlacementPositions(move, outerPip, branchSide);
+        UpdatePlacementPositions(move, endPos, outerPip, branchSide);
     }
 
-    private void UpdatePlacementPositions(GameMove move, int outerPip, int branchSide)
+    private void UpdatePlacementPositions(
+        GameMove move,
+        DominoEndPosition? previousEnd,
+        int outerPip,
+        int branchSide,
+        Orientation? travelOverride = null,
+        int? foldStepsOverride = null,
+        Orientation? pendingReverseOverride = null)
     {
         List<DominoEndPosition> newEndDominoes = endDominoes.Where(endPosition =>
             gridDto.Grid[endPosition.GridCell.Row][endPosition.GridCell.Col] == GameGridDto.EmptySpotValue).ToList();
+
+        (Orientation nextTravel, int nextFoldSteps, Orientation nextPendingReverse) = travelOverride.HasValue
+            ? (travelOverride.Value, foldStepsOverride ?? 0, pendingReverseOverride ?? OppositeDirection(travelOverride.Value))
+            : ComputeNextSerpentineState(move.Orientation, previousEnd, branchSide);
 
         switch (move.Orientation)
         {
             case Orientation.HorizontalLeft:
                 if (move.Col - 2 > 0)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col - 2), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col - 2), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.HorizontalRight:
                 if (move.Col + 2 < gridDto.Col - 1)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 2), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 2), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.VerticalUp:
                 if (move.Row - 2 > 0)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row - 2, move.Col), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row - 2, move.Col), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.VerticalDown:
                 if (move.Row + 2 < gridDto.Row - 1)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row + 2, move.Col), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row + 2, move.Col), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.PerpendicularHorizontalFromBottom:
                 if (move.Row - 1 > 0)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row - 1, move.Col), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row - 1, move.Col), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.PerpendicularHorizontalFromTop:
                 if (move.Row + 1 < gridDto.Row - 1)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row + 1, move.Col), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row + 1, move.Col), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.PerpendicularVerticalFromLeft:
                 if (move.Col + 1 < gridDto.Col - 1)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 1), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col + 1), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
             case Orientation.PerpendicularVerticalFromRight:
                 if (move.Col - 1 > 0)
-                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col - 1), move.Domino, outerPip, branchSide));
+                    newEndDominoes.Add(new DominoEndPosition(new GridCell(move.Row, move.Col - 1), move.Domino, outerPip, branchSide, nextTravel, nextFoldSteps, nextPendingReverse));
                 break;
         }
 
         endDominoes.Clear();
         endDominoes = newEndDominoes;
+    }
+
+    private Orientation[] BuildDeterministicOrientations(DominoEndPosition endPos, bool isDouble)
+    {
+        if (isDouble)
+        {
+            Orientation primaryDouble = endPos.TravelDirection switch
+            {
+                Orientation.HorizontalRight => Orientation.PerpendicularVerticalFromLeft,
+                Orientation.HorizontalLeft => Orientation.PerpendicularVerticalFromRight,
+                Orientation.VerticalUp => Orientation.PerpendicularHorizontalFromBottom,
+                Orientation.VerticalDown => Orientation.PerpendicularHorizontalFromTop,
+                _ => RoatanTableStyle == RoatanTableStyle.Vertical
+                    ? Orientation.PerpendicularHorizontalFromBottom
+                    : Orientation.PerpendicularVerticalFromLeft
+            };
+
+            Orientation[] allDoubles =
+            [
+                Orientation.PerpendicularVerticalFromLeft,
+                Orientation.PerpendicularVerticalFromRight,
+                Orientation.PerpendicularHorizontalFromBottom,
+                Orientation.PerpendicularHorizontalFromTop
+            ];
+
+            List<Orientation> orderedDoubles = [primaryDouble];
+            foreach (Orientation candidate in allDoubles)
+            {
+                if (!orderedDoubles.Contains(candidate))
+                {
+                    orderedDoubles.Add(candidate);
+                }
+            }
+            return [.. orderedDoubles];
+        }
+
+        Orientation foldDir = GetFoldDirection(endPos.BranchSide);
+        Orientation travel = endPos.TravelDirection;
+
+        List<Orientation> ordered = [];
+        if (IsOnPrimaryAxis(travel))
+        {
+            if (IsAtTableMargin(endPos))
+            {
+                ordered.Add(foldDir);
+                ordered.Add(travel);
+                ordered.Add(OppositeDirection(foldDir));
+                ordered.Add(OppositeDirection(travel));
+            }
+            else
+            {
+                ordered.Add(travel);
+                ordered.Add(foldDir);
+                ordered.Add(OppositeDirection(foldDir));
+                ordered.Add(OppositeDirection(travel));
+            }
+        }
+        else
+        {
+            if (endPos.FoldStepsRemaining > 0)
+            {
+                ordered.Add(travel);
+                ordered.Add(endPos.PendingReverseDirection);
+                ordered.Add(OppositeDirection(endPos.PendingReverseDirection));
+                ordered.Add(OppositeDirection(travel));
+            }
+            else
+            {
+                ordered.Add(endPos.PendingReverseDirection);
+                ordered.Add(travel);
+                ordered.Add(OppositeDirection(endPos.PendingReverseDirection));
+                ordered.Add(OppositeDirection(travel));
+            }
+        }
+
+        return ordered.Distinct().ToArray();
+    }
+
+    private (Orientation NextTravel, int NextFoldSteps, Orientation NextPendingReverse) ComputeNextSerpentineState(
+        Orientation placedOrientation,
+        DominoEndPosition? previousEnd,
+        int branchSide)
+    {
+        if (IsPerpendicularDouble(placedOrientation))
+        {
+            Orientation travel = placedOrientation switch
+            {
+                Orientation.PerpendicularVerticalFromLeft => Orientation.HorizontalRight,
+                Orientation.PerpendicularVerticalFromRight => Orientation.HorizontalLeft,
+                Orientation.PerpendicularHorizontalFromBottom => Orientation.VerticalUp,
+                Orientation.PerpendicularHorizontalFromTop => Orientation.VerticalDown,
+                _ => previousEnd?.TravelDirection ?? GetDefaultPrimaryDirection(branchSide)
+            };
+
+            // Doubles sit perpendicular to the local travel axis and do NOT consume serpentine fold steps.
+            int remaining = previousEnd?.FoldStepsRemaining ?? 0;
+            Orientation pendingRev = previousEnd?.PendingReverseDirection ?? OppositeDirection(travel);
+            return (travel, remaining, pendingRev);
+        }
+
+        if (IsOnPrimaryAxis(placedOrientation))
+        {
+            return (placedOrientation, 0, OppositeDirection(placedOrientation));
+        }
+
+        // Placed a non-double along the fold axis (90-degree turn segment).
+        if (previousEnd is not null && IsOnPrimaryAxis(previousEnd.TravelDirection))
+        {
+            // Step 1 of the 2-step serpentine turn.
+            return (placedOrientation, SerpentineFoldSteps - 1, OppositeDirection(previousEnd.TravelDirection));
+        }
+
+        int prevRemaining = previousEnd?.FoldStepsRemaining ?? (SerpentineFoldSteps - 1);
+        Orientation prevPending = previousEnd?.PendingReverseDirection ?? OppositeDirection(GetDefaultPrimaryDirection(branchSide));
+        return (placedOrientation, Math.Max(0, prevRemaining - 1), prevPending);
+    }
+
+    private bool IsOnPrimaryAxis(Orientation orientation)
+    {
+        return RoatanTableStyle == RoatanTableStyle.Vertical
+            ? orientation is Orientation.VerticalUp or Orientation.VerticalDown
+            : orientation is Orientation.HorizontalLeft or Orientation.HorizontalRight;
+    }
+
+    private bool IsAtTableMargin(DominoEndPosition endPos)
+    {
+        int centerRow = gridDto.Row / 2;
+        int centerCol = gridDto.Col / 2;
+
+        if (RoatanTableStyle == RoatanTableStyle.Vertical)
+        {
+            return (endPos.TravelDirection == Orientation.VerticalUp && endPos.GridCell.Row <= centerRow - VerticalMaxRowOffset) ||
+                   (endPos.TravelDirection == Orientation.VerticalDown && endPos.GridCell.Row >= centerRow + VerticalMaxRowOffset);
+        }
+
+        return (endPos.TravelDirection == Orientation.HorizontalRight && endPos.GridCell.Col >= centerCol + HorizontalMaxColOffset) ||
+               (endPos.TravelDirection == Orientation.HorizontalLeft && endPos.GridCell.Col <= centerCol - HorizontalMaxColOffset);
+    }
+
+    private Orientation GetFoldDirection(int branchSide)
+    {
+        if (RoatanTableStyle == RoatanTableStyle.Vertical)
+        {
+            return branchSide == 0 ? Orientation.HorizontalLeft : Orientation.HorizontalRight;
+        }
+
+        return branchSide == 0 ? Orientation.VerticalDown : Orientation.VerticalUp;
+    }
+
+    private Orientation GetDefaultPrimaryDirection(int branchSide)
+    {
+        if (RoatanTableStyle == RoatanTableStyle.Vertical)
+        {
+            return branchSide == 0 ? Orientation.VerticalDown : Orientation.VerticalUp;
+        }
+
+        return branchSide == 0 ? Orientation.HorizontalLeft : Orientation.HorizontalRight;
+    }
+
+    private static bool IsPerpendicularDouble(Orientation orientation)
+    {
+        return orientation is Orientation.PerpendicularHorizontalFromBottom
+            or Orientation.PerpendicularHorizontalFromTop
+            or Orientation.PerpendicularVerticalFromLeft
+            or Orientation.PerpendicularVerticalFromRight;
+    }
+
+    private static Orientation OppositeDirection(Orientation orientation)
+    {
+        return orientation switch
+        {
+            Orientation.HorizontalLeft => Orientation.HorizontalRight,
+            Orientation.HorizontalRight => Orientation.HorizontalLeft,
+            Orientation.VerticalUp => Orientation.VerticalDown,
+            Orientation.VerticalDown => Orientation.VerticalUp,
+            _ => Orientation.HorizontalLeft
+        };
     }
 
     private DominoEndPosition? FindEndPosition(int row, int col)

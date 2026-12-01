@@ -43,7 +43,6 @@ public class RoatanMatchEngine
         public int OuterPip { get; set; }
         public BoardEnd EndPlaced { get; set; }
         public int PlayerId { get; set; }
-        public DominoPlacementOrientation ChosenOrientation { get; set; } = DominoPlacementOrientation.Auto;
         public bool IsDouble => Domino.Side1 == Domino.Side2;
     }
 
@@ -53,7 +52,6 @@ public class RoatanMatchEngine
         public BoardEnd End { get; set; }
         public int MatchedPip { get; set; }
         public int ExposedPip { get; set; }
-        public DominoPlacementOrientation PreferredOrientation { get; set; } = DominoPlacementOrientation.Auto;
     }
 
     public class RoundResult
@@ -80,6 +78,7 @@ public class RoatanMatchEngine
 
     public RoatanGameMode Mode { get; }
     public TableStyle TableStyle { get; }
+    public RoatanTableStyle LockedMatchTableStyle { get; }
     public MatchFormat MatchFormat { get; }
     public bool OneOnePlayoff { get; }
     public TurnDirection TurnDirection { get; set; }
@@ -163,9 +162,13 @@ public class RoatanMatchEngine
         int? seed = null,
         bool isTeam2v2 = false,
         TurnDirection turnDirection = TurnDirection.CounterClockwise,
-        bool oneOnePlayoff = false)
+        bool oneOnePlayoff = false,
+        RoatanTableStyle lockedMatchTableStyle = RoatanTableStyle.Horizontal)
     {
         TableStyle = tableStyle;
+        LockedMatchTableStyle = lockedMatchTableStyle == RoatanTableStyle.Vertical
+            ? RoatanTableStyle.Vertical
+            : RoatanTableStyle.Horizontal;
         MatchFormat = matchFormat;
         OneOnePlayoff = oneOnePlayoff;
         Mode = tableStyle == TableStyle.BLOCK ? RoatanGameMode.BlockedCerrado : RoatanGameMode.ClassicDraw;
@@ -509,8 +512,7 @@ public class RoatanMatchEngine
             InnerPip = targetPip,
             OuterPip = exposedPip,
             EndPlaced = move.End,
-            PlayerId = player.Id,
-            ChosenOrientation = move.PreferredOrientation
+            PlayerId = player.Id
         };
 
         if (move.End == BoardEnd.Left)

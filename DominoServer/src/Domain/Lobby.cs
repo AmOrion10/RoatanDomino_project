@@ -16,7 +16,8 @@ public class Lobby(
     bool isHouseTable = false,
     int? turnTimerSeconds = null,
     int? autoSkipSeconds = null,
-    BotSpeedMode? botSpeedMode = null)
+    BotSpeedMode? botSpeedMode = null,
+    RoatanTableStyle? roatanTableStyle = null)
 {
     public int Id { get; } = id;
     public LobbyPlayer Creator { get; set; } = creator;
@@ -28,6 +29,7 @@ public class Lobby(
     public bool Ranked { get; } = ranked;
     public string Code { get; } = code;
     public TableStyle? TableStyle { get; } = tableStyle;
+    public RoatanTableStyle RoatanTableStyle { get; set; } = roatanTableStyle ?? RoatanTableStyle.Horizontal;
     public MatchFormat? MatchFormat { get; } = matchFormat;
     public bool? OneOnePlayoff { get; } = oneOnePlayoff;
     public bool IsHouseTable { get; } = isHouseTable;
