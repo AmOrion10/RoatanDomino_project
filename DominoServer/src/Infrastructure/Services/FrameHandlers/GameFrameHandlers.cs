@@ -42,6 +42,67 @@ public class GameFrameHandlers(
         handler.RegisterHandler(FrameCommandType.JoinAsSpectator, JoinAsSpectatorCallback);
         handler.RegisterHandler(FrameCommandType.LeaveSpectator, LeaveSpectatorCallback);
         handler.RegisterHandler(FrameCommandType.SyncMatchState, SyncMatchStateCallback);
+        handler.RegisterHandler(FrameCommandType.ConfirmPoserChoice, ConfirmPoserChoiceCallback);
+    }
+
+    private async Task ConfirmPoserChoiceCallback(MessageFrame frame, IClient client)
+    {
+        ConfirmPoserChoiceDto req = string.IsNullOrWhiteSpace(frame.Message)
+            ? new ConfirmPoserChoiceDto()
+            : frame.GetObjectFromMessage<ConfirmPoserChoiceDto>();
+
+        long userId = client.User?.Id ?? 0;
+        Game? game = gameManager.GetForClient(client);
+        if (game is null && req.MatchId > 0 && userId > 0)
+        {
+            Game? byId = gameManager.GetById(req.MatchId);
+            if (byId is not null && byId.Players.Any(p => p.Id == userId))
+            {
+                game = byId;
+            }
+        }
+
+        if (game is null || userId <= 0)
+        {
+            await client.SendAsync(new NetworkFrame(MessageFrameBuilder.ResponseFrame(
+                ResponseDto.Error(ErrorTypes.Unknown, "No active match found for pose choice."),
+                FrameCommandType.ConfirmPoserChoice)));
+            return;
+        }
+
+        long? confirmedPoserId;
+        bool hasDealtTiles;
+        lock (game)
+        {
+            confirmedPoserId = game.ConfirmPoserChoice(userId, req.Choice);
+            hasDealtTiles = game.Players.Any(p => p.Hand.Count > 0);
+        }
+
+        if (!confirmedPoserId.HasValue)
+        {
+            List<MessageFrame> rejectFrames =
+            [
+                MessageFrameBuilder.ResponseFrame(
+                    ResponseDto.Error(ErrorTypes.Unknown, "Pose choice is not currently awaiting your selection."),
+                    FrameCommandType.ConfirmPoserChoice)
+            ];
+            GamePlayer? seated = game.Players.FirstOrDefault(p => p.Id == userId);
+            if (seated is not null)
+            {
+                Guid authToken = tokenManager.GetTokenForClient(client);
+                rejectFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(
+                    DtoBuilder.GetMatchStateSnapshotDto(game, seated, authToken)));
+            }
+            await client.SendAsync(new NetworkFrame(rejectFrames));
+            return;
+        }
+
+        await SendOkToClient(client, FrameCommandType.ConfirmPoserChoice);
+
+        if (hasDealtTiles)
+        {
+            await gameServerUpdater.StartOpeningTurnAfterPoserChoiceAsync(game.Id);
+        }
     }
 
     private async Task SyncMatchStateCallback(MessageFrame frame, IClient client)

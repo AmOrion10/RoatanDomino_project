@@ -619,6 +619,68 @@ public class RoatanMobileApp : MonoBehaviour
             yield return null;
         }
 
+        // Post-deal "Call Your Padna!" (CHOOSE_POSER) flow:
+        // Deal the new round's tiles first, display the player's newly dealt hand (locked),
+        // let the round winner choose Pose Myself vs Pass Pose to Padna (25s timer + View Hand peek),
+        // then unlock Turn 1 for the chosen poser (winner or partner).
+        if (!rematchAfterBreak &&
+            engine.Phase == MatchPhase.CHOOSE_POSER &&
+            engine.PoserChooserIndex >= 0 &&
+            engine.PartnerCandidateIndex >= 0 &&
+            engine.PoserChooserIndex < engine.Players.Count &&
+            engine.PartnerCandidateIndex < engine.Players.Count)
+        {
+            engine.DealRoundWithoutOpeningPose(preserveChoosePoser: true);
+            waitingForHumanInput = false;
+            currentHumanMoves.Clear();
+            selectedHandDomino = null;
+            boardView.ClearSlots();
+            RefreshMatchHeader();
+            RefreshOpponentSeats();
+            RefreshHumanPassedPips();
+            RefreshHumanTakeoverIndicators();
+            RebuildHumanHand();
+
+            if (engine.PoserChooserIndex == 0 && tableTalkUI != null)
+            {
+                bool choiceDone = false;
+                PoserChoice chosenPose = PoserChoice.POSE_MYSELF;
+                string partnerName = engine.Players[engine.PartnerCandidateIndex].Name;
+                UpdateStatusBanner("Call Your Padna! Inspect your hand and choose who poses first.");
+
+                tableTalkUI.ShowChoosePoserPrompt(
+                    partnerName,
+                    RoatanMatchEngine.ChoosePoserTimeoutSeconds,
+                    choice =>
+                    {
+                        chosenPose = choice;
+                        engine.ConfirmPoserChoice(0, choice);
+                        choiceDone = true;
+                    },
+                    shouldPauseTimer: () => offlineMatchPaused);
+
+                while (!choiceDone)
+                {
+                    yield return null;
+                }
+
+                UpdateStatusBanner(chosenPose == PoserChoice.PASS_TO_PADNA
+                    ? $"Passed pose to {partnerName}! {partnerName} opens Round {engine.RoundNumber}..."
+                    : $"You're posing! Tap any domino to open Round {engine.RoundNumber}.");
+            }
+            else
+            {
+                engine.ConfirmPoserChoice(engine.Players[engine.PoserChooserIndex].Id, PoserChoice.POSE_MYSELF);
+                UpdateStatusBanner($"{engine.CurrentPlayer.Name} is posing to open Round {engine.RoundNumber}...");
+            }
+
+            RefreshMatchHeader();
+            RefreshOpponentSeats();
+            RebuildHumanHand();
+            turnRoutine = StartCoroutine(DriveTurnsCoroutine());
+            yield break;
+        }
+
         RoatanMatchEngine.PlacedTile opener = rematchAfterBreak
             ? engine.StartRematchAfterBreak()
             : engine.StartNewRound();
@@ -803,9 +865,19 @@ public class RoatanMobileApp : MonoBehaviour
                 if (moves.Count > 0)
                 {
                     actionButton.gameObject.SetActive(false);
-                    UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
-                        ? $"Your turn! Tap a domino ({moves.Count} playable • One-Tap ON)"
-                        : $"Your turn! Tap a glowing domino ({moves.Count} playable)");
+                    bool isOpeningFreePose = engine.Phase == MatchPhase.AWAITING_POSE && !engine.HasBoardStarted;
+                    if (isOpeningFreePose)
+                    {
+                        UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                            ? "You're posing! Tap any domino to open the round."
+                            : "You're posing! Tap any domino twice (or tap SLAM!) to open.");
+                    }
+                    else
+                    {
+                        UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                            ? $"Your turn! Tap a domino ({moves.Count} playable • One-Tap ON)"
+                            : $"Your turn! Tap a glowing domino ({moves.Count} playable)");
+                    }
                     StartHumanTurnTimer(isAutoPass: false);
                 }
                 else if (engine.CanCurrentPlayerDraw())
@@ -867,7 +939,9 @@ public class RoatanMobileApp : MonoBehaviour
                     else
                     {
                         RoatanSoundFX.Instance?.PlayPlace();
-                        UpdateStatusBanner($"{active.Name} played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
+                        UpdateStatusBanner(placed.EndPlaced == BoardEnd.Center
+                            ? $"{active.Name} opened with [{placed.Domino.Side1}|{placed.Domino.Side2}]"
+                            : $"{active.Name} played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
                     }
                 }
             }
@@ -909,7 +983,7 @@ public class RoatanMobileApp : MonoBehaviour
 
     private void OnHumanHandTileClicked(DominoDto domino)
     {
-        if (engine == null || offlineMatchPaused) return;
+        if (engine == null || offlineMatchPaused || engine.Phase == MatchPhase.CHOOSE_POSER) return;
 
         // Instant Manual Reclaim: tapping ANY tile in hand while Bot Auto-Playing immediately reclaims control
         if (engine.Players.Count > 0 && engine.Players[0].IsBotControlled)
@@ -957,6 +1031,14 @@ public class RoatanMobileApp : MonoBehaviour
         if (slamButton != null) slamButton.gameObject.SetActive(true);
         RebuildHumanHand();
 
+        bool isOpeningPose = tileMoves.Count == 1 && tileMoves[0].End == BoardEnd.Center;
+        if (isOpeningPose)
+        {
+            boardView.ClearSlots();
+            UpdateStatusBanner($"Tap [{domino.Side1}|{domino.Side2}] again (or tap SLAM!) to open the round!");
+            return;
+        }
+
         bool canLeft = tileMoves.Any(m => m.End == BoardEnd.Left);
         bool canRight = tileMoves.Any(m => m.End == BoardEnd.Right);
         boardView.ShowEndSlots(canLeft, canRight, selectedIsDouble: domino.Side1 == domino.Side2);
@@ -968,7 +1050,7 @@ public class RoatanMobileApp : MonoBehaviour
 
     private void OnHumanTileSlamFlicked(DominoDto domino)
     {
-        if (offlineMatchPaused || !waitingForHumanInput || engine == null || domino == null) return;
+        if (offlineMatchPaused || !waitingForHumanInput || engine == null || domino == null || engine.Phase == MatchPhase.CHOOSE_POSER) return;
 
         List<RoatanMatchEngine.LegalMove> tileMoves = currentHumanMoves
             .Where(m => (m.Domino.Side1 == domino.Side1 && m.Domino.Side2 == domino.Side2) ||
@@ -1085,7 +1167,9 @@ public class RoatanMobileApp : MonoBehaviour
             else
             {
                 RoatanSoundFX.Instance?.PlayPlace();
-                UpdateStatusBanner($"You played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
+                UpdateStatusBanner(placed.EndPlaced == BoardEnd.Center
+                    ? $"You opened with [{placed.Domino.Side1}|{placed.Domino.Side2}]"
+                    : $"You played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
             }
         }
 
@@ -1237,29 +1321,8 @@ public class RoatanMobileApp : MonoBehaviour
             yield return new WaitForSeconds(1.8f);
         }
 
-        // 3. "Call Your Padna" (CHOOSE_POSER) state handoff before summary/next hand
-        if (result.RequiresChoosePoser && tableTalkUI != null)
-        {
-            if (result.PoserChooserIndex == 0 && result.PartnerCandidateIndex >= 0 && result.PartnerCandidateIndex < engine.Players.Count)
-            {
-                bool choiceDone = false;
-                string partnerName = engine.Players[result.PartnerCandidateIndex].Name;
-                tableTalkUI.ShowChoosePoserPrompt(partnerName, RoatanMatchEngine.ChoosePoserTimeoutSeconds, choice =>
-                {
-                    engine.ConfirmPoserChoice(0, choice);
-                    choiceDone = true;
-                });
-                while (!choiceDone)
-                {
-                    yield return null;
-                }
-            }
-            else if (result.PoserChooserIndex >= 0 && result.PoserChooserIndex < engine.Players.Count)
-            {
-                engine.ConfirmPoserChoice(engine.Players[result.PoserChooserIndex].Id, PoserChoice.POSE_MYSELF);
-            }
-        }
-
+        // 3. Show Round Won / Round Summary modal FIRST; "Call Your Padna!" (CHOOSE_POSER)
+        // triggers in BeginRoundWithShuffleCoroutine immediately AFTER next-round tiles are dealt.
         ShowRoundSummaryCard(result);
     }
 
@@ -3292,7 +3355,7 @@ public class RoatanMobileApp : MonoBehaviour
                 rulesBodyLabel.text =
                     "<b>SIX-LOV (2v2 PARTNERS)</b>\n\n" +
                     "• <b>Goal:</b> First partnership to win <b>6 consecutive hands (6–0)</b> wins the match.\n\n" +
-                    "• <b>Call Your Padna:</b> After winning a hand, choose <b>Pose Myself</b> or <b>Pass Pose to Padna</b> within 8 seconds. The chosen poser opens the next hand with any tile.\n\n" +
+                    "• <b>Call Your Padna:</b> After winning a hand and dealing the next round's tiles, choose <b>Pose Myself</b> or <b>Pass Pose to Padna</b> within 25 seconds. Tap <b>View Hand</b> to inspect your tiles first; the chosen poser opens Turn 1 with any tile.\n\n" +
                     "• <b>1-1 Playoff Toggle:</b> Optional table rule where a trailing win at 1–0 moves to 1–1; the winner of 1–1 jumps straight to 2–0.\n\n" +
                     "• <b>Controls:</b> Tap a glowing tile to place, flick down or tap <b>SLAM</b> for a heavy table impact, and drag/pinch to pan or zoom.";
                 break;

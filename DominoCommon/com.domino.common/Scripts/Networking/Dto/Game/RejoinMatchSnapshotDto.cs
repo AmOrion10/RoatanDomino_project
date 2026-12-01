@@ -106,5 +106,20 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "rts", NullValueHandling = NullValueHandling.Ignore)]
         public RoatanTableStyle RoatanTableStyle { get; set; } = RoatanTableStyle.Horizontal;
+
+        [JsonProperty(PropertyName = "ph", NullValueHandling = NullValueHandling.Ignore)]
+        public MatchPhase? MatchPhase { get; set; }
+
+        [JsonProperty(PropertyName = "pcid", NullValueHandling = NullValueHandling.Ignore)]
+        public long? PoserChooserId { get; set; }
+
+        [JsonProperty(PropertyName = "ppid", NullValueHandling = NullValueHandling.Ignore)]
+        public long? PartnerCandidateId { get; set; }
+
+        [JsonProperty(PropertyName = "pcsec", NullValueHandling = NullValueHandling.Ignore)]
+        public double? ChoosePoserRemainingSeconds { get; set; }
+
+        [JsonProperty(PropertyName = "pcd", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? HasDealtForChoosePoser { get; set; }
     }
 }

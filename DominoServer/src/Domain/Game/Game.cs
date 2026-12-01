@@ -12,7 +12,7 @@ public class Game
     private const double PercentageOfLevelBettedRanked = 0.01;
     private const int FlatBet = 10;
 
-    public const double ChoosePoserTimeoutSeconds = 8.0;
+    public const double ChoosePoserTimeoutSeconds = 25.0;
     public const double AutoPassTimeoutSeconds = 5.0;
     public const double TurnActionTimeoutSeconds = 10.0;
     public const int BotTakeoverStrikeLimit = 3;
@@ -73,6 +73,7 @@ public class Game
     public long? ConfirmedPoserId { get; private set; }
     public double ChoosePoserRemainingSeconds { get; private set; }
     public bool CanPoserPlayAnyTile { get; private set; }
+    public bool HasDealtForChoosePoser { get; private set; }
     public bool PartnerHandsHiddenDuringChoosePoser => Phase == MatchPhase.CHOOSE_POSER;
 
     public int TotalBet { get; set; }
@@ -95,7 +96,7 @@ public class Game
     public bool IsAwaitingNextRound =>
         !IsLegacyDrawAdvance &&
         !IsMatchOver &&
-        (Phase == MatchPhase.HAND_OVER || Phase == MatchPhase.CHOOSE_POSER) &&
+        (Phase == MatchPhase.HAND_OVER || (Phase == MatchPhase.CHOOSE_POSER && !HasDealtForChoosePoser)) &&
         (LastHandResolution is null || (!LastHandResolution.MatchOver && !LastHandResolution.BreakTriggered));
     public bool IsMatchCompletedForEndGame =>
         IsLegacyDrawAdvance ||
@@ -292,6 +293,10 @@ public class Game
     {
         IsBreakResetPending = true;
         ConfirmedPoserId = null;
+        PoserChooserId = null;
+        PartnerCandidateId = null;
+        ChoosePoserRemainingSeconds = 0.0;
+        HasDealtForChoosePoser = false;
         CanPoserPlayAnyTile = false;
     }
 
@@ -339,10 +344,18 @@ public class Game
 
     /// <summary>
     /// Resets the board and deck to deal a new hand inside the same match while keeping match scores.
+    /// When <paramref name="preserveChoosePoser"/> is true and the game is awaiting Call Your Padna,
+    /// deals the new round's tiles first while keeping <see cref="MatchPhase.CHOOSE_POSER"/> active
+    /// and starting the 25-second pose-choice timer before any tile can be placed.
     /// </summary>
-    public void PrepareNextHand(int? seed = null)
+    public void PrepareNextHand(int? seed = null, bool preserveChoosePoser = false)
     {
-        if (Phase == MatchPhase.CHOOSE_POSER && PoserChooserId.HasValue)
+        bool keepChoosePoser = preserveChoosePoser &&
+                               Phase == MatchPhase.CHOOSE_POSER &&
+                               PoserChooserId.HasValue &&
+                               PartnerCandidateId.HasValue;
+
+        if (!keepChoosePoser && Phase == MatchPhase.CHOOSE_POSER && PoserChooserId.HasValue)
         {
             // Default to Pose Myself if starting next hand while CHOOSE_POSER wasn't explicitly answered
             ConfirmPoserChoice(PoserChooserId.Value, PoserChoice.POSE_MYSELF);
@@ -352,10 +365,10 @@ public class Game
         gridDto = new GameGridDto(NumberOfRows, NumberOfCols);
         placer = new DominoPlacer(gridDto, RoatanTableStyle);
         Stack.Reset(seed);
-        DistributeDominoes();
+        DistributeDominoes(preserveChoosePoser: keepChoosePoser);
     }
 
-    public void DistributeDominoes()
+    public void DistributeDominoes(bool preserveChoosePoser = false)
     {
         StartTime = DateTime.Now;
         HandNumber++;
@@ -364,7 +377,6 @@ public class Game
         lastDominoOutWasKey = false;
         LastHandResolution = null;
         NextRoundAutoAdvanceRemainingSeconds = 0.0;
-        Phase = MatchPhase.AWAITING_POSE;
         BotMemory.ResetForRound();
 
         // 3-player BLOCK removes [0|0] -> 27 tiles total (9 dealt to each player, 0 boneyard)
@@ -391,6 +403,27 @@ public class Game
         {
             Stack.LockRemainingPile();
         }
+
+        if (preserveChoosePoser && PoserChooserId.HasValue)
+        {
+            Phase = MatchPhase.CHOOSE_POSER;
+            HasDealtForChoosePoser = true;
+            CanPoserPlayAnyTile = true;
+            ConfirmedPoserId = null;
+            ChoosePoserRemainingSeconds = ChoosePoserTimeoutSeconds;
+            int chooserIdx = Players.FindIndex(p => p.Id == PoserChooserId.Value);
+            if (chooserIdx >= 0)
+            {
+                currentPlayerIndex = chooserIdx;
+            }
+            CurrentTurnStartedUtc = DateTime.UtcNow;
+            BeginOpeningPresentationWindow();
+            BumpStateVersion();
+            return;
+        }
+
+        HasDealtForChoosePoser = false;
+        Phase = MatchPhase.AWAITING_POSE;
 
         // Immediately align CurrentPlayer / PlayerTurn to the resolved opening poser ([6|6] / highest double / highest tile)
         // so whether a human or bot opens, PlayerPlaying and turn timers target the exact poser right after dealing.
@@ -554,8 +587,13 @@ public class Game
     /// On Hand 1 / post-Break, only the required [6|6] (or fallback) tile is permitted.
     /// On subsequent free-pose hands (including after CHOOSE_POSER), any tile in the Poser's hand is permitted.
     /// </summary>
-    public bool PlaceOpeningDomino(long playerId, Domino chosenDomino)
+    public bool PlaceOpeningDomino(long playerId, Domino chosenDomino, bool isSlam = false)
     {
+        if (Phase != MatchPhase.AWAITING_POSE || MoveHistory.MoveHistory.Count > 0)
+        {
+            return false;
+        }
+
         (GamePlayer poser, Domino requiredOrSuggested) = ResolveOpeningPoser();
         if (poser.Id != playerId)
         {
@@ -582,20 +620,20 @@ public class Game
             }
         }
 
-        ApplyOpeningDomino(poser, inHand);
+        ApplyOpeningDomino(poser, inHand, isSlam: isSlam);
         ClearOpeningPresentationWindow();
         poser.RecordManualAction();
         return true;
     }
 
-    private void ApplyOpeningDomino(GamePlayer poser, Domino openingDomino)
+    private void ApplyOpeningDomino(GamePlayer poser, Domino openingDomino, bool isSlam = false)
     {
         bool isDouble = openingDomino.Side1 == openingDomino.Side2;
         Orientation orientation = RoatanTableStyle == RoatanTableStyle.Vertical
             ? (isDouble ? Orientation.PerpendicularHorizontalFromBottom : Orientation.VerticalUp)
             : (isDouble ? Orientation.PerpendicularVerticalFromLeft : Orientation.HorizontalLeft);
 
-        GameMove move = new(openingDomino, NumberOfRows / 2, NumberOfCols / 2, orientation, poser.Id);
+        GameMove move = new(openingDomino, NumberOfRows / 2, NumberOfCols / 2, orientation, poser.Id, isSlam: isSlam);
         placer.PlaceFirstDomino(poser, move);
 
         currentPlayerIndex = Players.FindIndex(p => p.Id == poser.Id);
@@ -603,6 +641,7 @@ public class Game
         LastHandPoserId = poser.Id;
         IsBreakResetPending = false;
         CanPoserPlayAnyTile = false;
+        HasDealtForChoosePoser = false;
         ConfirmedPoserId = null;
         PoserChooserId = null;
         PartnerCandidateId = null;
@@ -627,13 +666,19 @@ public class Game
             : PoserChooserId.Value;
 
         CanPoserPlayAnyTile = true;
+        HasDealtForChoosePoser = false;
         ChoosePoserRemainingSeconds = 0;
         Phase = MatchPhase.AWAITING_POSE;
+        if (Players.Any(p => p.Hand.Count > 0))
+        {
+            SyncOpeningPoserToCurrentPlayer();
+            BumpStateVersion();
+        }
         return ConfirmedPoserId;
     }
 
     /// <summary>
-    /// Advances the 8-second CHOOSE_POSER countdown. Defaults to POSE_MYSELF upon expiration.
+    /// Advances the 25-second CHOOSE_POSER countdown. Defaults to POSE_MYSELF upon expiration.
     /// Returns true when the timer expires and auto-confirms the chooser.
     /// </summary>
     public bool TickChoosePoserTimer(double deltaSeconds)
@@ -770,6 +815,7 @@ public class Game
 
     public bool CanDraw(long idUser)
     {
+        if (Phase == MatchPhase.CHOOSE_POSER) return false;
         if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0) return false;
         if (TableStyle != TableStyle.DRAW) return false;
         if (idUser != PlayerPlaying.Id) return false;
@@ -779,6 +825,7 @@ public class Game
 
     public bool CanPass(long idUser)
     {
+        if (Phase == MatchPhase.CHOOSE_POSER) return false;
         if (Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0) return false;
         if (idUser != PlayerPlaying.Id) return false;
         if (placer.GetPlayerPossibleMoves(PlayerPlaying).Count > 0) return false;
@@ -1538,6 +1585,41 @@ public class Game
 
     public List<GameMove> GetPlayerPossibleMoves(GamePlayer player)
     {
+        if (Phase == MatchPhase.CHOOSE_POSER)
+        {
+            return [];
+        }
+
+        if (!IsLegacyDrawAdvance && Phase == MatchPhase.AWAITING_POSE && MoveHistory.MoveHistory.Count == 0 && Players.Count > 0)
+        {
+            if (player.Hand.Count == 0) return [];
+            (GamePlayer poser, Domino requiredOrSuggested) = ResolveOpeningPoser();
+            if (poser.Id != player.Id)
+            {
+                return [];
+            }
+
+            bool mustPlayRequiredTile = IsBreakResetPending || (HandNumber <= 1 && !CanPoserPlayAnyTile);
+            List<GameMove> openingMoves = [];
+            foreach (Domino d in player.Hand)
+            {
+                if (mustPlayRequiredTile)
+                {
+                    bool matchesRequired =
+                        (d.Side1 == requiredOrSuggested.Side1 && d.Side2 == requiredOrSuggested.Side2) ||
+                        (d.Side1 == requiredOrSuggested.Side2 && d.Side2 == requiredOrSuggested.Side1);
+                    if (!matchesRequired) continue;
+                }
+
+                bool isDouble = d.Side1 == d.Side2;
+                Orientation orientation = RoatanTableStyle == RoatanTableStyle.Vertical
+                    ? (isDouble ? Orientation.PerpendicularHorizontalFromBottom : Orientation.VerticalUp)
+                    : (isDouble ? Orientation.PerpendicularVerticalFromLeft : Orientation.HorizontalLeft);
+                openingMoves.Add(new GameMove(d, NumberOfRows / 2, NumberOfCols / 2, orientation, player.Id, d.Side1, d.Side2, 0));
+            }
+            return openingMoves;
+        }
+
         return placer.GetPlayerPossibleMoves(player);
     }
 
@@ -1932,6 +2014,7 @@ public class Game
         PoserChooserId = handWinner.Id;
         PartnerCandidateId = partner?.Id;
         ConfirmedPoserId = null;
+        HasDealtForChoosePoser = false;
         CanPoserPlayAnyTile = true;
         ChoosePoserRemainingSeconds = ChoosePoserTimeoutSeconds;
         Phase = MatchPhase.CHOOSE_POSER;

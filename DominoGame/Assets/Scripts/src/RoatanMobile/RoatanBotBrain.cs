@@ -133,7 +133,9 @@ public class RoatanBotBrain
         foreach (RoatanMatchEngine.LegalMove move in moves)
         {
             int pipSum = move.Domino.Side1 + move.Domino.Side2;
-            int otherEnd = move.End == BoardEnd.Left ? engine.RightEndPip : engine.LeftEndPip;
+            int otherEnd = move.End == BoardEnd.Center
+                ? move.Domino.Side1
+                : (move.End == BoardEnd.Left ? engine.RightEndPip : engine.LeftEndPip);
             int exposed = move.ExposedPip;
 
             double score = pipSum * 2.4;

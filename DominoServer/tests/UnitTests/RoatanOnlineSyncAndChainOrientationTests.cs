@@ -564,7 +564,8 @@ public class RoatanOnlineSyncAndChainOrientationTests
             Assert.DoesNotContain(peer.SentFrames, f => f.CommandType == FrameCommandType.LeaveChat);
         }
 
-        // 2) Seated player taps "Next Round" (ReadyInGame) -> server cleanly deals Round 2 & broadcasts to EVERY seated player
+        // 2) Seated player taps "Next Round" (ReadyInGame) -> server cleanly deals Round 2 FIRST,
+        //    then holds in post-deal CHOOSE_POSER (25s timer, table locked) until winner chooses!
         long versionBeforeRound2 = game.StateVersion;
         foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
         {
@@ -575,12 +576,15 @@ public class RoatanOnlineSyncAndChainOrientationTests
 
         Assert.Equal(2, game.HandNumber);
         Assert.False(game.IsAwaitingNextRound);
-        Assert.Equal(MatchPhase.PLAYING, game.Phase);
-        Assert.Single(game.MoveHistory.MoveHistory);
+        Assert.Equal(MatchPhase.CHOOSE_POSER, game.Phase);
+        Assert.True(game.HasDealtForChoosePoser);
+        Assert.Equal(25.0, game.ChoosePoserRemainingSeconds);
+        Assert.Empty(game.MoveHistory.MoveHistory);
         Assert.True(game.IsInOpeningPresentationWindow);
         Assert.True(game.StateVersion > versionBeforeRound2);
         Assert.Equal(1, game.TeamScores[activePlayer.TeamId]); // Preserves Round 1 score!
 
+        GamePlayer expectedPartner = game.GetPartner(activePlayer)!;
         foreach (RecordingClient peer in new[] { p1, p2, p3, p4 })
         {
             Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.DominoDistribution);
@@ -598,13 +602,79 @@ public class RoatanOnlineSyncAndChainOrientationTests
                 .GetObjectFromMessage<RejoinMatchSnapshotDto>();
             Assert.Equal(game.Id, pushSnap.MatchId);
             Assert.Equal(2, pushSnap.HandNumber);
-            Assert.Single(pushSnap.BoardMoves);
-            Assert.True(pushSnap.Hand.Count is 6 or 7);
+            Assert.Empty(pushSnap.BoardMoves);
+            Assert.Equal(7, pushSnap.Hand.Count);
+            Assert.Equal(MatchPhase.CHOOSE_POSER, pushSnap.MatchPhase);
+            Assert.True(pushSnap.HasDealtForChoosePoser);
+            Assert.Equal(activePlayer.Id, pushSnap.PoserChooserId);
+            Assert.Equal(expectedPartner.Id, pushSnap.PartnerCandidateId);
+            Assert.Equal(25.0, pushSnap.ChoosePoserRemainingSeconds);
+            Assert.Null(pushSnap.PossibleMoves);
             Assert.True(pushSnap.DealPresentationRemainingMs > 0);
             Assert.Equal(1, pushSnap.TeamScores[activePlayer.TeamId]);
         }
 
-        // 3) Finish Round 2 too, then verify GameServerUpdater auto-advances to Round 3 if nobody taps Next Round
+        // 2b) Tile placement MUST be locked during CHOOSE_POSER, and non-chooser cannot confirm poser choice
+        RecordingClient nonChooserClient = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id != activePlayer.Id);
+        nonChooserClient.SentFrames.Clear();
+        await frameHandler.HandleAsync(MessageFrameBuilder.ConfirmPoserChoiceFrame(new ConfirmPoserChoiceDto
+        {
+            MatchId = game.Id,
+            Choice = PoserChoice.PASS_TO_PADNA
+        }), nonChooserClient);
+        Assert.Equal(MatchPhase.CHOOSE_POSER, game.Phase);
+
+        activeClient.SentFrames.Clear();
+        Domino lockedTile = activePlayer.Hand[0];
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = activePlayer.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            Moves = new MoveDto
+            {
+                Domino = new DominoDto { Side1 = lockedTile.Side1, Side2 = lockedTile.Side2 },
+                Row = 30,
+                Col = 30,
+                Orientation = Orientation.HorizontalLeft,
+                PlayerId = activePlayer.Id
+            }
+        }), activeClient);
+        Assert.Empty(game.MoveHistory.MoveHistory);
+
+        // 2c) Round 1 winner chooses PASS_TO_PADNA -> unlocks Turn 1 for partner with all 7 tiles legal!
+        RecordingClient partnerClient = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id == expectedPartner.Id);
+        foreach (RecordingClient c in new[] { p1, p2, p3, p4 })
+        {
+            c.SentFrames.Clear();
+        }
+        await frameHandler.HandleAsync(MessageFrameBuilder.ConfirmPoserChoiceFrame(new ConfirmPoserChoiceDto
+        {
+            MatchId = game.Id,
+            Choice = PoserChoice.PASS_TO_PADNA
+        }), activeClient);
+
+        Assert.Equal(MatchPhase.AWAITING_POSE, game.Phase);
+        Assert.Equal(expectedPartner.Id, game.PlayerPlaying.Id);
+        Assert.Contains(partnerClient.SentFrames, f => f.CommandType == FrameCommandType.PossibleMoves);
+        PossibleMovesDto partnerOpeningMoves = partnerClient.SentFrames
+            .Last(f => f.CommandType == FrameCommandType.PossibleMoves)
+            .GetObjectFromMessage<PossibleMovesDto>();
+        Assert.Equal(7, partnerOpeningMoves.Moves.Count);
+
+        // Partner opens Turn 1 with any tile from their hand -> board transitions to PLAYING
+        MoveDto chosenOpening = partnerOpeningMoves.Moves[0];
+        await frameHandler.HandleAsync(MessageFrameBuilder.PlayerPlaysFrame(new PlayerPlayDto
+        {
+            IdUserPlayed = expectedPartner.Id,
+            PlayActionType = PlayActionType.PlaceDomino,
+            Moves = chosenOpening
+        }), partnerClient);
+
+        Assert.Equal(MatchPhase.PLAYING, game.Phase);
+        Assert.Single(game.MoveHistory.MoveHistory);
+
+        // 3) Finish Round 2 too, then verify GameServerUpdater auto-advances to Round 3 (CHOOSE_POSER)
+        //    and auto-defaults to POSE_MYSELF after presentation window + 25s timer expiry!
         game.ClearOpeningPresentationWindow();
         GamePlayer r2Active = game.PlayerPlaying;
         RecordingClient r2Client = new[] { p1, p2, p3, p4 }.First(c => c.User!.Id == r2Active.Id);
@@ -647,10 +717,23 @@ public class RoatanOnlineSyncAndChainOrientationTests
 
         Assert.Equal(3, game.HandNumber);
         Assert.False(game.IsAwaitingNextRound);
+        Assert.Equal(MatchPhase.CHOOSE_POSER, game.Phase);
+        Assert.True(game.HasDealtForChoosePoser);
+        Assert.Equal(25.0, game.ChoosePoserRemainingSeconds);
         foreach (RecordingClient peer in new[] { p1, p2, p3, p4 })
         {
             Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.DominoDistribution);
             Assert.Contains(peer.SentFrames, f => f.CommandType == FrameCommandType.SyncMatchState);
         }
+
+        // Advance past opening deal presentation window -> timer stays at full 25s until deal finishes
+        await gameServerUpdater.UpdateAsync(TimeSpan.FromSeconds(Game.OpeningPresentationDelaySeconds + 0.1));
+        Assert.Equal(MatchPhase.CHOOSE_POSER, game.Phase);
+        Assert.Equal(25.0, game.ChoosePoserRemainingSeconds);
+
+        // Advance 25s -> auto-defaults to POSE_MYSELF for Round 2 winner and unlocks Turn 1!
+        await gameServerUpdater.UpdateAsync(TimeSpan.FromSeconds(Game.ChoosePoserTimeoutSeconds));
+        Assert.Equal(MatchPhase.AWAITING_POSE, game.Phase);
+        Assert.Equal(r2Active.Id, game.PlayerPlaying.Id);
     }
 }

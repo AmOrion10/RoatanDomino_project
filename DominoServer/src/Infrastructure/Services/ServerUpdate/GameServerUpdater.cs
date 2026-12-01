@@ -37,12 +37,49 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         await CheckForTimerBeforeStart();
         await CheckForGeneralTimerInGames();
         await CheckForPlayerTurnTimer();
-        await CheckForNextRoundAutoAdvance(deltaTime);
+        HashSet<int> newlyStartedNextRounds = await CheckForNextRoundAutoAdvance(deltaTime);
+        await CheckForChoosePoserTimers(deltaTime, newlyStartedNextRounds);
         await CheckForPreciseBotAndInstantSkipTurns(deltaTime);
         await CheckForDisconnectGraceTimers();
     }
 
-    private async Task CheckForNextRoundAutoAdvance(TimeSpan deltaTime)
+    private async Task CheckForChoosePoserTimers(TimeSpan deltaTime, HashSet<int>? skipGameIds = null)
+    {
+        double dt = Math.Max(0.0, deltaTime.TotalSeconds);
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        List<int> expiredGames = [];
+
+        foreach (Game game in gameManager.GetAllActiveGames())
+        {
+            if (skipGameIds is not null && skipGameIds.Contains(game.Id)) continue;
+            if (game.IsLegacyDrawAdvance || game.IsMatchOver) continue;
+            if (game.Phase != DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.CHOOSE_POSER || !game.HasDealtForChoosePoser)
+            {
+                continue;
+            }
+
+            // Wait until the post-deal shuffle/deal presentation window elapses before ticking the 25s poser countdown
+            if (game.IsInOpeningPresentationWindow)
+            {
+                game.TickOpeningPresentationWindow(dt);
+                continue;
+            }
+
+            if (game.TickChoosePoserTimer(dt))
+            {
+                expiredGames.Add(game.Id);
+            }
+        }
+
+        foreach (int gameId in expiredGames)
+        {
+            logger.LogInformation("Game {gameId}: Call Your Padna 25s timer expired; auto-selecting Pose Myself", gameId);
+            await StartOpeningTurnAfterPoserChoiceAsync(gameId);
+        }
+    }
+
+    private async Task<HashSet<int>> CheckForNextRoundAutoAdvance(TimeSpan deltaTime)
     {
         double dt = Math.Max(0.0, deltaTime.TotalSeconds);
         using IServiceScope scope = serviceProvider.CreateScope();
@@ -58,11 +95,17 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
             }
         }
 
+        HashSet<int> startedGames = [];
         foreach (int gameId in readyForNextRound)
         {
             logger.LogInformation("Game {gameId}: Auto-advancing to next round", gameId);
-            await StartAndDealNextRoundAsync(gameId);
+            if (await StartAndDealNextRoundAsync(gameId))
+            {
+                startedGames.Add(gameId);
+            }
         }
+
+        return startedGames;
     }
 
     private async Task CheckForPreciseBotAndInstantSkipTurns(TimeSpan deltaTime)
@@ -268,6 +311,7 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         Game? targetGame = gameManager.GetById(gameId);
         if (targetGame is null) return false;
 
+        bool enterPostDealChoosePoser = false;
         lock (targetGame)
         {
             if (targetGame.IsLegacyDrawAdvance || targetGame.IsMatchOver || !targetGame.IsAwaitingNextRound)
@@ -275,7 +319,14 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
                 return false;
             }
 
-            targetGame.PrepareNextHand();
+            enterPostDealChoosePoser =
+                targetGame.Phase == DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.CHOOSE_POSER &&
+                !targetGame.HasDealtForChoosePoser &&
+                targetGame.PoserChooserId.HasValue &&
+                targetGame.PartnerCandidateId.HasValue &&
+                targetGame.Players.Any(p => p.Id == targetGame.PoserChooserId.Value && !p.IsBotControlled && !p.IsDisconnected);
+
+            targetGame.PrepareNextHand(preserveChoosePoser: enterPostDealChoosePoser);
             targetGame.PlayerTurnTimer.HasStarted = false;
             targetGame.PlayerTurnTimer.Duration = 0;
             targetGame.BotTurnDelayRemainingSeconds = 0.0;
@@ -287,6 +338,51 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
 
         List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
         await SendHandsToPlayers(clientsInGame, targetGame);
+
+        if (enterPostDealChoosePoser)
+        {
+            if (!targetGame.GeneralTimer.HasStarted)
+            {
+                await dispatcher.Dispatch(new GetGeneralTimerOfGameQuery(gameId));
+            }
+            ITokenManager? chooseTokenManager = scope.ServiceProvider.GetService<ITokenManager>();
+            IClientManager? chooseClientManager = scope.ServiceProvider.GetService<IClientManager>();
+            MessageFrame countFrame = MessageFrameBuilder.NumberOfDominoPerPlayerFrame(
+                DtoBuilder.GetNumberOfDominoPerPlayerDto(targetGame.GetNumberOfDominoAllPlayer()));
+
+            List<Task> chooseSendTasks = [];
+            foreach (IClient clientInGame in clientsInGame)
+            {
+                List<MessageFrame> clientFrames = [countFrame];
+                if (clientInGame.User is not null)
+                {
+                    GamePlayer? seatedPlayer = targetGame.Players.FirstOrDefault(p => p.Id == clientInGame.User.Id);
+                    if (seatedPlayer is not null)
+                    {
+                        Guid authToken = chooseTokenManager is not null ? chooseTokenManager.GetTokenForClient(clientInGame) : Guid.Empty;
+                        RejoinMatchSnapshotDto snapshot = DtoBuilder.GetMatchStateSnapshotDto(targetGame, seatedPlayer, authToken);
+                        clientFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(snapshot));
+                    }
+                }
+                chooseSendTasks.Add(SafeSendAsync(clientInGame, new NetworkFrame(clientFrames)));
+            }
+
+            if (chooseClientManager is not null)
+            {
+                HashSet<long> specIds = targetGame.GetSpectatorUserIds().ToHashSet();
+                if (specIds.Count > 0)
+                {
+                    NetworkFrame spectatorFrame = new(countFrame);
+                    foreach (IClient spectator in chooseClientManager.GetAllLoggedInClients().Where(c => c.User is not null && specIds.Contains(c.User.Id)))
+                    {
+                        chooseSendTasks.Add(SafeSendAsync(spectator, spectatorFrame));
+                    }
+                }
+            }
+
+            await Task.WhenAll(chooseSendTasks);
+            return true;
+        }
 
         Game game = await dispatcher.Dispatch(new GamePlaceFirstDominoCommand(gameId));
 
@@ -301,6 +397,93 @@ public class GameServerUpdater(IServiceProvider serviceProvider, ILogger<GameSer
         List<MessageFrame> baseFrames =
         [
             MessageFrameBuilder.PlayerPlaysFrame(DtoBuilder.GetPlayerPlayPlaceDominoDto(game)),
+            MessageFrameBuilder.ChangePlayerTurnFrame(DtoBuilder.GetPlayerTurnDto(game, DtoBuilder.GetTimerDto(timerPerTurn))),
+            MessageFrameBuilder.NumberOfDominoPerPlayerFrame(DtoBuilder.GetNumberOfDominoPerPlayerDto(game.GetNumberOfDominoAllPlayer()))
+        ];
+
+        List<Task> sendTasks = [];
+        foreach (IClient clientInGame in clientsInGame)
+        {
+            List<MessageFrame> clientFrames = [.. baseFrames];
+            if (clientInGame.User is not null)
+            {
+                GamePlayer? seatedPlayer = game.Players.FirstOrDefault(p => p.Id == clientInGame.User.Id);
+                if (seatedPlayer is not null)
+                {
+                    Guid authToken = tokenManager is not null ? tokenManager.GetTokenForClient(clientInGame) : Guid.Empty;
+                    RejoinMatchSnapshotDto snapshot = DtoBuilder.GetMatchStateSnapshotDto(game, seatedPlayer, authToken);
+                    clientFrames.Add(MessageFrameBuilder.SyncMatchStatePushFrame(snapshot));
+                }
+
+                if (clientInGame.User.Id == game.PlayerPlaying.Id)
+                {
+                    clientFrames.Add(MessageFrameBuilder.PossibleMovesFrame(DtoBuilder.GetPlayerPossibleMovesDto(game)));
+                }
+            }
+
+            sendTasks.Add(SafeSendAsync(clientInGame, new NetworkFrame(clientFrames)));
+        }
+
+        if (clientManager is not null)
+        {
+            HashSet<long> specIds = game.GetSpectatorUserIds().ToHashSet();
+            if (specIds.Count > 0)
+            {
+                NetworkFrame spectatorFrame = new(baseFrames);
+                foreach (IClient spectator in clientManager.GetAllLoggedInClients().Where(c => c.User is not null && specIds.Contains(c.User.Id)))
+                {
+                    sendTasks.Add(SafeSendAsync(spectator, spectatorFrame));
+                }
+            }
+        }
+
+        await Task.WhenAll(sendTasks);
+        return true;
+    }
+
+    /// <summary>
+    /// Unlocks Turn 1 immediately after Call Your Padna poser choice is confirmed (or 25s timer expires),
+    /// starting the turn timer and broadcasting Turn 1 opening moves to the chosen poser (winner or partner).
+    /// </summary>
+    public async Task<bool> StartOpeningTurnAfterPoserChoiceAsync(int gameId)
+    {
+        using IServiceScope scope = serviceProvider.CreateScope();
+        IGameManager gameManager = scope.ServiceProvider.GetRequiredService<IGameManager>();
+        IMessageDispatcher dispatcher = scope.ServiceProvider.GetRequiredService<IMessageDispatcher>();
+
+        Game? game = gameManager.GetById(gameId);
+        if (game is null || game.IsLegacyDrawAdvance || game.IsMatchOver)
+        {
+            return false;
+        }
+
+        lock (game)
+        {
+            if (game.Phase != DominoCommon.com.domino.common.Scripts.Enums.MatchPhase.AWAITING_POSE ||
+                game.MoveHistory.MoveHistory.Count > 0 ||
+                !game.Players.Any(p => p.Hand.Count > 0))
+            {
+                return false;
+            }
+
+            game.ClearOpeningPresentationWindow();
+            game.SyncOpeningPoserToCurrentPlayer();
+            game.BumpStateVersion();
+        }
+
+        if (!game.GeneralTimer.HasStarted)
+        {
+            await dispatcher.Dispatch(new GetGeneralTimerOfGameQuery(gameId));
+        }
+
+        gameManager.StartTimerPlayerTurn(game.Id);
+        Timer timerPerTurn = await dispatcher.Dispatch(new GetPlayerTurnTimerQuery(gameId));
+        ITokenManager? tokenManager = scope.ServiceProvider.GetService<ITokenManager>();
+        IClientManager? clientManager = scope.ServiceProvider.GetService<IClientManager>();
+        List<IClient> clientsInGame = await dispatcher.Dispatch(new GetAllClientsForGameQuery(gameId));
+
+        List<MessageFrame> baseFrames =
+        [
             MessageFrameBuilder.ChangePlayerTurnFrame(DtoBuilder.GetPlayerTurnDto(game, DtoBuilder.GetTimerDto(timerPerTurn))),
             MessageFrameBuilder.NumberOfDominoPerPlayerFrame(DtoBuilder.GetNumberOfDominoPerPlayerDto(game.GetNumberOfDominoAllPlayer()))
         ];

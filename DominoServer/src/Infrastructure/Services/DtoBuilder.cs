@@ -612,7 +612,7 @@ public static class DtoBuilder
             IsAutoPassTurn = game.IsCurrentPlayerAutoPassTurn(),
             BoardMoves = game.MoveHistory.MoveHistory.Select(BuildMoveDto).ToList(),
             Hand = player.Hand.Select(d => new DominoDto { Side1 = d.Side1, Side2 = d.Side2 }).ToList(),
-            PossibleMoves = game.Players.Count > 0 && game.PlayerPlaying.Id == player.Id ? GetPlayerPossibleMovesDto(game) : null,
+            PossibleMoves = game.Phase != MatchPhase.CHOOSE_POSER && game.Players.Count > 0 && game.PlayerPlaying.Id == player.Id ? GetPlayerPossibleMovesDto(game) : null,
             NumberOfDominoPerPlayer = game.GetNumberOfDominoAllPlayer(),
             TeamScores = new Dictionary<int, int>(game.TeamScores),
             PlayerScores = new Dictionary<long, int>(game.PlayerScores),
@@ -623,7 +623,12 @@ public static class DtoBuilder
             SpectatorCount = game.SpectatorCount,
             DealPresentationRemainingMs = game.GetDealPresentationRemainingMs(),
             PresentationDelayMs = game.IsLegacyDrawAdvance ? 0 : Game.OpeningPresentationDelayMs,
-            RoundStartTimestampUtc = game.IsLegacyDrawAdvance ? null : game.RoundStartTimestampUtc
+            RoundStartTimestampUtc = game.IsLegacyDrawAdvance ? null : game.RoundStartTimestampUtc,
+            MatchPhase = game.Phase,
+            PoserChooserId = game.Phase == MatchPhase.CHOOSE_POSER ? game.PoserChooserId : null,
+            PartnerCandidateId = game.Phase == MatchPhase.CHOOSE_POSER ? game.PartnerCandidateId : null,
+            ChoosePoserRemainingSeconds = game.Phase == MatchPhase.CHOOSE_POSER ? game.ChoosePoserRemainingSeconds : null,
+            HasDealtForChoosePoser = game.Phase == MatchPhase.CHOOSE_POSER ? game.HasDealtForChoosePoser : null
         };
     }
 

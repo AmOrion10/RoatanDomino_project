@@ -307,5 +307,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame
 
         public static MessageFrame UpdateLobbySettingsFrame(LobbySettingsUpdateDto dto)
             => new MessageFrame(FrameCommandType.UpdateLobbySettings, (dto ?? new LobbySettingsUpdateDto()).ToJson());
+
+        public static MessageFrame ConfirmPoserChoiceFrame(ConfirmPoserChoiceDto dto)
+            => new MessageFrame(FrameCommandType.ConfirmPoserChoice, (dto ?? new ConfirmPoserChoiceDto()).ToJson());
     }
 }

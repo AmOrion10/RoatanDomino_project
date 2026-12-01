@@ -633,6 +633,13 @@ public class RoatanOnlineController : MonoBehaviour
     private readonly Dictionary<long, int> activeOnlineTileCounts = new Dictionary<long, int>();
     private readonly List<PlayerDto> activeOnlinePlayers = new List<PlayerDto>();
     private readonly HashSet<int> spawnedOnlineBoardCellKeys = new HashSet<int>();
+
+    // Post-deal "Call Your Padna!" (CHOOSE_POSER) state for online 2v2 matches
+    private bool onlineAwaitingPoserChoice;
+    private bool onlinePoserChoiceSubmitted;
+    private string onlineChoosePoserPromptHandKey = string.Empty;
+    private string onlineChoosePoserWaitingName = string.Empty;
+    private float onlineChoosePoserWaitRemaining;
     private readonly List<string> renderedOnlineMoveKeys = new List<string>();
 
     private IClient subscribedClient;
@@ -1029,6 +1036,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.LobbyReadyPromptEvent += OnLobbyReadyPrompt;
         eh.SyncMatchStateResponseEvent += OnSyncMatchStateResponse;
         eh.SyncMatchStatePushEvent += OnSyncMatchStatePush;
+        eh.ConfirmPoserChoiceResponseEvent += OnConfirmPoserChoiceResponse;
         eh.JoinChatEvent += OnOnlineJoinChat;
         eh.ReceiveChatMessageEvent += OnOnlineReceiveGameChat;
     }
@@ -1111,6 +1119,7 @@ public class RoatanOnlineController : MonoBehaviour
         eh.LobbyReadyPromptEvent -= OnLobbyReadyPrompt;
         eh.SyncMatchStateResponseEvent -= OnSyncMatchStateResponse;
         eh.SyncMatchStatePushEvent -= OnSyncMatchStatePush;
+        eh.ConfirmPoserChoiceResponseEvent -= OnConfirmPoserChoiceResponse;
         eh.JoinChatEvent -= OnOnlineJoinChat;
         eh.ReceiveChatMessageEvent -= OnOnlineReceiveGameChat;
         subscribedClient = null;
@@ -3597,6 +3606,21 @@ public class RoatanOnlineController : MonoBehaviour
             return;
         }
 
+        if (onlineAwaitingPoserChoice)
+        {
+            if (onlineChoosePoserWaitRemaining > 0f &&
+                (onlineTableTalkUI == null || !onlineTableTalkUI.IsChoosePoserActive))
+            {
+                onlineChoosePoserWaitRemaining = Mathf.Max(0f, onlineChoosePoserWaitRemaining - Time.deltaTime);
+                if (onlineMatchStatus != null && !string.IsNullOrEmpty(onlineChoosePoserWaitingName))
+                {
+                    int waitSecs = Mathf.Max(0, Mathf.CeilToInt(onlineChoosePoserWaitRemaining));
+                    onlineMatchStatus.text = $"Waiting for {onlineChoosePoserWaitingName} to choose who poses ({waitSecs}s)...";
+                }
+            }
+            return;
+        }
+
         if (!onlineTurnTimerActive) return;
 
         onlineTurnTimeRemaining -= Time.deltaTime;
@@ -3678,6 +3702,7 @@ public class RoatanOnlineController : MonoBehaviour
         onlineIsAutoPassTurn = false;
         onlineTurnActionDispatched = false;
         onlineSlamArmed = false;
+        ResetOnlineChoosePoserState();
         if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
         if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
         if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
@@ -4063,6 +4088,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         ClearFeedback();
         TrackIncomingStateVersion(dto?.StateVersion ?? 0);
+        ResetOnlineChoosePoserState();
 
         onlineActiveUserId = dto.IdUserPlaying;
         onlineTurnActionDispatched = false;
@@ -4115,7 +4141,9 @@ public class RoatanOnlineController : MonoBehaviour
                     ? (roomSkipSec <= 0
                         ? "No valid move — Instant Auto-Pass (no penalty)"
                         : $"No valid move — tap Pass or wait {roomSkipSec}s for Auto-Pass (no penalty)")
-                    : "Your turn! Tap a glowing domino to place.";
+                    : (renderedOnlineMoveKeys.Count == 0
+                        ? "You're posing! Tap any domino to open the round."
+                        : "Your turn! Tap a glowing domino to place.");
             }
         }
         else
@@ -4339,6 +4367,7 @@ public class RoatanOnlineController : MonoBehaviour
     {
         CancelOnlineShuffle();
         CloseOnlineMatchMenu();
+        ResetOnlineChoosePoserState();
         onlineTurnTimerActive = false;
         onlineIsBotControlled = false;
         onlineSlamArmed = false;
@@ -5382,6 +5411,75 @@ public class RoatanOnlineController : MonoBehaviour
         }
         onlineMatchHeader.text = string.Join(" • ", headerParts);
 
+        bool isPostDealChoosePoser = snap.MatchPhase == MatchPhase.CHOOSE_POSER && snap.HasDealtForChoosePoser == true;
+        if (isPostDealChoosePoser)
+        {
+            onlineAwaitingPoserChoice = true;
+            onlineTurnTimerActive = false;
+            onlineIsAutoPassTurn = false;
+            onlinePossibleMoves = null;
+            onlineSelectedDomino = null;
+            if (onlineTimerBadgeObj != null) onlineTimerBadgeObj.SetActive(false);
+            if (onlineDrawBtn != null) onlineDrawBtn.gameObject.SetActive(false);
+            if (onlineSlamBtn != null) onlineSlamBtn.gameObject.SetActive(false);
+
+            float remainingChooseSecs = Mathf.Clamp(
+                (float)(snap.ChoosePoserRemainingSeconds ?? RoatanMatchEngine.ChoosePoserTimeoutSeconds),
+                1f,
+                RoatanMatchEngine.ChoosePoserTimeoutSeconds);
+
+            bool isLocalChooser = !isSpectatingMatch &&
+                                  snap.PoserChooserId.HasValue &&
+                                  snap.PoserChooserId.Value == snap.PlayerId;
+
+            if (isLocalChooser)
+            {
+                onlineChoosePoserWaitingName = string.Empty;
+                onlineChoosePoserWaitRemaining = 0f;
+                string partnerName = snap.PartnerCandidateId.HasValue
+                    ? (snap.Players?.FirstOrDefault(p => p.Id == snap.PartnerCandidateId.Value)?.Name ?? "Padna")
+                    : "Padna";
+                onlineMatchStatus.text = "Call Your Padna! Inspect your hand and choose who poses first.";
+
+                string promptKey = $"{snap.MatchId}:{snapHandNum}";
+                if (onlineTableTalkUI != null &&
+                    !onlinePoserChoiceSubmitted &&
+                    (!onlineTableTalkUI.IsChoosePoserActive || onlineChoosePoserPromptHandKey != promptKey))
+                {
+                    onlineChoosePoserPromptHandKey = promptKey;
+                    int capturedMatchId = snap.MatchId;
+                    onlineTableTalkUI.ShowChoosePoserPrompt(
+                        partnerName,
+                        remainingChooseSecs,
+                        choice => SubmitOnlinePoserChoice(capturedMatchId, choice),
+                        shouldPauseTimer: null,
+                        totalDurationSeconds: RoatanMatchEngine.ChoosePoserTimeoutSeconds);
+                }
+            }
+            else
+            {
+                onlineTableTalkUI?.DismissChoosePoserPrompt();
+                onlineChoosePoserPromptHandKey = string.Empty;
+                onlineChoosePoserWaitingName = snap.PoserChooserId.HasValue
+                    ? (snap.Players?.FirstOrDefault(p => p.Id == snap.PoserChooserId.Value)?.Name ?? "Round Winner")
+                    : "Round Winner";
+                onlineChoosePoserWaitRemaining = remainingChooseSecs;
+                int waitSecs = Mathf.Max(1, Mathf.CeilToInt(remainingChooseSecs));
+                onlineMatchStatus.text = $"Waiting for {onlineChoosePoserWaitingName} to choose who poses ({waitSecs}s)...";
+            }
+
+            ChatManager.Instance?.SetActiveRoundChatLocked(true);
+            RefreshOnlineSlamButtonUI();
+            RebuildOnlineHandUI();
+            if (isRejoin)
+            {
+                RoatanSoundFX.Instance?.PlayWin();
+            }
+            return;
+        }
+
+        ResetOnlineChoosePoserState();
+
         bool isMyTurn = snap.CurrentTurnPlayerId == snap.PlayerId;
         if (isMyTurn)
         {
@@ -5393,6 +5491,8 @@ public class RoatanOnlineController : MonoBehaviour
             UpdateOnlineTimerUI(Mathf.CeilToInt(onlineTurnTimeRemaining));
 
             bool hasMoves = snap.PossibleMoves != null && snap.PossibleMoves.Moves != null && snap.PossibleMoves.Moves.Count > 0;
+            bool isOpeningPoseTurn = snap.MatchPhase == MatchPhase.AWAITING_POSE &&
+                                     (snap.BoardMoves == null || snap.BoardMoves.Count == 0);
             onlineDrawBtn.gameObject.SetActive(!hasMoves);
             onlineDrawBtn.GetComponent<Image>().color = snap.IsAutoPassTurn ? RoatanVisualAssets.SunsetCoral : RoatanVisualAssets.IslandGold;
             onlineMatchStatus.text = isRejoin
@@ -5401,7 +5501,11 @@ public class RoatanOnlineController : MonoBehaviour
                     ? (activeOnlineRoomAutoSkipSeconds <= 0
                         ? "No valid move — Instant Auto-Pass (no penalty)"
                         : $"No valid move — tap Pass or wait {activeOnlineRoomAutoSkipSeconds}s for Auto-Pass (no penalty)")
-                    : "Your turn! Tap a glowing domino to place.");
+                    : (isOpeningPoseTurn
+                        ? (RoatanGameSettings.OneTapAutoPlaySingleEnd
+                            ? "You're posing! Tap any domino to open the round."
+                            : "You're posing! Tap any domino twice (or tap SLAM!) to open.")
+                        : "Your turn! Tap a glowing domino to place."));
         }
         else
         {
@@ -5420,6 +5524,44 @@ public class RoatanOnlineController : MonoBehaviour
         if (isRejoin)
         {
             RoatanSoundFX.Instance?.PlayWin();
+        }
+    }
+
+    private void ResetOnlineChoosePoserState()
+    {
+        onlineAwaitingPoserChoice = false;
+        onlinePoserChoiceSubmitted = false;
+        onlineChoosePoserPromptHandKey = string.Empty;
+        onlineChoosePoserWaitingName = string.Empty;
+        onlineChoosePoserWaitRemaining = 0f;
+        onlineTableTalkUI?.DismissChoosePoserPrompt();
+    }
+
+    private void SubmitOnlinePoserChoice(int matchId, PoserChoice choice)
+    {
+        if (onlinePoserChoiceSubmitted || subscribedClient == null || !subscribedClient.IsConnected) return;
+        onlinePoserChoiceSubmitted = true;
+        if (onlineMatchStatus != null)
+        {
+            onlineMatchStatus.text = choice == PoserChoice.PASS_TO_PADNA
+                ? "Passing pose to Padna..."
+                : "Confirming Pose Myself...";
+        }
+
+        subscribedClient.AddToSendQueue(MessageFrameBuilder.ConfirmPoserChoiceFrame(new ConfirmPoserChoiceDto
+        {
+            MatchId = matchId > 0 ? matchId : activeOnlineMatchId,
+            Choice = choice
+        }));
+    }
+
+    private void OnConfirmPoserChoiceResponse(ResponseDto dto)
+    {
+        if (dto == null || dto.OkResult) return;
+        onlinePoserChoiceSubmitted = false;
+        if (!string.IsNullOrWhiteSpace(dto.ErrorMessage))
+        {
+            SetFeedback(dto.ErrorMessage, RoatanVisualAssets.SunsetCoral);
         }
     }
 
@@ -5705,7 +5847,7 @@ public class RoatanOnlineController : MonoBehaviour
 
             Image img = btnObj.AddComponent<Image>();
             img.sprite = RoatanVisualAssets.GetDominoSprite(tile.Side1, tile.Side2);
-            img.color = playable ? Color.white : new Color(0.75f, 0.78f, 0.82f, 0.85f);
+            img.color = (playable || onlineAwaitingPoserChoice) ? Color.white : new Color(0.75f, 0.78f, 0.82f, 0.85f);
 
             Button btn = btnObj.AddComponent<Button>();
             btn.targetGraphic = img;
@@ -5750,7 +5892,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnOnlineHandTileClicked(DominoDto tile)
     {
-        if (onlineShufflePlaying) return;
+        if (onlineShufflePlaying || onlineAwaitingPoserChoice) return;
 
         // Instant Manual Reclaim: tapping ANY tile in hand while Bot Auto-Playing immediately reclaims control
         if (onlineIsBotControlled)
@@ -5834,7 +5976,7 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void OnOnlineSlamButtonClicked()
     {
-        if (onlineShufflePlaying || isSpectatingMatch || onlineTurnActionDispatched || onlineIsBotControlled) return;
+        if (onlineShufflePlaying || onlineAwaitingPoserChoice || isSpectatingMatch || onlineTurnActionDispatched || onlineIsBotControlled) return;
         bool isMyTurn = subscribedClient?.User != null && onlineActiveUserId == subscribedClient.User.Id;
         bool hasMoves = onlinePossibleMoves != null && onlinePossibleMoves.Moves != null && onlinePossibleMoves.Moves.Count > 0;
         if (!isMyTurn || !hasMoves) return;
@@ -5876,6 +6018,7 @@ public class RoatanOnlineController : MonoBehaviour
         bool showSlam = isMyTurn &&
                         !isSpectatingMatch &&
                         !onlineShufflePlaying &&
+                        !onlineAwaitingPoserChoice &&
                         !onlineIsBotControlled &&
                         !onlineTurnActionDispatched &&
                         hasMoves;
@@ -7540,6 +7683,7 @@ public class RoatanOnlineController : MonoBehaviour
         CloseOnlineMatchMenu();
         if (onlineEndOverlay != null) onlineEndOverlay.SetActive(false);
         onlineTableTalkUI?.HideAllOverlays();
+        ResetOnlineChoosePoserState();
         CancelOnlineShuffle();
 
         onlineTurnTimerActive = false;
