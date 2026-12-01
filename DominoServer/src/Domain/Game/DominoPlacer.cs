@@ -7,6 +7,7 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
 {
     private const int HorizontalMaxColOffset = 5;
     public const int VerticalColumnMaxSpanCells = 20;
+    public const int VerticalCenterSpineSingleArmMaxSpanCells = 12;
     public const double VerticalBridgeMinClearGapTileWidths = 1.25;
     public const double VerticalBridgeMaxClearGapTileWidths = 1.85;
     private const int SerpentineFoldSteps = 2;
@@ -18,6 +19,14 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
     private List<DominoEndPosition> endDominoes = [];
     private int openEndA = -1;
     private int openEndB = -1;
+    private int verticalCenterSpineTopRow = -1;
+    private int verticalCenterSpineBottomRow = -1;
+    private bool verticalCenterSpineHasDouble;
+
+    private int VerticalCenterSpineCombinedSpanCells =>
+        verticalCenterSpineTopRow >= 0 && verticalCenterSpineBottomRow >= verticalCenterSpineTopRow
+            ? verticalCenterSpineBottomRow - verticalCenterSpineTopRow + 1
+            : 0;
 
     public (int End1, int End2)? GetOpenEnds()
     {
@@ -103,6 +112,9 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 move.InnerPip = move.Domino.Side1;
                 move.OuterPip = move.Domino.Side2;
                 move.BranchSide = 1;
+                verticalCenterSpineTopRow = move.Row - 1;
+                verticalCenterSpineBottomRow = move.Row;
+                verticalCenterSpineHasDouble = false;
                 endDominoes.Add(new DominoEndPosition(
                     new GridCell(move.Row + 1, move.Col),
                     move.Domino,
@@ -113,7 +125,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     pendingReverseDirection: Orientation.VerticalUp,
                     verticalColumnSpanCells: 2,
                     verticalColumnCenterCol: move.Col,
-                    verticalColumnHasDouble: false));
+                    verticalColumnHasDouble: false,
+                    isCenterSpine: true));
                 newEndOuterPip = move.Domino.Side2;
                 newEndBranchSide = 1;
                 newEndTravelDir = Orientation.VerticalUp;
@@ -128,6 +141,9 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 move.InnerPip = move.Domino.Side1;
                 move.OuterPip = move.Domino.Side1;
                 move.BranchSide = 0;
+                verticalCenterSpineTopRow = move.Row;
+                verticalCenterSpineBottomRow = move.Row;
+                verticalCenterSpineHasDouble = true;
                 endDominoes.Add(new DominoEndPosition(
                     new GridCell(move.Row + 1, move.Col),
                     move.Domino,
@@ -138,7 +154,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     pendingReverseDirection: Orientation.VerticalUp,
                     verticalColumnSpanCells: 1,
                     verticalColumnCenterCol: move.Col,
-                    verticalColumnHasDouble: true));
+                    verticalColumnHasDouble: true,
+                    isCenterSpine: true));
                 newEndOuterPip = move.Domino.Side1;
                 newEndBranchSide = 1;
                 newEndTravelDir = Orientation.VerticalUp;
@@ -437,7 +454,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 int prevColCenter = previousEnd is not null && previousEnd.VerticalColumnCenterCol >= 0
                     ? previousEnd.VerticalColumnCenterCol
                     : (previousEnd?.GridCell.Col ?? move.Col);
-                bool prevColHasDouble = previousEnd?.VerticalColumnHasDouble ?? false;
+                bool prevColHasDouble = (previousEnd?.IsCenterSpine == true && verticalCenterSpineHasDouble) ||
+                                        (previousEnd?.VerticalColumnHasDouble ?? false);
                 double prevOuter = ComputeVerticalColumnOuterEdge(prevColCenter, prevColHasDouble, nextTravel);
 
                 return new DominoEndPosition(
@@ -452,7 +470,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     verticalColumnCenterCol: prevColCenter,
                     verticalColumnHasDouble: prevColHasDouble,
                     bridgePrevColumnOuterEdge: prevOuter,
-                    isBridgeTurnReady: false);
+                    isBridgeTurnReady: false,
+                    isCenterSpine: false);
             }
 
             // Exiting horizontal bridge via corner-turn double into a new vertical column:
@@ -469,7 +488,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 verticalColumnCenterCol: move.Col,
                 verticalColumnHasDouble: false,
                 bridgePrevColumnOuterEdge: 0.0,
-                isBridgeTurnReady: false);
+                isBridgeTurnReady: false,
+                isCenterSpine: false);
         }
 
         switch (move.Orientation)
@@ -483,11 +503,20 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 if (!IsCellInsideMargin(nextCell)) return null;
 
                 bool continuingColumn = previousEnd is not null && IsOnPrimaryAxis(previousEnd.TravelDirection);
+                bool isCenterSpine = previousEnd is null || (continuingColumn && previousEnd.IsCenterSpine);
                 int nextSpan = continuingColumn ? previousEnd!.VerticalColumnSpanCells + 2 : 2;
                 int nextCenter = continuingColumn && previousEnd!.VerticalColumnCenterCol >= 0
                     ? previousEnd.VerticalColumnCenterCol
                     : move.Col;
                 bool nextHasDouble = continuingColumn && previousEnd!.VerticalColumnHasDouble;
+
+                if (isCenterSpine)
+                {
+                    int tileTopRow = move.Orientation == Orientation.VerticalUp ? move.Row - 1 : move.Row;
+                    int tileBottomRow = move.Orientation == Orientation.VerticalUp ? move.Row : move.Row + 1;
+                    ExpandVerticalCenterSpineRows(tileTopRow, tileBottomRow);
+                    nextHasDouble = nextHasDouble || verticalCenterSpineHasDouble;
+                }
 
                 return new DominoEndPosition(
                     nextCell,
@@ -499,7 +528,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     pendingReverseDirection: OppositeDirection(move.Orientation),
                     verticalColumnSpanCells: nextSpan,
                     verticalColumnCenterCol: nextCenter,
-                    verticalColumnHasDouble: nextHasDouble);
+                    verticalColumnHasDouble: nextHasDouble,
+                    isCenterSpine: isCenterSpine);
             }
 
             case Orientation.PerpendicularHorizontalFromBottom:
@@ -510,10 +540,17 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     : new GridCell(move.Row + 1, move.Col);
                 if (!IsCellInsideMargin(nextCell)) return null;
 
+                bool isCenterSpine = previousEnd is null || previousEnd.IsCenterSpine;
                 int nextSpan = (previousEnd?.VerticalColumnSpanCells ?? 0) + 1;
                 int nextCenter = previousEnd is not null && previousEnd.VerticalColumnCenterCol >= 0
                     ? previousEnd.VerticalColumnCenterCol
                     : move.Col;
+
+                if (isCenterSpine)
+                {
+                    ExpandVerticalCenterSpineRows(move.Row, move.Row);
+                    verticalCenterSpineHasDouble = true;
+                }
 
                 return new DominoEndPosition(
                     nextCell,
@@ -525,7 +562,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                     pendingReverseDirection: OppositeDirection(nextTravel),
                     verticalColumnSpanCells: nextSpan,
                     verticalColumnCenterCol: nextCenter,
-                    verticalColumnHasDouble: true);
+                    verticalColumnHasDouble: true,
+                    isCenterSpine: isCenterSpine);
             }
 
             case Orientation.HorizontalRight:
@@ -535,7 +573,8 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
                 int prevColCenter = previousEnd is not null && previousEnd.VerticalColumnCenterCol >= 0
                     ? previousEnd.VerticalColumnCenterCol
                     : move.Col;
-                bool prevColHasDouble = previousEnd?.VerticalColumnHasDouble ?? false;
+                bool prevColHasDouble = (enteringBridge && previousEnd!.IsCenterSpine && verticalCenterSpineHasDouble) ||
+                                        (previousEnd?.VerticalColumnHasDouble ?? false);
                 Orientation bridgeReverse = enteringBridge
                     ? OppositeDirection(previousEnd!.TravelDirection)
                     : (previousEnd?.PendingReverseDirection ?? OppositeDirection(GetDefaultPrimaryDirection(branchSide)));
@@ -752,11 +791,33 @@ public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle
             : orientation is Orientation.HorizontalLeft or Orientation.HorizontalRight;
     }
 
+    private void ExpandVerticalCenterSpineRows(int topRow, int bottomRow)
+    {
+        if (verticalCenterSpineTopRow < 0)
+        {
+            verticalCenterSpineTopRow = topRow;
+            verticalCenterSpineBottomRow = bottomRow;
+        }
+        else
+        {
+            verticalCenterSpineTopRow = Math.Min(verticalCenterSpineTopRow, topRow);
+            verticalCenterSpineBottomRow = Math.Max(verticalCenterSpineBottomRow, bottomRow);
+        }
+    }
+
     private bool IsAtTableMargin(DominoEndPosition endPos)
     {
         if (RoatanTableStyle == RoatanTableStyle.Vertical)
         {
-            if (endPos.VerticalColumnSpanCells >= VerticalColumnMaxSpanCells)
+            if (endPos.IsCenterSpine)
+            {
+                if (VerticalCenterSpineCombinedSpanCells >= VerticalColumnMaxSpanCells ||
+                    endPos.VerticalColumnSpanCells >= VerticalCenterSpineSingleArmMaxSpanCells)
+                {
+                    return true;
+                }
+            }
+            else if (endPos.VerticalColumnSpanCells >= VerticalColumnMaxSpanCells)
             {
                 return true;
             }

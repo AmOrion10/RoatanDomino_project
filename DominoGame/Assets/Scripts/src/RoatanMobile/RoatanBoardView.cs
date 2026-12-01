@@ -22,6 +22,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private const int SerpentineTurnSteps = 2;
     public const int VerticalColumnCapTiles = 10;
     public const float VerticalColumnMaxSpan = VerticalColumnCapTiles * TileH + (VerticalColumnCapTiles - 1) * TileGap;
+    public const int VerticalCenterSpineSingleArmCapTiles = 6;
+    public const float VerticalCenterSpineSingleArmMaxSpan = VerticalCenterSpineSingleArmCapTiles * TileH + (VerticalCenterSpineSingleArmCapTiles - 1) * TileGap;
     public const float VerticalBridgeMinClearGap = 1.25f * TileW;
     public const float VerticalBridgeMaxClearGap = 1.85f * TileW;
     public const float OnlineGridCellSize = 65f;
@@ -145,6 +147,17 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         public float BridgePrevColumnOuterX;
         public bool BridgeNeedsTileBeforeTurn;
         public float NextVerticalAttachOffsetX;
+        public bool IsOnCenterSpine;
+    }
+
+    private struct VerticalCenterSpineState
+    {
+        public float MinY;
+        public float MaxY;
+        public float LeftOuterX;
+        public float RightOuterX;
+
+        public float CombinedSpanY => MaxY - MinY;
     }
 
     private const float OpenEndBeaconSize = 58f;
@@ -165,6 +178,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private RoatanTableStyle activeTableStyle = RoatanTableStyle.Horizontal;
     private ArmLayoutState leftArm;
     private ArmLayoutState rightArm;
+    private VerticalCenterSpineState verticalCenterSpine;
 
     private bool hasTileBounds;
     private float tileMinX, tileMaxX, tileMinY, tileMaxY;
@@ -260,6 +274,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         hasTargetBounds = false;
         hasSlotBounds = false;
         hasCombinedBounds = false;
+        verticalCenterSpine = default;
         tileMinX = tileMaxX = tileMinY = tileMaxY = 0f;
         targetMinX = targetMaxX = targetMinY = targetMaxY = 0f;
         slotMinX = slotMaxX = slotMinY = slotMaxY = 0f;
@@ -664,6 +679,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         hasTargetBounds = false;
         hasSlotBounds = false;
         hasCombinedBounds = false;
+        verticalCenterSpine = default;
         tileMinX = tileMaxX = tileMinY = tileMaxY = 0f;
         minX = maxX = minY = maxY = 0f;
 
@@ -693,6 +709,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         if (isVerticalStyle)
         {
             float centerSpanY = centerIsDouble ? TileW : TileH;
+            verticalCenterSpine = new VerticalCenterSpineState
+            {
+                MinY = -centerHalfY,
+                MaxY = centerHalfY,
+                LeftOuterX = -centerHalfX,
+                RightOuterX = centerHalfX
+            };
             leftArm = new ArmLayoutState
             {
                 TipPos = Vector2.zero,
@@ -702,7 +725,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 TurnStepsRemaining = 0,
                 PendingReverseDir = Vector2.up,
                 ColumnSpanY = centerSpanY,
-                ColumnOuterBoundX = -centerHalfX
+                ColumnOuterBoundX = -centerHalfX,
+                IsOnCenterSpine = true
             };
             rightArm = new ArmLayoutState
             {
@@ -713,11 +737,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 TurnStepsRemaining = 0,
                 PendingReverseDir = Vector2.down,
                 ColumnSpanY = centerSpanY,
-                ColumnOuterBoundX = centerHalfX
+                ColumnOuterBoundX = centerHalfX,
+                IsOnCenterSpine = true
             };
         }
         else
         {
+            verticalCenterSpine = default;
             leftArm = new ArmLayoutState
             {
                 TipPos = Vector2.zero,
@@ -738,42 +764,28 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             };
         }
 
-        // Determine which arm received the very last tile
-        BoardEnd lastPlayedEnd = BoardEnd.Center;
-        if (engine.LeftChain.Count > 0 || engine.RightChain.Count > 0)
+        // Replay Left and Right chains in exact chronological play order so shared center-spine folding
+        // in Vertical Table Style is deterministic and never refolds previously placed tiles.
+        int totalChainTiles = engine.LeftChain.Count + engine.RightChain.Count;
+        if (totalChainTiles > 0)
         {
-            if (engine.PlayedDominoes.Count > 1)
+            List<BoardEnd> playOrder = BuildChronologicalPlayOrder(engine);
+            int leftCursor = 0;
+            int rightCursor = 0;
+            for (int step = 0; step < playOrder.Count; step++)
             {
-                var lastDom = engine.PlayedDominoes[engine.PlayedDominoes.Count - 1];
-                if (engine.LeftChain.Count > 0)
+                bool isLast = animateLastTile && step == playOrder.Count - 1;
+                if (playOrder[step] == BoardEnd.Left)
                 {
-                    var lt = engine.LeftChain[engine.LeftChain.Count - 1].Domino;
-                    if ((lt.Side1 == lastDom.Side1 && lt.Side2 == lastDom.Side2) || (lt.Side1 == lastDom.Side2 && lt.Side2 == lastDom.Side1))
-                    {
-                        lastPlayedEnd = BoardEnd.Left;
-                    }
+                    RoatanMatchEngine.PlacedTile tile = engine.LeftChain[leftCursor++];
+                    PlaceTileAlongArm(tile, isUpperArm: false, ref leftArm, isLast, slammedLastTile && isLast);
                 }
-                if (lastPlayedEnd == BoardEnd.Center && engine.RightChain.Count > 0)
+                else
                 {
-                    lastPlayedEnd = BoardEnd.Right;
+                    RoatanMatchEngine.PlacedTile tile = engine.RightChain[rightCursor++];
+                    PlaceTileAlongArm(tile, isUpperArm: true, ref rightArm, isLast, slammedLastTile && isLast);
                 }
             }
-        }
-
-        // Lay out Left Arm (Horizontal style folds DOWN; Vertical style folds LEFT -> never collides with Right arm)
-        for (int i = 0; i < engine.LeftChain.Count; i++)
-        {
-            RoatanMatchEngine.PlacedTile tile = engine.LeftChain[i];
-            bool isLast = animateLastTile && lastPlayedEnd == BoardEnd.Left && i == engine.LeftChain.Count - 1;
-            PlaceTileAlongArm(tile, isUpperArm: false, ref leftArm, isLast, slammedLastTile && isLast);
-        }
-
-        // Lay out Right Arm (Horizontal style folds UP; Vertical style folds RIGHT -> never collides with Left arm)
-        for (int i = 0; i < engine.RightChain.Count; i++)
-        {
-            RoatanMatchEngine.PlacedTile tile = engine.RightChain[i];
-            bool isLast = animateLastTile && lastPlayedEnd == BoardEnd.Right && i == engine.RightChain.Count - 1;
-            PlaceTileAlongArm(tile, isUpperArm: true, ref rightArm, isLast, slammedLastTile && isLast);
         }
 
         if (!userHasPannedOrZoomed && !IsUserDragging)
@@ -1121,6 +1133,56 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
+    private static List<BoardEnd> BuildChronologicalPlayOrder(RoatanMatchEngine engine)
+    {
+        int leftCount = engine.LeftChain.Count;
+        int rightCount = engine.RightChain.Count;
+        List<BoardEnd> order = new List<BoardEnd>(leftCount + rightCount);
+        int leftIdx = 0;
+        int rightIdx = 0;
+
+        if (engine.PlayedDominoes != null && engine.PlayedDominoes.Count > 1)
+        {
+            for (int i = 1; i < engine.PlayedDominoes.Count && (leftIdx < leftCount || rightIdx < rightCount); i++)
+            {
+                DominoDto played = engine.PlayedDominoes[i];
+                if (leftIdx < leftCount && IsSameDomino(engine.LeftChain[leftIdx].Domino, played))
+                {
+                    order.Add(BoardEnd.Left);
+                    leftIdx++;
+                }
+                else if (rightIdx < rightCount && IsSameDomino(engine.RightChain[rightIdx].Domino, played))
+                {
+                    order.Add(BoardEnd.Right);
+                    rightIdx++;
+                }
+            }
+        }
+
+        while (leftIdx < leftCount || rightIdx < rightCount)
+        {
+            if (leftIdx < leftCount)
+            {
+                order.Add(BoardEnd.Left);
+                leftIdx++;
+            }
+            if (rightIdx < rightCount)
+            {
+                order.Add(BoardEnd.Right);
+                rightIdx++;
+            }
+        }
+
+        return order;
+    }
+
+    private static bool IsSameDomino(DominoDto a, DominoDto b)
+    {
+        if (a == null || b == null) return false;
+        return (a.Side1 == b.Side1 && a.Side2 == b.Side2) ||
+               (a.Side1 == b.Side2 && a.Side2 == b.Side1);
+    }
+
     private Vector2 ComputeOfflineBeaconAnchor(bool isUpperArm, bool selectedIsDouble = false)
     {
         ArmLayoutState arm = isUpperArm ? rightArm : leftArm;
@@ -1129,11 +1191,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             isDouble: selectedIsDouble,
             isUpperArm: isUpperArm,
             state: arm,
+            centerSpine: verticalCenterSpine,
             maxArmX: GetEffectiveMaxArmX(),
             maxArmY: GetEffectiveMaxArmY(),
             out Vector2 nextPos,
             out _,
-            out ArmLayoutState nextState);
+            out ArmLayoutState nextState,
+            out _);
 
         if (selectedIsDouble)
         {
@@ -1241,11 +1305,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             tile.IsDouble,
             isUpperArm,
             armState,
+            verticalCenterSpine,
             GetEffectiveMaxArmX(),
             GetEffectiveMaxArmY(),
             out Vector2 nextPos,
             out float rot,
-            out ArmLayoutState nextState);
+            out ArmLayoutState nextState,
+            out VerticalCenterSpineState nextCenterSpine);
 
         if (animate) LastPlacedTilePos = nextPos;
 
@@ -1257,14 +1323,16 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         ExpandBounds(nextPos, horizontalVisual ? TileH * 0.5f : TileW * 0.5f, horizontalVisual ? TileW * 0.5f : TileH * 0.5f);
 
         armState = nextState;
+        verticalCenterSpine = nextCenterSpine;
     }
 
     /// <summary>
     /// Deterministic serpentine layout step driven strictly by RoatanTableStyle:
     /// - Horizontal: branches grow Left/Right, fold 90 deg vertically (2 steps + any double), and reverse Left/Right.
-    /// - Vertical: branches grow Up/Down along columns capped at ~10 standard vertical tiles (accounting for perpendicular
-    ///   horizontal doubles), turn 90 deg into a horizontal bridge sized for a 1.25x-1.85x tile-width clear column gap
-    ///   (accounting for protruding perpendicular doubles), and reverse back into an opposite-direction vertical column.
+    /// - Vertical: both initial arms share a ~10-tile total center-spine vertical cap (with a ~6-tile single-arm cap
+    ///   for lopsided rounds, accounting for perpendicular horizontal doubles), then turn 90 deg into horizontal bridges
+    ///   sized for a 1.25x-1.85x tile-width clear column gap (accounting for protruding perpendicular doubles), and reverse
+    ///   back into independent folded vertical columns each capped at ~10 tiles.
     /// - Straight-run doubles sit perpendicular to their local travel axis and never consume fold steps.
     /// - Corner-turn doubles form a 90 deg L-corner hinge: oriented parallel to the exiting segment,
     ///   stepped flush against the exiting tile's long edge with outer short edge aligned flush,
@@ -1275,17 +1343,20 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         bool isDouble,
         bool isUpperArm,
         ArmLayoutState state,
+        VerticalCenterSpineState centerSpine,
         float maxArmX,
         float maxArmY,
         out Vector2 nextPos,
         out float rotZ,
-        out ArmLayoutState nextState)
+        out ArmLayoutState nextState,
+        out VerticalCenterSpineState nextCenterSpine)
     {
+        nextCenterSpine = centerSpine;
         if (style == RoatanTableStyle.Vertical)
         {
             _ = maxArmX;
             _ = maxArmY;
-            ComputeNextVerticalSerpentinePlacement(isDouble, isUpperArm, state, out nextPos, out rotZ, out nextState);
+            ComputeNextVerticalSerpentinePlacement(isDouble, isUpperArm, state, centerSpine, out nextPos, out rotZ, out nextState, out nextCenterSpine);
             return;
         }
 
@@ -1444,19 +1515,29 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         bool isDouble,
         bool isUpperArm,
         ArmLayoutState state,
+        VerticalCenterSpineState centerSpine,
         out Vector2 nextPos,
         out float rotZ,
-        out ArmLayoutState nextState)
+        out ArmLayoutState nextState,
+        out VerticalCenterSpineState nextCenterSpine)
     {
+        nextCenterSpine = centerSpine;
         Vector2 bendDir = isUpperArm ? Vector2.right : Vector2.left;
         float bendSign = isUpperArm ? 1f : -1f;
         bool movingAlongVertical = Mathf.Abs(state.TipDir.y) > 0.5f;
 
         if (movingAlongVertical)
         {
-            bool atColumnCap = state.ColumnSpanY >= VerticalColumnMaxSpan - 0.5f;
+            bool atColumnCap = state.IsOnCenterSpine
+                ? (centerSpine.CombinedSpanY >= VerticalColumnMaxSpan - 0.5f ||
+                   state.ColumnSpanY >= VerticalCenterSpineSingleArmMaxSpan - 0.5f)
+                : (state.ColumnSpanY >= VerticalColumnMaxSpan - 0.5f);
             if (atColumnCap)
             {
+                float exitingColumnOuterX = state.IsOnCenterSpine
+                    ? (isUpperArm ? centerSpine.RightOuterX : centerSpine.LeftOuterX)
+                    : state.ColumnOuterBoundX;
+
                 if (isDouble)
                 {
                     ComputeCornerTurnDoublePlacement(
@@ -1468,10 +1549,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                         out rotZ,
                         out nextState);
                     nextState.ColumnSpanY = 0f;
-                    nextState.ColumnOuterBoundX = state.ColumnOuterBoundX;
-                    nextState.BridgePrevColumnOuterX = state.ColumnOuterBoundX;
+                    nextState.ColumnOuterBoundX = exitingColumnOuterX;
+                    nextState.BridgePrevColumnOuterX = exitingColumnOuterX;
                     nextState.BridgeNeedsTileBeforeTurn = true;
                     nextState.NextVerticalAttachOffsetX = 0f;
+                    nextState.IsOnCenterSpine = false;
                     return;
                 }
 
@@ -1493,10 +1575,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                     TurnStepsRemaining = 1,
                     PendingReverseDir = -state.TipDir,
                     ColumnSpanY = 0f,
-                    ColumnOuterBoundX = state.ColumnOuterBoundX,
-                    BridgePrevColumnOuterX = state.ColumnOuterBoundX,
+                    ColumnOuterBoundX = exitingColumnOuterX,
+                    BridgePrevColumnOuterX = exitingColumnOuterX,
                     BridgeNeedsTileBeforeTurn = false,
-                    NextVerticalAttachOffsetX = 0f
+                    NextVerticalAttachOffsetX = 0f,
+                    IsOnCenterSpine = false
                 };
                 return;
             }
@@ -1521,6 +1604,14 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 nextState.ColumnSpanY = state.ColumnSpanY + TileGap + TileW;
                 nextState.ColumnOuterBoundX = updatedOuterBound;
                 nextState.NextVerticalAttachOffsetX = 0f;
+                nextState.IsOnCenterSpine = state.IsOnCenterSpine;
+                if (state.IsOnCenterSpine)
+                {
+                    nextCenterSpine.MinY = Mathf.Min(centerSpine.MinY, nextPos.y - TileW * 0.5f);
+                    nextCenterSpine.MaxY = Mathf.Max(centerSpine.MaxY, nextPos.y + TileW * 0.5f);
+                    nextCenterSpine.LeftOuterX = Mathf.Min(centerSpine.LeftOuterX, nextPos.x - TileH * 0.5f);
+                    nextCenterSpine.RightOuterX = Mathf.Max(centerSpine.RightOuterX, nextPos.x + TileH * 0.5f);
+                }
                 return;
             }
 
@@ -1544,8 +1635,16 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 ColumnOuterBoundX = nextOuterBound,
                 BridgePrevColumnOuterX = 0f,
                 BridgeNeedsTileBeforeTurn = false,
-                NextVerticalAttachOffsetX = 0f
+                NextVerticalAttachOffsetX = 0f,
+                IsOnCenterSpine = state.IsOnCenterSpine
             };
+            if (state.IsOnCenterSpine)
+            {
+                nextCenterSpine.MinY = Mathf.Min(centerSpine.MinY, nextPos.y - TileH * 0.5f);
+                nextCenterSpine.MaxY = Mathf.Max(centerSpine.MaxY, nextPos.y + TileH * 0.5f);
+                nextCenterSpine.LeftOuterX = Mathf.Min(centerSpine.LeftOuterX, nextPos.x - TileW * 0.5f);
+                nextCenterSpine.RightOuterX = Mathf.Max(centerSpine.RightOuterX, nextPos.x + TileW * 0.5f);
+            }
             return;
         }
 
@@ -1575,6 +1674,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 nextState.TipHalfExtent = myExtent;
                 nextState.TipIsDouble = true;
                 nextState.BridgeNeedsTileBeforeTurn = true;
+                nextState.IsOnCenterSpine = false;
                 return;
             }
 
@@ -1593,7 +1693,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 ColumnOuterBoundX = state.ColumnOuterBoundX,
                 BridgePrevColumnOuterX = state.BridgePrevColumnOuterX,
                 BridgeNeedsTileBeforeTurn = false,
-                NextVerticalAttachOffsetX = 0f
+                NextVerticalAttachOffsetX = 0f,
+                IsOnCenterSpine = false
             };
             return;
         }
@@ -1624,6 +1725,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             nextState.BridgePrevColumnOuterX = 0f;
             nextState.BridgeNeedsTileBeforeTurn = false;
             nextState.NextVerticalAttachOffsetX = outerHalfOffset;
+            nextState.IsOnCenterSpine = false;
             return;
         }
 
@@ -1643,7 +1745,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             ColumnOuterBoundX = nextPos.x + bendSign * (TileW * 0.5f),
             BridgePrevColumnOuterX = 0f,
             BridgeNeedsTileBeforeTurn = false,
-            NextVerticalAttachOffsetX = 0f
+            NextVerticalAttachOffsetX = 0f,
+            IsOnCenterSpine = false
         };
     }
 
