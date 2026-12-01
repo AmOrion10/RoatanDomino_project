@@ -6,8 +6,8 @@ namespace Domain.Game;
 public class DominoPlacer(GameGridDto gridDto, RoatanTableStyle roatanTableStyle = RoatanTableStyle.Horizontal)
 {
     private const int HorizontalMaxColOffset = 5;
-    public const int VerticalColumnMaxSpanCells = 20;
-    public const int VerticalCenterSpineSingleArmMaxSpanCells = 12;
+    public const int VerticalColumnMaxSpanCells = 16;
+    public const int VerticalCenterSpineSingleArmMaxSpanCells = 10;
     public const double VerticalBridgeMinClearGapTileWidths = 1.25;
     public const double VerticalBridgeMaxClearGapTileWidths = 1.85;
     private const int SerpentineFoldSteps = 2;

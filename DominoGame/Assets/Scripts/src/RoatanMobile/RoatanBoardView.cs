@@ -20,9 +20,9 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private const float MaxArmX = 315f;
     private const float MaxArmY = 365f;
     private const int SerpentineTurnSteps = 2;
-    public const int VerticalColumnCapTiles = 10;
+    public const int VerticalColumnCapTiles = 8;
     public const float VerticalColumnMaxSpan = VerticalColumnCapTiles * TileH + (VerticalColumnCapTiles - 1) * TileGap;
-    public const int VerticalCenterSpineSingleArmCapTiles = 6;
+    public const int VerticalCenterSpineSingleArmCapTiles = 5;
     public const float VerticalCenterSpineSingleArmMaxSpan = VerticalCenterSpineSingleArmCapTiles * TileH + (VerticalCenterSpineSingleArmCapTiles - 1) * TileGap;
     public const float VerticalBridgeMinClearGap = 1.25f * TileW;
     public const float VerticalBridgeMaxClearGap = 1.85f * TileW;
@@ -1329,10 +1329,11 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     /// <summary>
     /// Deterministic serpentine layout step driven strictly by RoatanTableStyle:
     /// - Horizontal: branches grow Left/Right, fold 90 deg vertically (2 steps + any double), and reverse Left/Right.
-    /// - Vertical: both initial arms share a ~10-tile total center-spine vertical cap (with a ~6-tile single-arm cap
-    ///   for lopsided rounds, accounting for perpendicular horizontal doubles), then turn 90 deg into horizontal bridges
-    ///   sized for a 1.25x-1.85x tile-width clear column gap (accounting for protruding perpendicular doubles), and reverse
-    ///   back into independent folded vertical columns each capped at ~10 tiles.
+    /// - Vertical: both initial arms share a 16.0x tile-width (~8 standard vertical tiles) total center-spine cap
+    ///   (with a 10.0x / ~5-tile single-arm cap for lopsided rounds, accounting for perpendicular horizontal doubles),
+    ///   then turn 90 deg into a horizontal bridge where the 3rd tile breaks vertically (or 4th if a mid-bridge vertical
+    ///   double is placed) with a 1.25x-1.85x tile-width clear column gap, reversing into independent folded vertical
+    ///   columns each capped at 16.0x (~8 standard vertical tiles).
     /// - Straight-run doubles sit perpendicular to their local travel axis and never consume fold steps.
     /// - Corner-turn doubles form a 90 deg L-corner hinge: oriented parallel to the exiting segment,
     ///   stepped flush against the exiting tile's long edge with outer short edge aligned flush,
