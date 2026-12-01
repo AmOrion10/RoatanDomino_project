@@ -1060,7 +1060,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    public void ShowEndSlots(bool showLeft, bool showRight)
+    public void ShowEndSlots(bool showLeft, bool showRight, bool selectedIsDouble = false)
     {
         ClearSlotsInternal(recomputeCamera: false);
 
@@ -1076,7 +1076,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
         if (showLeft)
         {
-            Vector2 leftBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: false);
+            Vector2 leftBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: false, selectedIsDouble: selectedIsDouble);
             SpawnOpenEndBeacon("OfflineEnd_Left", leftBeaconPos, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -1087,7 +1087,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
         if (showRight)
         {
-            Vector2 rightBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: true);
+            Vector2 rightBeaconPos = ComputeOfflineBeaconAnchor(isUpperArm: true, selectedIsDouble: selectedIsDouble);
             SpawnOpenEndBeacon("OfflineEnd_Right", rightBeaconPos, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -1107,12 +1107,12 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    private Vector2 ComputeOfflineBeaconAnchor(bool isUpperArm)
+    private Vector2 ComputeOfflineBeaconAnchor(bool isUpperArm, bool selectedIsDouble = false)
     {
         ArmLayoutState arm = isUpperArm ? rightArm : leftArm;
         ComputeNextSerpentinePlacement(
             activeTableStyle,
-            isDouble: false,
+            isDouble: selectedIsDouble,
             isUpperArm: isUpperArm,
             state: arm,
             maxArmX: GetEffectiveMaxArmX(),
@@ -1121,7 +1121,12 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             out _,
             out ArmLayoutState nextState);
 
-        // Anchor right near the open connection side of the next cell so the beacon sits cleanly beside the chain tip
+        if (selectedIsDouble)
+        {
+            return nextPos;
+        }
+
+        // Anchor right near the open connection face of the next cell so the beacon sits cleanly beside the chain tip
         return nextPos - nextState.TipDir * (TileH * 0.24f);
     }
 
@@ -1244,7 +1249,10 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     /// Deterministic serpentine layout step driven strictly by RoatanTableStyle:
     /// - Horizontal: branches grow Left/Right, fold 90 deg vertically (2 steps + any double), and reverse Left/Right.
     /// - Vertical: branches grow Up/Down, fold 90 deg horizontally (2 steps + any double), and reverse Up/Down.
-    /// - Doubles always sit perpendicular to their local travel axis and never consume fold steps.
+    /// - Straight-run doubles sit perpendicular to their local travel axis and never consume fold steps.
+    /// - Corner-turn doubles form a 90 deg L-corner hinge: oriented parallel to the exiting segment,
+    ///   stepped flush against the exiting tile's long edge with outer short edge aligned flush,
+    ///   and transitioning travel onto the double's opposite long face along the new perpendicular axis.
     /// </summary>
     private static void ComputeNextSerpentinePlacement(
         RoatanTableStyle style,
@@ -1262,18 +1270,6 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             ? (isUpperArm ? Vector2.right : Vector2.left)
             : (isUpperArm ? Vector2.up : Vector2.down);
 
-        if (isDouble)
-        {
-            float myExtent = TileW * 0.5f;
-            nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + myExtent);
-            rotZ = DirectionToRotation(state.TipDir, isDouble: true);
-            nextState = state;
-            nextState.TipPos = nextPos;
-            nextState.TipHalfExtent = myExtent;
-            nextState.TipIsDouble = true;
-            return;
-        }
-
         bool movingAlongPrimary = isVerticalStyle
             ? Mathf.Abs(state.TipDir.y) > 0.5f
             : Mathf.Abs(state.TipDir.x) > 0.5f;
@@ -1288,6 +1284,19 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
             if (atEdge)
             {
+                if (isDouble)
+                {
+                    ComputeCornerTurnDoublePlacement(
+                        state,
+                        newDir: bendDir,
+                        nextTurnSteps: SerpentineTurnSteps,
+                        nextPendingReverseDir: -state.TipDir,
+                        out nextPos,
+                        out rotZ,
+                        out nextState);
+                    return;
+                }
+
                 // Begin 90-degree serpentine turn (Step 1 of SerpentineTurnSteps)
                 float myHalf = TileH * 0.5f;
                 if (state.TipIsDouble)
@@ -1313,6 +1322,19 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 return;
             }
 
+            if (isDouble)
+            {
+                // Straight-run double: sits perpendicular across the straight primary run.
+                float myExtent = TileW * 0.5f;
+                nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(state.TipDir, isDouble: true);
+                nextState = state;
+                nextState.TipPos = nextPos;
+                nextState.TipHalfExtent = myExtent;
+                nextState.TipIsDouble = true;
+                return;
+            }
+
             // Continue straight along primary axis
             float straightHalf = TileH * 0.5f;
             nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + straightHalf);
@@ -1332,6 +1354,19 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         // Currently travelling along the 90-degree serpentine turn segment
         if (state.TurnStepsRemaining > 0)
         {
+            if (isDouble)
+            {
+                // Straight-run double inside a turn segment: perpendicular to turn travel axis, does not consume turn steps.
+                float myExtent = TileW * 0.5f;
+                nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + myExtent);
+                rotZ = DirectionToRotation(state.TipDir, isDouble: true);
+                nextState = state;
+                nextState.TipPos = nextPos;
+                nextState.TipHalfExtent = myExtent;
+                nextState.TipIsDouble = true;
+                return;
+            }
+
             float turnHalf = TileH * 0.5f;
             nextPos = state.TipPos + state.TipDir * (state.TipHalfExtent + TileGap + turnHalf);
             rotZ = DirectionToRotation(state.TipDir, isDouble: false);
@@ -1356,6 +1391,19 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
                 : (state.TipPos.x >= 0f ? Vector2.left : Vector2.right);
         }
 
+        if (isDouble)
+        {
+            ComputeCornerTurnDoublePlacement(
+                state,
+                newDir: revDir,
+                nextTurnSteps: 0,
+                nextPendingReverseDir: -revDir,
+                out nextPos,
+                out rotZ,
+                out nextState);
+            return;
+        }
+
         float reverseHalf = TileH * 0.5f;
         if (state.TipIsDouble)
         {
@@ -1376,6 +1424,41 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
             TipIsDouble = false,
             TurnStepsRemaining = 0,
             PendingReverseDir = -revDir
+        };
+    }
+
+    private static void ComputeCornerTurnDoublePlacement(
+        ArmLayoutState state,
+        Vector2 newDir,
+        int nextTurnSteps,
+        Vector2 nextPendingReverseDir,
+        out Vector2 nextPos,
+        out float rotZ,
+        out ArmLayoutState nextState)
+    {
+        Vector2 prevDir = state.TipDir;
+        float prevHalfAlongPrev = state.TipHalfExtent;
+        float prevHalfAlongNew = state.TipIsDouble ? TileH * 0.5f : TileW * 0.5f;
+        float doubleHalfAlongPrev = TileH * 0.5f;
+        float doubleHalfAlongNew = TileW * 0.5f;
+
+        // Align the corner double's outer short edge flush with the exiting segment's outer short edge,
+        // and step laterally flush against the exiting tile's long edge in the new turn direction.
+        float offsetAlongPrev = prevHalfAlongPrev - doubleHalfAlongPrev;
+        nextPos = state.TipPos
+                + prevDir * offsetAlongPrev
+                + newDir * (prevHalfAlongNew + TileGap + doubleHalfAlongNew);
+
+        // Parallel to prevDir == perpendicular to newDir (Horizontal for H->V, Vertical for V->H).
+        rotZ = DirectionToRotation(newDir, isDouble: true);
+        nextState = new ArmLayoutState
+        {
+            TipPos = nextPos,
+            TipDir = newDir,
+            TipHalfExtent = doubleHalfAlongNew,
+            TipIsDouble = true,
+            TurnStepsRemaining = nextTurnSteps,
+            PendingReverseDir = nextPendingReverseDir
         };
     }
 

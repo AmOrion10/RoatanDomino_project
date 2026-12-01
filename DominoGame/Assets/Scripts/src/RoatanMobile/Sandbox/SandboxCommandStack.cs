@@ -210,16 +210,23 @@ public sealed class DeleteTileCommand : ISandboxCommand
 }
 
 /// <summary>
-/// Clears all tiles from the sandbox table; Undo restores the complete snapshot so accidental clears are recoverable.
+/// Clears all tiles, text boxes, and drawing strokes from the sandbox table;
+/// Undo restores the complete snapshot so accidental clears are recoverable.
 /// </summary>
 public sealed class ClearTableCommand : ISandboxCommand
 {
     private readonly ISandboxStateTarget target;
     private readonly List<SandboxTileData> previousTiles;
+    private readonly List<SandboxTextBoxData> previousTextBoxes;
+    private readonly List<SandboxDrawStrokeData> previousStrokes;
 
-    public string Description => $"Clear Table ({previousTiles.Count} tiles)";
+    public string Description => $"Clear Table ({previousTiles.Count} tiles, {previousTextBoxes.Count} notes, {previousStrokes.Count} strokes)";
 
-    public ClearTableCommand(ISandboxStateTarget target, IList<SandboxTileData> existingTiles)
+    public ClearTableCommand(
+        ISandboxStateTarget target,
+        IList<SandboxTileData> existingTiles,
+        IList<SandboxTextBoxData> existingTextBoxes = null,
+        IList<SandboxDrawStrokeData> existingStrokes = null)
     {
         this.target = target ?? throw new ArgumentNullException(nameof(target));
         previousTiles = new List<SandboxTileData>(existingTiles != null ? existingTiles.Count : 0);
@@ -233,6 +240,30 @@ public sealed class ClearTableCommand : ISandboxCommand
                 }
             }
         }
+
+        previousTextBoxes = new List<SandboxTextBoxData>(existingTextBoxes != null ? existingTextBoxes.Count : 0);
+        if (existingTextBoxes != null)
+        {
+            for (int i = 0; i < existingTextBoxes.Count; i++)
+            {
+                if (existingTextBoxes[i] != null)
+                {
+                    previousTextBoxes.Add(existingTextBoxes[i].Clone());
+                }
+            }
+        }
+
+        previousStrokes = new List<SandboxDrawStrokeData>(existingStrokes != null ? existingStrokes.Count : 0);
+        if (existingStrokes != null)
+        {
+            for (int i = 0; i < existingStrokes.Count; i++)
+            {
+                if (existingStrokes[i] != null)
+                {
+                    previousStrokes.Add(existingStrokes[i].Clone());
+                }
+            }
+        }
     }
 
     public void Execute()
@@ -242,12 +273,16 @@ public sealed class ClearTableCommand : ISandboxCommand
 
     public void Undo()
     {
-        List<SandboxTileData> restored = new List<SandboxTileData>(previousTiles.Count);
-        for (int i = 0; i < previousTiles.Count; i++)
-        {
-            restored.Add(previousTiles[i].Clone());
-        }
-        target.ApplyRestoreTiles(restored);
+        List<SandboxTileData> restoredTiles = new List<SandboxTileData>(previousTiles.Count);
+        for (int i = 0; i < previousTiles.Count; i++) restoredTiles.Add(previousTiles[i].Clone());
+
+        List<SandboxTextBoxData> restoredTextBoxes = new List<SandboxTextBoxData>(previousTextBoxes.Count);
+        for (int i = 0; i < previousTextBoxes.Count; i++) restoredTextBoxes.Add(previousTextBoxes[i].Clone());
+
+        List<SandboxDrawStrokeData> restoredStrokes = new List<SandboxDrawStrokeData>(previousStrokes.Count);
+        for (int i = 0; i < previousStrokes.Count; i++) restoredStrokes.Add(previousStrokes[i].Clone());
+
+        target.ApplyRestoreAll(restoredTiles, restoredTextBoxes, restoredStrokes);
     }
 }
 
@@ -517,8 +552,13 @@ public sealed class BulkSpawnCommand : ISandboxCommand
 {
     private readonly ISandboxStateTarget target;
     private readonly bool replaceExistingTable;
+    private readonly bool replaceAnnotations;
     private readonly List<SandboxTileData> previousTiles;
     private readonly List<SandboxTileData> spawnedTiles;
+    private readonly List<SandboxTextBoxData> previousTextBoxes;
+    private readonly List<SandboxTextBoxData> spawnedTextBoxes;
+    private readonly List<SandboxDrawStrokeData> previousStrokes;
+    private readonly List<SandboxDrawStrokeData> spawnedStrokes;
     private readonly SandboxTableConfig previousConfig;
     private readonly SandboxTableConfig newConfig;
 
@@ -531,6 +571,7 @@ public sealed class BulkSpawnCommand : ISandboxCommand
     {
         this.target = target ?? throw new ArgumentNullException(nameof(target));
         replaceExistingTable = false;
+        replaceAnnotations = false;
         previousTiles = null;
         this.spawnedTiles = CloneTiles(spawnedTiles);
         Description = string.IsNullOrEmpty(description) ? $"Bulk Spawn ({this.spawnedTiles.Count} tiles)" : description;
@@ -546,8 +587,35 @@ public sealed class BulkSpawnCommand : ISandboxCommand
     {
         this.target = target ?? throw new ArgumentNullException(nameof(target));
         replaceExistingTable = true;
+        replaceAnnotations = false;
         this.previousTiles = CloneTiles(previousTiles);
         this.spawnedTiles = CloneTiles(spawnedTiles);
+        this.previousConfig = previousConfig != null ? previousConfig.Clone() : null;
+        this.newConfig = newConfig != null ? newConfig.Clone() : null;
+        Description = string.IsNullOrEmpty(description) ? $"Load Layout ({this.spawnedTiles.Count} tiles)" : description;
+    }
+
+    public BulkSpawnCommand(
+        ISandboxStateTarget target,
+        IList<SandboxTileData> previousTiles,
+        IList<SandboxTileData> spawnedTiles,
+        IList<SandboxTextBoxData> previousTextBoxes,
+        IList<SandboxTextBoxData> spawnedTextBoxes,
+        IList<SandboxDrawStrokeData> previousStrokes,
+        IList<SandboxDrawStrokeData> spawnedStrokes,
+        SandboxTableConfig previousConfig = null,
+        SandboxTableConfig newConfig = null,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        replaceExistingTable = true;
+        replaceAnnotations = true;
+        this.previousTiles = CloneTiles(previousTiles);
+        this.spawnedTiles = CloneTiles(spawnedTiles);
+        this.previousTextBoxes = CloneTextBoxes(previousTextBoxes);
+        this.spawnedTextBoxes = CloneTextBoxes(spawnedTextBoxes);
+        this.previousStrokes = CloneStrokes(previousStrokes);
+        this.spawnedStrokes = CloneStrokes(spawnedStrokes);
         this.previousConfig = previousConfig != null ? previousConfig.Clone() : null;
         this.newConfig = newConfig != null ? newConfig.Clone() : null;
         Description = string.IsNullOrEmpty(description) ? $"Load Layout ({this.spawnedTiles.Count} tiles)" : description;
@@ -558,7 +626,14 @@ public sealed class BulkSpawnCommand : ISandboxCommand
         if (replaceExistingTable)
         {
             if (newConfig != null) target.ApplyTableConfig(newConfig.Clone());
-            target.ApplyRestoreTiles(CloneTiles(spawnedTiles));
+            if (replaceAnnotations)
+            {
+                target.ApplyRestoreAll(CloneTiles(spawnedTiles), CloneTextBoxes(spawnedTextBoxes), CloneStrokes(spawnedStrokes));
+            }
+            else
+            {
+                target.ApplyRestoreTiles(CloneTiles(spawnedTiles));
+            }
         }
         else
         {
@@ -571,7 +646,14 @@ public sealed class BulkSpawnCommand : ISandboxCommand
         if (replaceExistingTable)
         {
             if (previousConfig != null) target.ApplyTableConfig(previousConfig.Clone());
-            target.ApplyRestoreTiles(CloneTiles(previousTiles));
+            if (replaceAnnotations)
+            {
+                target.ApplyRestoreAll(CloneTiles(previousTiles), CloneTextBoxes(previousTextBoxes), CloneStrokes(previousStrokes));
+            }
+            else
+            {
+                target.ApplyRestoreTiles(CloneTiles(previousTiles));
+            }
         }
         else
         {
@@ -584,6 +666,32 @@ public sealed class BulkSpawnCommand : ISandboxCommand
     private static List<SandboxTileData> CloneTiles(IList<SandboxTileData> source)
     {
         List<SandboxTileData> list = new List<SandboxTileData>(source != null ? source.Count : 0);
+        if (source != null)
+        {
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] != null) list.Add(source[i].Clone());
+            }
+        }
+        return list;
+    }
+
+    private static List<SandboxTextBoxData> CloneTextBoxes(IList<SandboxTextBoxData> source)
+    {
+        List<SandboxTextBoxData> list = new List<SandboxTextBoxData>(source != null ? source.Count : 0);
+        if (source != null)
+        {
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] != null) list.Add(source[i].Clone());
+            }
+        }
+        return list;
+    }
+
+    private static List<SandboxDrawStrokeData> CloneStrokes(IList<SandboxDrawStrokeData> source)
+    {
+        List<SandboxDrawStrokeData> list = new List<SandboxDrawStrokeData>(source != null ? source.Count : 0);
         if (source != null)
         {
             for (int i = 0; i < source.Count; i++)
@@ -630,5 +738,211 @@ public sealed class BulkDeleteCommand : ISandboxCommand
         List<SandboxTileData> restored = new List<SandboxTileData>(deletedTiles.Count);
         for (int i = 0; i < deletedTiles.Count; i++) restored.Add(deletedTiles[i].Clone());
         target.ApplyBulkPlaceTiles(restored);
+    }
+}
+
+/// <summary>
+/// Reversible command for placing a new board-space text box (or duplicating one).
+/// </summary>
+public sealed class AddTextBoxCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly SandboxTextBoxData snapshot;
+
+    public string Description { get; }
+
+    public AddTextBoxCommand(ISandboxStateTarget target, SandboxTextBoxData textBox, string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        snapshot = (textBox ?? throw new ArgumentNullException(nameof(textBox))).Clone();
+        Description = string.IsNullOrEmpty(description) ? "Add Text Box" : description;
+    }
+
+    public void Execute()
+    {
+        target.ApplyAddTextBox(snapshot.Clone());
+    }
+
+    public void Undo()
+    {
+        target.ApplyRemoveTextBox(snapshot.Id);
+    }
+}
+
+/// <summary>
+/// Reversible command for editing a text box's content, color, font size, or pill background.
+/// </summary>
+public sealed class EditTextBoxCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly SandboxTextBoxData beforeSnapshot;
+    private readonly SandboxTextBoxData afterSnapshot;
+
+    public string Description { get; }
+
+    public EditTextBoxCommand(
+        ISandboxStateTarget target,
+        SandboxTextBoxData beforeTextBox,
+        SandboxTextBoxData afterTextBox,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        beforeSnapshot = (beforeTextBox ?? throw new ArgumentNullException(nameof(beforeTextBox))).Clone();
+        afterSnapshot = (afterTextBox ?? throw new ArgumentNullException(nameof(afterTextBox))).Clone();
+        Description = string.IsNullOrEmpty(description) ? "Edit Text Box" : description;
+    }
+
+    public void Execute()
+    {
+        target.ApplyUpdateTextBox(afterSnapshot.Clone());
+    }
+
+    public void Undo()
+    {
+        target.ApplyUpdateTextBox(beforeSnapshot.Clone());
+    }
+}
+
+/// <summary>
+/// Reversible command for dragging/moving a board-space text box.
+/// </summary>
+public sealed class MoveTextBoxCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly string textBoxId;
+    private readonly Vector2 oldPosition;
+    private readonly int oldZOrder;
+    private readonly Vector2 newPosition;
+    private readonly int newZOrder;
+
+    public string Description => $"Move Text Box {textBoxId}";
+
+    public MoveTextBoxCommand(
+        ISandboxStateTarget target,
+        string textBoxId,
+        Vector2 oldPosition,
+        int oldZOrder,
+        Vector2 newPosition,
+        int newZOrder)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        this.textBoxId = textBoxId;
+        this.oldPosition = oldPosition;
+        this.oldZOrder = oldZOrder;
+        this.newPosition = newPosition;
+        this.newZOrder = newZOrder;
+    }
+
+    public void Execute()
+    {
+        target.ApplyMoveTextBox(textBoxId, newPosition, newZOrder);
+    }
+
+    public void Undo()
+    {
+        target.ApplyMoveTextBox(textBoxId, oldPosition, oldZOrder);
+    }
+}
+
+/// <summary>
+/// Reversible command for deleting a board-space text box.
+/// </summary>
+public sealed class DeleteTextBoxCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly SandboxTextBoxData snapshot;
+
+    public string Description => "Delete Text Box";
+
+    public DeleteTextBoxCommand(ISandboxStateTarget target, SandboxTextBoxData textBox)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        snapshot = (textBox ?? throw new ArgumentNullException(nameof(textBox))).Clone();
+    }
+
+    public void Execute()
+    {
+        target.ApplyRemoveTextBox(snapshot.Id);
+    }
+
+    public void Undo()
+    {
+        target.ApplyAddTextBox(snapshot.Clone());
+    }
+}
+
+/// <summary>
+/// Reversible command for adding a freehand pen/pencil drawing stroke.
+/// </summary>
+public sealed class AddDrawStrokeCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly SandboxDrawStrokeData strokeSnapshot;
+
+    public string Description => "Draw Stroke";
+
+    public AddDrawStrokeCommand(ISandboxStateTarget target, SandboxDrawStrokeData stroke)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        strokeSnapshot = (stroke ?? throw new ArgumentNullException(nameof(stroke))).Clone();
+    }
+
+    public void Execute()
+    {
+        target.ApplyAddDrawStroke(strokeSnapshot.Clone());
+    }
+
+    public void Undo()
+    {
+        target.ApplyRemoveDrawStroke(strokeSnapshot.Id);
+    }
+}
+
+/// <summary>
+/// Reversible command for erasing one or more drawing strokes (tap-to-erase, swipe-to-erase, or Clear Strokes).
+/// </summary>
+public sealed class EraseDrawStrokeCommand : ISandboxCommand
+{
+    private readonly ISandboxStateTarget target;
+    private readonly List<SandboxDrawStrokeData> erasedStrokes;
+
+    public string Description { get; }
+
+    public EraseDrawStrokeCommand(ISandboxStateTarget target, SandboxDrawStrokeData stroke)
+        : this(target, stroke != null ? new List<SandboxDrawStrokeData> { stroke } : null, "Erase Stroke")
+    {
+    }
+
+    public EraseDrawStrokeCommand(
+        ISandboxStateTarget target,
+        IList<SandboxDrawStrokeData> strokesToErase,
+        string description = null)
+    {
+        this.target = target ?? throw new ArgumentNullException(nameof(target));
+        erasedStrokes = new List<SandboxDrawStrokeData>(strokesToErase != null ? strokesToErase.Count : 0);
+        if (strokesToErase != null)
+        {
+            for (int i = 0; i < strokesToErase.Count; i++)
+            {
+                if (strokesToErase[i] != null) erasedStrokes.Add(strokesToErase[i].Clone());
+            }
+        }
+        Description = string.IsNullOrEmpty(description)
+            ? (erasedStrokes.Count == 1 ? "Erase Stroke" : $"Erase {erasedStrokes.Count} Strokes")
+            : description;
+    }
+
+    public void Execute()
+    {
+        List<string> ids = new List<string>(erasedStrokes.Count);
+        for (int i = 0; i < erasedStrokes.Count; i++) ids.Add(erasedStrokes[i].Id);
+        target.ApplyBulkRemoveDrawStrokes(ids);
+    }
+
+    public void Undo()
+    {
+        List<SandboxDrawStrokeData> restored = new List<SandboxDrawStrokeData>(erasedStrokes.Count);
+        for (int i = 0; i < erasedStrokes.Count; i++) restored.Add(erasedStrokes[i].Clone());
+        target.ApplyBulkRestoreDrawStrokes(restored);
     }
 }

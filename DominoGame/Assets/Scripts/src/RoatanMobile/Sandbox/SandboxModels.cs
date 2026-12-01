@@ -103,6 +103,7 @@ public class SandboxTableConfig
     public const string PrefShowIconLabelsKey = "RoatanSandbox_ShowIconLabels";
     public const string PrefRotationSnapDegreesKey = "RoatanSandbox_RotationSnapDegrees";
     public const string PrefMagnetSnapKey = "RoatanSandbox_MagnetSnapEnabled";
+    public const string PrefMagnetAutoMatchPipsKey = "RoatanSandbox_MagnetAutoMatchPips";
     public const string PrefShowMatchHudGhostKey = "RoatanSandbox_ShowMatchHudGhost";
     public const string PrefShowMetricsHudKey = "RoatanSandbox_ShowMetricsHud";
     public const float MinGlobalTileScale = 0.5f;
@@ -123,6 +124,7 @@ public class SandboxTableConfig
     public bool InfiniteSpawner = false;
     public float RotationSnapDegrees = DefaultRotationSnapDegrees;
     public bool MagnetSnapEnabled = false;
+    public bool MagnetAutoMatchPips = true;
     public bool ShowMatchHudGhost = false;
     public bool ShowMetricsHud = true;
 
@@ -136,6 +138,7 @@ public class SandboxTableConfig
         InfiniteSpawner = false;
         RotationSnapDegrees = DefaultRotationSnapDegrees;
         MagnetSnapEnabled = false;
+        MagnetAutoMatchPips = true;
         ShowMatchHudGhost = false;
         ShowMetricsHud = true;
     }
@@ -152,6 +155,7 @@ public class SandboxTableConfig
             InfiniteSpawner = false,
             RotationSnapDegrees = LoadRotationSnapDegreesPref(),
             MagnetSnapEnabled = LoadMagnetSnapPref(),
+            MagnetAutoMatchPips = LoadMagnetAutoMatchPipsPref(),
             ShowMatchHudGhost = LoadShowMatchHudGhostPref(),
             ShowMetricsHud = LoadShowMetricsHudPref()
         };
@@ -192,6 +196,17 @@ public class SandboxTableConfig
         PlayerPrefs.Save();
     }
 
+    public static bool LoadMagnetAutoMatchPipsPref()
+    {
+        return PlayerPrefs.GetInt(PrefMagnetAutoMatchPipsKey, 1) == 1;
+    }
+
+    public static void SaveMagnetAutoMatchPipsPref(bool enabled)
+    {
+        PlayerPrefs.SetInt(PrefMagnetAutoMatchPipsKey, enabled ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
     public static bool LoadShowMatchHudGhostPref()
     {
         return PlayerPrefs.GetInt(PrefShowMatchHudGhostKey, 0) == 1;
@@ -226,6 +241,7 @@ public class SandboxTableConfig
             InfiniteSpawner = InfiniteSpawner,
             RotationSnapDegrees = Mathf.Clamp(RotationSnapDegrees, MinRotationSnapDegrees, MaxRotationSnapDegrees),
             MagnetSnapEnabled = MagnetSnapEnabled,
+            MagnetAutoMatchPips = MagnetAutoMatchPips,
             ShowMatchHudGhost = ShowMatchHudGhost,
             ShowMetricsHud = ShowMetricsHud
         };
@@ -243,6 +259,7 @@ public class SandboxTableConfig
                InfiniteSpawner == other.InfiniteSpawner &&
                Mathf.Approximately(RotationSnapDegrees, other.RotationSnapDegrees) &&
                MagnetSnapEnabled == other.MagnetSnapEnabled &&
+               MagnetAutoMatchPips == other.MagnetAutoMatchPips &&
                ShowMatchHudGhost == other.ShowMatchHudGhost &&
                ShowMetricsHud == other.ShowMetricsHud;
     }
@@ -274,6 +291,198 @@ public struct SandboxTileTransformState
 }
 
 /// <summary>
+/// Shared color swatches and hex conversion utilities for Sandbox Studio text boxes and freehand drawing.
+/// </summary>
+public static class SandboxAnnotationPalette
+{
+    public const string GoldHex = "#E8B931";
+    public const string WhiteHex = "#FFFFFF";
+    public const string RedHex = "#E53935";
+    public const string SkyBlueHex = "#29B6F6";
+    public const string EmeraldHex = "#43A047";
+    public const string DarkInkHex = "#0D2238";
+    public const string BlackInkHex = "#111827";
+
+    public static readonly string[] TextColorHexes =
+    {
+        GoldHex,
+        WhiteHex,
+        RedHex,
+        SkyBlueHex,
+        EmeraldHex,
+        DarkInkHex
+    };
+
+    public static readonly string[] DrawColorHexes =
+    {
+        GoldHex,
+        WhiteHex,
+        RedHex,
+        SkyBlueHex,
+        EmeraldHex,
+        BlackInkHex
+    };
+
+    public static Color ParseHex(string hex, Color fallback)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return fallback;
+        string normalized = hex.Trim();
+        if (!normalized.StartsWith("#", StringComparison.Ordinal))
+        {
+            normalized = "#" + normalized;
+        }
+        return ColorUtility.TryParseHtmlString(normalized, out Color parsed) ? parsed : fallback;
+    }
+
+    public static string NormalizeHex(string hex, string fallbackHex)
+    {
+        Color fallback = ParseHex(fallbackHex, Color.white);
+        Color parsed = ParseHex(hex, fallback);
+        return "#" + ColorUtility.ToHtmlStringRGB(parsed);
+    }
+}
+
+/// <summary>
+/// Serializable board-space text box annotation inside Domino Sandbox Studio.
+/// </summary>
+[Serializable]
+public class SandboxTextBoxData
+{
+    public const float MinFontSize = 18f;
+    public const float MaxFontSize = 96f;
+    public const float DefaultFontSize = 36f;
+    public const float FontSizeStep = 6f;
+
+    public string Id;
+    public string Text;
+    public Vector2 Position;
+    public float FontSize = DefaultFontSize;
+    public string ColorHex = SandboxAnnotationPalette.GoldHex;
+    public bool ShowBackgroundPill = true;
+    public int ZOrder;
+
+    public SandboxTextBoxData()
+    {
+        Id = Guid.NewGuid().ToString("N");
+        Text = string.Empty;
+        FontSize = DefaultFontSize;
+        ColorHex = SandboxAnnotationPalette.GoldHex;
+        ShowBackgroundPill = true;
+    }
+
+    public SandboxTextBoxData(
+        string id,
+        string text,
+        Vector2 position,
+        float fontSize = DefaultFontSize,
+        string colorHex = SandboxAnnotationPalette.GoldHex,
+        bool showBackgroundPill = true,
+        int zOrder = 0)
+    {
+        Id = string.IsNullOrEmpty(id) ? Guid.NewGuid().ToString("N") : id;
+        Text = text ?? string.Empty;
+        Position = position;
+        FontSize = Mathf.Clamp(fontSize > 1f ? fontSize : DefaultFontSize, MinFontSize, MaxFontSize);
+        ColorHex = SandboxAnnotationPalette.NormalizeHex(colorHex, SandboxAnnotationPalette.GoldHex);
+        ShowBackgroundPill = showBackgroundPill;
+        ZOrder = zOrder;
+    }
+
+    public Color GetColor()
+    {
+        return SandboxAnnotationPalette.ParseHex(ColorHex, new Color(232f / 255f, 185f / 255f, 49f / 255f, 1f));
+    }
+
+    public SandboxTextBoxData Clone()
+    {
+        return new SandboxTextBoxData
+        {
+            Id = Id,
+            Text = Text ?? string.Empty,
+            Position = Position,
+            FontSize = Mathf.Clamp(FontSize > 1f ? FontSize : DefaultFontSize, MinFontSize, MaxFontSize),
+            ColorHex = SandboxAnnotationPalette.NormalizeHex(ColorHex, SandboxAnnotationPalette.GoldHex),
+            ShowBackgroundPill = ShowBackgroundPill,
+            ZOrder = ZOrder
+        };
+    }
+
+    public bool ValueEquals(SandboxTextBoxData other)
+    {
+        if (other == null) return false;
+        return string.Equals(Id, other.Id, StringComparison.Ordinal) &&
+               string.Equals(Text ?? string.Empty, other.Text ?? string.Empty, StringComparison.Ordinal) &&
+               Mathf.Approximately(Position.x, other.Position.x) &&
+               Mathf.Approximately(Position.y, other.Position.y) &&
+               Mathf.Approximately(FontSize, other.FontSize) &&
+               string.Equals(ColorHex, other.ColorHex, StringComparison.OrdinalIgnoreCase) &&
+               ShowBackgroundPill == other.ShowBackgroundPill &&
+               ZOrder == other.ZOrder;
+    }
+}
+
+/// <summary>
+/// Serializable freehand pen/pencil stroke in board-space coordinates inside Domino Sandbox Studio.
+/// </summary>
+[Serializable]
+public class SandboxDrawStrokeData
+{
+    public const float MinThickness = 3f;
+    public const float MaxThickness = 44f;
+    public const float ThicknessStep = 2f;
+
+    public const float PresetFineThickness = 5f;
+    public const float PresetMediumThickness = 10f;
+    public const float PresetBoldThickness = 18f;
+    public const float PresetHeavyThickness = 30f;
+
+    public string Id;
+    public List<Vector2> Points = new List<Vector2>();
+    public string ColorHex = SandboxAnnotationPalette.GoldHex;
+    public float Thickness = PresetMediumThickness;
+    public int ZOrder;
+
+    public SandboxDrawStrokeData()
+    {
+        Id = Guid.NewGuid().ToString("N");
+        Points = new List<Vector2>();
+        ColorHex = SandboxAnnotationPalette.GoldHex;
+        Thickness = PresetMediumThickness;
+    }
+
+    public SandboxDrawStrokeData(
+        string id,
+        IList<Vector2> points,
+        string colorHex = SandboxAnnotationPalette.GoldHex,
+        float thickness = PresetMediumThickness,
+        int zOrder = 0)
+    {
+        Id = string.IsNullOrEmpty(id) ? Guid.NewGuid().ToString("N") : id;
+        Points = points != null ? new List<Vector2>(points) : new List<Vector2>();
+        ColorHex = SandboxAnnotationPalette.NormalizeHex(colorHex, SandboxAnnotationPalette.GoldHex);
+        Thickness = Mathf.Clamp(thickness > 0.5f ? thickness : PresetMediumThickness, MinThickness, MaxThickness);
+        ZOrder = zOrder;
+    }
+
+    public Color GetColor()
+    {
+        return SandboxAnnotationPalette.ParseHex(ColorHex, new Color(232f / 255f, 185f / 255f, 49f / 255f, 1f));
+    }
+
+    public SandboxDrawStrokeData Clone()
+    {
+        return new SandboxDrawStrokeData
+        {
+            Id = Id,
+            Points = Points != null ? new List<Vector2>(Points) : new List<Vector2>(),
+            ColorHex = SandboxAnnotationPalette.NormalizeHex(ColorHex, SandboxAnnotationPalette.GoldHex),
+            Thickness = Mathf.Clamp(Thickness > 0.5f ? Thickness : PresetMediumThickness, MinThickness, MaxThickness),
+            ZOrder = ZOrder
+        };
+    }
+}
+
+/// <summary>
 /// State mutation contract consumed by SandboxCommandStack commands so command history
 /// stays strictly isolated and reversible.
 /// </summary>
@@ -292,5 +501,16 @@ public interface ISandboxStateTarget
     void ApplyBulkRemoveTiles(List<string> tileIds);
     void ApplyClearTable();
     void ApplyRestoreTiles(List<SandboxTileData> tiles);
+    void ApplyRestoreAll(List<SandboxTileData> tiles, List<SandboxTextBoxData> textBoxes, List<SandboxDrawStrokeData> drawStrokes);
     void ApplyTableConfig(SandboxTableConfig config);
+
+    void ApplyAddTextBox(SandboxTextBoxData textBox);
+    void ApplyRemoveTextBox(string textBoxId);
+    void ApplyUpdateTextBox(SandboxTextBoxData textBox);
+    void ApplyMoveTextBox(string textBoxId, Vector2 position, int zOrder);
+
+    void ApplyAddDrawStroke(SandboxDrawStrokeData stroke);
+    void ApplyRemoveDrawStroke(string strokeId);
+    void ApplyBulkRemoveDrawStrokes(List<string> strokeIds);
+    void ApplyBulkRestoreDrawStrokes(List<SandboxDrawStrokeData> strokes);
 }

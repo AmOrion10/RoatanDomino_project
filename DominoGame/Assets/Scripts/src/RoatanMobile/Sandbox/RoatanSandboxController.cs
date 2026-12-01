@@ -63,6 +63,14 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     public SandboxTableConfig CurrentConfig => config;
     public SandboxCommandStack CommandStack => commandStack;
     public int PlacedTileCount => tilesById.Count;
+    public int TextBoxCount => textBoxesById.Count;
+    public int DrawStrokeCount => drawStrokesById.Count;
+
+    // Procedurally generated Sandbox tool icons (cached across sessions)
+    private static Sprite iconTextToolSprite;
+    private static Sprite iconDrawPenSprite;
+    private static Sprite iconEraserSprite;
+    private static Sprite iconPillBgSprite;
 
     private RectTransform safeAreaRoot;
     private TMP_FontAsset uiFont;
@@ -78,6 +86,29 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private int nextZOrder = 1;
     private string selectedTileId;
     private int spawnCascadeIndex;
+
+    // Draggable board-space text boxes
+    private readonly Dictionary<string, SandboxTextBoxData> textBoxesById = new Dictionary<string, SandboxTextBoxData>();
+    private readonly Dictionary<string, TextBoxVisualRef> textBoxViewsById = new Dictionary<string, TextBoxVisualRef>();
+    private string selectedTextBoxId;
+    private bool isDraggingTextBox;
+    private string activeTextColorHex = SandboxAnnotationPalette.GoldHex;
+    private string editingTextBoxId;
+    private int textBoxCascadeIndex;
+
+    // Freehand pen/pencil drawing strokes
+    private readonly Dictionary<string, SandboxDrawStrokeData> drawStrokesById = new Dictionary<string, SandboxDrawStrokeData>();
+    private readonly Dictionary<string, DrawStrokeVisualRef> drawStrokeViewsById = new Dictionary<string, DrawStrokeVisualRef>();
+    private bool drawMode;
+    private bool drawEraserMode;
+    private string activeDrawColorHex = SandboxAnnotationPalette.GoldHex;
+    private float activeDrawThickness = SandboxDrawStrokeData.PresetMediumThickness;
+    private bool isDrawingStroke;
+    private SandboxDrawStrokeData activeStrokeDraft;
+    private DrawStrokeVisualRef activeStrokeDraftView;
+    private bool isErasingStrokes;
+    private Vector2 lastEraseBoardPos;
+    private readonly List<SandboxDrawStrokeData> pendingErasedStrokes = new List<SandboxDrawStrokeData>();
 
     // Multi-Select & Group Transform state
     private bool multiSelectMode;
@@ -98,10 +129,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     // Smart Magnet Snapping state
     private GameObject snapPreviewObj;
     private RectTransform snapPreviewRect;
+    private Image snapPreviewFillImg;
+    private Image snapPreviewFaceImg;
+    private Image snapPreviewOutlineImg;
     private bool hasActiveSnapCandidate;
     private Vector2 activeSnapPos;
     private float activeSnapAngle;
     private string activeSnapKey;
+    private int trayDragPipA;
+    private int trayDragPipB;
 
     // Root & Viewport UI
     private GameObject sandboxRoot;
@@ -114,6 +150,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private Image gridOverlayImage;
     private GameObject gridOverlayObj;
     private RectTransform tilesLayer;
+    private CanvasGroup tilesLayerCanvasGroup;
+    private RectTransform drawStrokesLayer;
+    private RectTransform textBoxesLayer;
+    private CanvasGroup textBoxesLayerCanvasGroup;
     private RectTransform dragGhostLayer;
     private GameObject dragGhostObj;
     private RectTransform dragGhostRect;
@@ -127,12 +167,22 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private TMP_Text metricsChipLabel;
     private string lastMetricsString;
 
-    // Top Icon-First Toolbar UI (12 buttons)
+    // Compact Auto-Match Pips Sub-Pill (shown beneath top toolbar when Magnet Snap is active)
+    private GameObject snapMatchSubPillObj;
+    private RectTransform snapMatchSubPillRect;
+    private Image snapMatchSubPillBg;
+    private Image snapMatchSubPillOutline;
+    private Image snapMatchSubPillIcon;
+    private TMP_Text snapMatchSubPillLabel;
+
+    // Top Icon-First Toolbar UI (14 buttons)
     private RectTransform topToolbarRect;
     private readonly List<ToolbarButtonRef> toolbarButtons = new List<ToolbarButtonRef>();
     private ToolbarButtonRef undoBtnRef;
     private ToolbarButtonRef redoBtnRef;
     private ToolbarButtonRef multiSelectBtnRef;
+    private ToolbarButtonRef textToolBtnRef;
+    private ToolbarButtonRef drawToolBtnRef;
     private ToolbarButtonRef magnetSnapBtnRef;
     private ToolbarButtonRef ghostHudBtnRef;
     private ToolbarButtonRef settingsBtnRef;
@@ -140,6 +190,41 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private ToolbarButtonRef layoutsBtnRef;
     private ToolbarButtonRef clearBtnRef;
     private ToolbarButtonRef labelToggleBtnRef;
+
+    // Floating Freehand Draw Palette Bar UI
+    private GameObject drawPaletteBarObj;
+    private RectTransform drawPaletteBarRect;
+    private readonly List<ColorSwatchButtonRef> drawColorSwatches = new List<ColorSwatchButtonRef>();
+    private readonly List<StrokePresetButtonRef> drawWeightPresets = new List<StrokePresetButtonRef>();
+    private RectTransform drawPreviewDotRect;
+    private Image drawPreviewDotImg;
+    private Image drawPreviewDotContrastRing;
+    private TMP_Text drawThicknessValueLabel;
+    private Image drawEraserBtnBg;
+    private Image drawEraserBtnOutline;
+    private Image drawEraserBtnIcon;
+    private TMP_Text drawEraserBtnLabel;
+    private Button drawClearStrokesBtn;
+    private CanvasGroup drawClearStrokesCg;
+
+    // Text Box Input Modal & Contextual Text Inspector UI
+    private GameObject textInputModalObj;
+    private TMP_Text textInputModalTitle;
+    private TMP_InputField textInputModalField;
+    private TMP_Text textInputModalConfirmLabel;
+    private readonly List<ColorSwatchButtonRef> modalTextColorSwatches = new List<ColorSwatchButtonRef>();
+
+    private GameObject textBoxInspectorObj;
+    private RectTransform textBoxInspectorRect;
+    private TMP_Text textInspectorHeaderLabel;
+    private RectTransform textInspectorActionRowRect;
+    private readonly List<ToolbarButtonRef> textInspectorButtons = new List<ToolbarButtonRef>();
+    private ToolbarButtonRef textInspEditBtnRef;
+    private ToolbarButtonRef textInspPillBtnRef;
+    private ToolbarButtonRef textInspDuplicateBtnRef;
+    private ToolbarButtonRef textInspDeleteBtnRef;
+    private TMP_Text textInspSizeValueLabel;
+    private readonly List<ColorSwatchButtonRef> textInspColorSwatches = new List<ColorSwatchButtonRef>();
 
     // Compact Table Settings Popover UI (with Metrics toggle & Quick-Fill Presets)
     private GameObject settingsPopoverObj;
@@ -164,6 +249,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     private GameObject tileInspectorObj;
     private RectTransform tileInspectorRect;
     private TMP_Text inspectorHeaderLabel;
+    private Button inspQuickFlip180Btn;
+    private CanvasGroup inspQuickFlip180Cg;
     private RectTransform inspectorActionRowRect;
     private readonly List<ToolbarButtonRef> inspectorButtons = new List<ToolbarButtonRef>();
     private ToolbarButtonRef inspRotateBtnRef;
@@ -314,6 +401,41 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         public SandboxTrayTileHandler InputHandler;
     }
 
+    private class TextBoxVisualRef
+    {
+        public string Id;
+        public GameObject Root;
+        public RectTransform Rect;
+        public Image PillBg;
+        public Image PillBorder;
+        public TMP_Text Label;
+        public SandboxTextBoxInputHandler InputHandler;
+    }
+
+    private class DrawStrokeVisualRef
+    {
+        public string Id;
+        public GameObject Root;
+        public RectTransform Rect;
+        public SandboxStrokeGraphic Graphic;
+    }
+
+    private class ColorSwatchButtonRef
+    {
+        public string ColorHex;
+        public Image FillImg;
+        public Image ActiveRingImg;
+    }
+
+    private class StrokePresetButtonRef
+    {
+        public float Thickness;
+        public Image Background;
+        public Image Outline;
+        public Image DotImg;
+        public TMP_Text Label;
+    }
+
     // ==================== LIFECYCLE ====================
 
     public void Initialize(RectTransform safeAreaParent, TMP_FontAsset font, Action onExit)
@@ -323,6 +445,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         onExitRequested = onExit;
 
         RoatanVisualAssets.EnsureInitialized();
+        EnsureSandboxToolIcons();
 
         config = SandboxTableConfig.CreateDefaultWithPrefs();
         commandStack = new SandboxCommandStack(SandboxCommandStack.DefaultCapacity);
@@ -335,6 +458,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshClearButtonVisuals();
         RefreshTrayAvailability();
         RefreshSelectionOverlays();
+        SyncDrawPaletteUI();
         UpdateMetricsHud(force: true);
 
         sandboxRoot.SetActive(false);
@@ -355,8 +479,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         sandboxRoot.SetActive(true);
         CloseSettingsPopover();
         CloseLayoutsModal();
+        CloseTextInputModal();
+        SetDrawMode(false);
         SetMultiSelectMode(false);
         SelectTile(null);
+        SelectTextBox(null);
         ApplyToolbarLabelMode(config.ShowIconLabels);
         ApplyTableConfigVisuals(reframeCamera: false);
         RefreshUndoRedoVisuals();
@@ -370,14 +497,20 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     {
         if (sandboxRoot == null) return;
         EndTrayGhostDrag();
+        CancelActiveStrokeDraft();
+        FinishPendingEraseSwipe();
         HideSnapPreview();
         HideMarqueeBox();
         CloseSettingsPopover();
         CloseLayoutsModal();
+        CloseTextInputModal();
         SelectTile(null);
+        SelectTextBox(null);
+        SetDrawMode(false);
         multiSelectedIds.Clear();
         multiSelectMode = false;
         isDraggingTile = false;
+        isDraggingTextBox = false;
         isGroupDragging = false;
         isDraggingRotationWheel = false;
         isDraggingGroupWheel = false;
@@ -400,12 +533,16 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         BuildTableViewport();
         BuildMatchHudGhostOverlay();
         BuildLiveMetricsChip();
+        BuildSnapMatchSubPill();
+        BuildDrawPaletteBar();
         BuildTopToolbar();
         BuildTableSettingsPopover();
         BuildBottomTileTray();
         BuildContextualTileInspector();
+        BuildContextualTextBoxInspector();
         BuildGroupActionBar();
         BuildLayoutsModal();
+        BuildTextInputModal();
         BuildToastBanner();
         BuildDragGhostLayer();
     }
@@ -451,6 +588,28 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         tilesLayer.pivot = new Vector2(0.5f, 0.5f);
         tilesLayer.sizeDelta = Vector2.zero;
         tilesLayer.anchoredPosition = Vector2.zero;
+        tilesLayerCanvasGroup = tilesObj.AddComponent<CanvasGroup>();
+        tilesLayerCanvasGroup.blocksRaycasts = true;
+
+        GameObject strokesObj = new GameObject("SandboxDrawStrokesLayer");
+        strokesObj.transform.SetParent(boardContent, false);
+        drawStrokesLayer = strokesObj.AddComponent<RectTransform>();
+        drawStrokesLayer.anchorMin = new Vector2(0.5f, 0.5f);
+        drawStrokesLayer.anchorMax = new Vector2(0.5f, 0.5f);
+        drawStrokesLayer.pivot = new Vector2(0.5f, 0.5f);
+        drawStrokesLayer.sizeDelta = Vector2.zero;
+        drawStrokesLayer.anchoredPosition = Vector2.zero;
+
+        GameObject textBoxesObj = new GameObject("SandboxTextBoxesLayer");
+        textBoxesObj.transform.SetParent(boardContent, false);
+        textBoxesLayer = textBoxesObj.AddComponent<RectTransform>();
+        textBoxesLayer.anchorMin = new Vector2(0.5f, 0.5f);
+        textBoxesLayer.anchorMax = new Vector2(0.5f, 0.5f);
+        textBoxesLayer.pivot = new Vector2(0.5f, 0.5f);
+        textBoxesLayer.sizeDelta = Vector2.zero;
+        textBoxesLayer.anchoredPosition = Vector2.zero;
+        textBoxesLayerCanvasGroup = textBoxesObj.AddComponent<CanvasGroup>();
+        textBoxesLayerCanvasGroup.blocksRaycasts = true;
 
         BuildSnapPreviewVisual();
         BuildMarqueeBoxVisual();
@@ -466,14 +625,25 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         snapPreviewRect.pivot = new Vector2(0.5f, 0.5f);
         snapPreviewRect.sizeDelta = new Vector2(BaseTileW, BaseTileH);
 
-        Image fill = snapPreviewObj.AddComponent<Image>();
-        fill.sprite = RoatanVisualAssets.RoundedCardSprite;
-        fill.type = Image.Type.Sliced;
-        fill.color = new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.22f);
-        fill.raycastTarget = false;
+        snapPreviewFillImg = snapPreviewObj.AddComponent<Image>();
+        snapPreviewFillImg.sprite = RoatanVisualAssets.RoundedCardSprite;
+        snapPreviewFillImg.type = Image.Type.Sliced;
+        snapPreviewFillImg.color = new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.22f);
+        snapPreviewFillImg.raycastTarget = false;
 
-        Image outline = CreateOutline(snapPreviewObj.transform, GoldAccent);
-        outline.raycastTarget = false;
+        GameObject facePreviewObj = new GameObject("FacePreview");
+        facePreviewObj.transform.SetParent(snapPreviewObj.transform, false);
+        RectTransform fpRt = facePreviewObj.AddComponent<RectTransform>();
+        fpRt.anchorMin = Vector2.zero;
+        fpRt.anchorMax = Vector2.one;
+        fpRt.offsetMin = Vector2.zero;
+        fpRt.offsetMax = Vector2.zero;
+        snapPreviewFaceImg = facePreviewObj.AddComponent<Image>();
+        snapPreviewFaceImg.color = new Color(1f, 1f, 1f, 0.48f);
+        snapPreviewFaceImg.raycastTarget = false;
+
+        snapPreviewOutlineImg = CreateOutline(snapPreviewObj.transform, GoldAccent);
+        snapPreviewOutlineImg.raycastTarget = false;
 
         snapPreviewObj.SetActive(false);
     }
@@ -674,6 +844,63 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         metricsChipObj.SetActive(config.ShowMetricsHud);
     }
 
+    private void BuildSnapMatchSubPill()
+    {
+        snapMatchSubPillObj = CreateRoundedCard(sandboxRoot.transform, "SandboxSnapMatchSubPill", NavyButtonFill, Vector2.zero, new Vector2(292f, 42f));
+        snapMatchSubPillRect = snapMatchSubPillObj.GetComponent<RectTransform>();
+        snapMatchSubPillRect.anchorMin = new Vector2(1f, 1f);
+        snapMatchSubPillRect.anchorMax = new Vector2(1f, 1f);
+        snapMatchSubPillRect.pivot = new Vector2(1f, 1f);
+        snapMatchSubPillRect.anchoredPosition = new Vector2(-12f, -100f);
+
+        snapMatchSubPillBg = snapMatchSubPillObj.GetComponent<Image>();
+        snapMatchSubPillBg.raycastTarget = true;
+        snapMatchSubPillOutline = CreateOutline(snapMatchSubPillObj.transform, GoldAccent);
+
+        Button pillBtn = snapMatchSubPillObj.AddComponent<Button>();
+        pillBtn.targetGraphic = snapMatchSubPillBg;
+        pillBtn.onClick.AddListener(OnToggleMagnetAutoMatchClicked);
+
+        snapMatchSubPillIcon = CreateIcon(snapMatchSubPillObj.transform, "MatchIcon", RoatanVisualAssets.IconDominoMiniSprite, GoldAccent, Vector2.zero, new Vector2(22f, 22f));
+        RectTransform iconRt = snapMatchSubPillIcon.GetComponent<RectTransform>();
+        iconRt.anchorMin = new Vector2(0f, 0.5f);
+        iconRt.anchorMax = new Vector2(0f, 0.5f);
+        iconRt.pivot = new Vector2(0f, 0.5f);
+        iconRt.anchoredPosition = new Vector2(12f, 0f);
+
+        snapMatchSubPillLabel = CreateText(snapMatchSubPillObj.transform, "MatchLabel", "Match Pips: ON", 18, FontStyles.Bold, GoldAccent, Vector2.zero, Vector2.zero);
+        RectTransform lblRt = snapMatchSubPillLabel.GetComponent<RectTransform>();
+        lblRt.anchorMin = Vector2.zero;
+        lblRt.anchorMax = Vector2.one;
+        lblRt.offsetMin = new Vector2(40f, 2f);
+        lblRt.offsetMax = new Vector2(-10f, -2f);
+        snapMatchSubPillLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        snapMatchSubPillLabel.enableWordWrapping = false;
+        snapMatchSubPillLabel.enableAutoSizing = true;
+        snapMatchSubPillLabel.fontSizeMin = 13f;
+        snapMatchSubPillLabel.fontSizeMax = 18f;
+        snapMatchSubPillLabel.raycastTarget = false;
+
+        SyncSnapMatchSubPillUI();
+    }
+
+    private void SyncSnapMatchSubPillUI()
+    {
+        if (snapMatchSubPillObj == null) return;
+        snapMatchSubPillObj.SetActive(config.MagnetSnapEnabled);
+        if (!config.MagnetSnapEnabled) return;
+
+        bool matchOn = config.MagnetAutoMatchPips;
+        if (snapMatchSubPillBg != null) snapMatchSubPillBg.color = matchOn ? ActiveGoldFill : NavyButtonFill;
+        if (snapMatchSubPillOutline != null) snapMatchSubPillOutline.color = matchOn ? GoldAccent : SubtleGoldBorder;
+        if (snapMatchSubPillIcon != null) snapMatchSubPillIcon.color = matchOn ? GoldAccent : MutedTextCol;
+        if (snapMatchSubPillLabel != null)
+        {
+            snapMatchSubPillLabel.color = matchOn ? GoldAccent : MutedTextCol;
+            snapMatchSubPillLabel.text = matchOn ? "Match Pips: ON" : "Match Pips: OFF (Free)";
+        }
+    }
+
     private void UpdateMetricsHud(bool force = false)
     {
         if (metricsChipObj == null || metricsChipLabel == null) return;
@@ -693,7 +920,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
     }
 
-    // ==================== TOP TOOLBAR (12 ICON-FIRST BUTTONS) ====================
+    // ==================== TOP TOOLBAR (14 ICON-FIRST BUTTONS) ====================
 
     private void BuildTopToolbar()
     {
@@ -713,8 +940,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         barBg.raycastTarget = true;
 
         HorizontalLayoutGroup hlg = barObj.AddComponent<HorizontalLayoutGroup>();
-        hlg.padding = new RectOffset(6, 6, 7, 7);
-        hlg.spacing = 4f;
+        hlg.padding = new RectOffset(5, 5, 6, 6);
+        hlg.spacing = 3f;
         hlg.childAlignment = TextAnchor.MiddleCenter;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
@@ -726,6 +953,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         undoBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnUndo", RoatanVisualAssets.IconUndoSprite, "Undo", Color.white, OnUndoClicked);
         redoBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnRedo", RoatanVisualAssets.IconRedoSprite, "Redo", Color.white, OnRedoClicked);
         multiSelectBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnMultiSelect", RoatanVisualAssets.IconMultiSelectSprite, "Select", Color.white, OnToggleMultiSelectClicked);
+        textToolBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnTextTool", iconTextToolSprite, "Text", Color.white, OnTextToolClicked);
+        drawToolBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnDrawTool", iconDrawPenSprite, "Draw", Color.white, OnToggleDrawModeClicked);
         magnetSnapBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnMagnetSnap", RoatanVisualAssets.IconMagnetSprite, "Snap", Color.white, OnToggleMagnetSnapClicked);
         ghostHudBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnGhostHud", RoatanVisualAssets.IconGhostHudSprite, "HUD", Color.white, OnToggleGhostHudClicked);
         settingsBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnSettings", RoatanVisualAssets.IconSlidersSprite, "Table", GoldAccent, ToggleSettingsPopover);
@@ -734,6 +963,298 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         layoutsBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnLayouts", RoatanVisualAssets.IconSaveLoadSprite, "Save", GoldAccent, ToggleLayoutsModal);
         clearBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnClear", RoatanVisualAssets.IconTrashSprite, "Clear", RoatanVisualAssets.SunsetCoral, OnClearTableClicked);
         labelToggleBtnRef = CreateToolbarButton(barObj.transform, toolbarButtons, "BtnAaToggle", RoatanVisualAssets.IconLabelAaSprite, "Labels", GoldAccent, OnToggleIconLabelsClicked);
+    }
+
+    // ==================== FLOATING DRAW PALETTE BAR ====================
+
+    private void BuildDrawPaletteBar()
+    {
+        drawPaletteBarObj = new GameObject("SandboxDrawPaletteBar");
+        drawPaletteBarObj.transform.SetParent(sandboxRoot.transform, false);
+        drawPaletteBarRect = drawPaletteBarObj.AddComponent<RectTransform>();
+        drawPaletteBarRect.anchorMin = new Vector2(0f, 1f);
+        drawPaletteBarRect.anchorMax = new Vector2(1f, 1f);
+        drawPaletteBarRect.pivot = new Vector2(0.5f, 1f);
+        drawPaletteBarRect.anchoredPosition = new Vector2(0f, -150f);
+        drawPaletteBarRect.sizeDelta = new Vector2(-24f, 144f);
+
+        Image barBg = drawPaletteBarObj.AddComponent<Image>();
+        barBg.sprite = RoatanVisualAssets.OrientationCardFrameSprite;
+        barBg.type = Image.Type.Sliced;
+        barBg.color = Color.white;
+        barBg.raycastTarget = true;
+
+        // Top Row: Color Swatches + Eraser Toggle + Clear Strokes
+        GameObject topRow = new GameObject("DrawColorsAndToolsRow");
+        topRow.transform.SetParent(drawPaletteBarObj.transform, false);
+        RectTransform topRowRt = topRow.AddComponent<RectTransform>();
+        topRowRt.anchorMin = new Vector2(0f, 1f);
+        topRowRt.anchorMax = new Vector2(1f, 1f);
+        topRowRt.pivot = new Vector2(0.5f, 1f);
+        topRowRt.anchoredPosition = new Vector2(0f, -8f);
+        topRowRt.sizeDelta = new Vector2(-20f, 58f);
+
+        HorizontalLayoutGroup topHlg = topRow.AddComponent<HorizontalLayoutGroup>();
+        topHlg.padding = new RectOffset(6, 6, 4, 4);
+        topHlg.spacing = 10f;
+        topHlg.childAlignment = TextAnchor.MiddleLeft;
+        topHlg.childControlWidth = true;
+        topHlg.childControlHeight = true;
+        topHlg.childForceExpandWidth = false;
+        topHlg.childForceExpandHeight = false;
+
+        drawColorSwatches.Clear();
+        for (int i = 0; i < SandboxAnnotationPalette.DrawColorHexes.Length; i++)
+        {
+            string hex = SandboxAnnotationPalette.DrawColorHexes[i];
+            ColorSwatchButtonRef sw = CreateColorSwatchButton(topRow.transform, $"DrawColor_{i}", hex, 48f, () => OnSelectDrawColorClicked(hex));
+            drawColorSwatches.Add(sw);
+        }
+
+        GameObject spacerObj = new GameObject("FlexSpacer");
+        spacerObj.transform.SetParent(topRow.transform, false);
+        spacerObj.AddComponent<RectTransform>();
+        LayoutElement spacerLe = spacerObj.AddComponent<LayoutElement>();
+        spacerLe.flexibleWidth = 1f;
+        spacerLe.minWidth = 8f;
+
+        // Eraser Toggle Button
+        Button eraserBtn = CreatePillButton(topRow.transform, "BtnDrawEraser", "", NavyButtonFill, Vector2.zero, new Vector2(146f, 48f), 19, OnToggleDrawEraserClicked);
+        LayoutElement eraserLe = eraserBtn.gameObject.AddComponent<LayoutElement>();
+        eraserLe.preferredWidth = 146f;
+        eraserLe.preferredHeight = 48f;
+        drawEraserBtnBg = eraserBtn.GetComponent<Image>();
+        drawEraserBtnOutline = CreateOutline(eraserBtn.transform, SubtleGoldBorder);
+        drawEraserBtnIcon = CreateIcon(eraserBtn.transform, "EraserIcon", iconEraserSprite, Color.white, new Vector2(-42f, 0f), new Vector2(26f, 26f));
+        drawEraserBtnLabel = CreateText(eraserBtn.transform, "EraserLbl", "Eraser", 19, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(88f, 36f));
+        drawEraserBtnLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        drawEraserBtnLabel.raycastTarget = false;
+
+        // Clear Strokes Button
+        drawClearStrokesBtn = CreatePillButton(topRow.transform, "BtnClearStrokes", "", NavyButtonFill, Vector2.zero, new Vector2(138f, 48f), 19, OnClearStrokesClicked);
+        LayoutElement clearLe = drawClearStrokesBtn.gameObject.AddComponent<LayoutElement>();
+        clearLe.preferredWidth = 138f;
+        clearLe.preferredHeight = 48f;
+        drawClearStrokesCg = drawClearStrokesBtn.gameObject.AddComponent<CanvasGroup>();
+        CreateOutline(drawClearStrokesBtn.transform, new Color(RoatanVisualAssets.SunsetCoral.r, RoatanVisualAssets.SunsetCoral.g, RoatanVisualAssets.SunsetCoral.b, 0.70f));
+        CreateIcon(drawClearStrokesBtn.transform, "TrashIcon", RoatanVisualAssets.IconTrashSprite, RoatanVisualAssets.SunsetCoral, new Vector2(-38f, 0f), new Vector2(24f, 24f));
+        TMP_Text clearTxt = CreateText(drawClearStrokesBtn.transform, "ClearLbl", "Clear", 19, FontStyles.Bold, RoatanVisualAssets.SunsetCoral, new Vector2(18f, 0f), new Vector2(78f, 36f));
+        clearTxt.alignment = TextAlignmentOptions.MidlineLeft;
+        clearTxt.raycastTarget = false;
+
+        // Bottom Row: Weight Presets (Fine, Med, Bold, Heavy) + Minus / Live Preview Circle / Plus
+        GameObject botRow = new GameObject("DrawStrokeWeightsRow");
+        botRow.transform.SetParent(drawPaletteBarObj.transform, false);
+        RectTransform botRowRt = botRow.AddComponent<RectTransform>();
+        botRowRt.anchorMin = new Vector2(0f, 0f);
+        botRowRt.anchorMax = new Vector2(1f, 0f);
+        botRowRt.pivot = new Vector2(0.5f, 0f);
+        botRowRt.anchoredPosition = new Vector2(0f, 10f);
+        botRowRt.sizeDelta = new Vector2(-20f, 60f);
+
+        HorizontalLayoutGroup botHlg = botRow.AddComponent<HorizontalLayoutGroup>();
+        botHlg.padding = new RectOffset(6, 6, 4, 4);
+        botHlg.spacing = 8f;
+        botHlg.childAlignment = TextAnchor.MiddleCenter;
+        botHlg.childControlWidth = true;
+        botHlg.childControlHeight = true;
+        botHlg.childForceExpandWidth = false;
+        botHlg.childForceExpandHeight = true;
+
+        float[] presetThicknesses =
+        {
+            SandboxDrawStrokeData.PresetFineThickness,
+            SandboxDrawStrokeData.PresetMediumThickness,
+            SandboxDrawStrokeData.PresetBoldThickness,
+            SandboxDrawStrokeData.PresetHeavyThickness
+        };
+        string[] presetLabels = { "Fine", "Med", "Bold", "Heavy" };
+        float[] dotVisualSizes = { 7f, 12f, 18f, 24f };
+
+        drawWeightPresets.Clear();
+        for (int i = 0; i < presetThicknesses.Length; i++)
+        {
+            float capturedThick = presetThicknesses[i];
+            Button pBtn = CreatePillButton(botRow.transform, $"BtnWeightPreset_{presetLabels[i]}", "", NavyButtonFill, Vector2.zero, new Vector2(118f, 50f), 18, () => OnSelectDrawThicknessPreset(capturedThick));
+            LayoutElement pLe = pBtn.gameObject.AddComponent<LayoutElement>();
+            pLe.flexibleWidth = 1f;
+            pLe.minWidth = 88f;
+            pLe.preferredHeight = 50f;
+            Image pOutline = CreateOutline(pBtn.transform, SubtleGoldBorder);
+
+            GameObject dotObj = new GameObject("WeightDot");
+            dotObj.transform.SetParent(pBtn.transform, false);
+            RectTransform dotRt = dotObj.AddComponent<RectTransform>();
+            dotRt.anchorMin = new Vector2(0f, 0.5f);
+            dotRt.anchorMax = new Vector2(0f, 0.5f);
+            dotRt.pivot = new Vector2(0.5f, 0.5f);
+            dotRt.anchoredPosition = new Vector2(22f, 0f);
+            dotRt.sizeDelta = new Vector2(dotVisualSizes[i], dotVisualSizes[i]);
+            Image dotImg = dotObj.AddComponent<Image>();
+            dotImg.sprite = RoatanVisualAssets.CircleSprite;
+            dotImg.color = Color.white;
+            dotImg.raycastTarget = false;
+
+            TMP_Text pLbl = CreateText(pBtn.transform, "PresetLbl", presetLabels[i], 18, FontStyles.Bold, Color.white, Vector2.zero, Vector2.zero);
+            RectTransform pLblRt = pLbl.GetComponent<RectTransform>();
+            pLblRt.anchorMin = Vector2.zero;
+            pLblRt.anchorMax = Vector2.one;
+            pLblRt.offsetMin = new Vector2(40f, 2f);
+            pLblRt.offsetMax = new Vector2(-6f, -2f);
+            pLbl.alignment = TextAlignmentOptions.MidlineLeft;
+            pLbl.enableWordWrapping = false;
+            pLbl.enableAutoSizing = true;
+            pLbl.fontSizeMin = 12f;
+            pLbl.fontSizeMax = 18f;
+            pLbl.raycastTarget = false;
+
+            drawWeightPresets.Add(new StrokePresetButtonRef
+            {
+                Thickness = capturedThick,
+                Background = pBtn.GetComponent<Image>(),
+                Outline = pOutline,
+                DotImg = dotImg,
+                Label = pLbl
+            });
+        }
+
+        // Fine thickness stepper: Minus + Live Preview Badge + Plus
+        Button thickMinusBtn = CreatePillButton(botRow.transform, "BtnThicknessMinus", "−", NavyButtonFill, Vector2.zero, new Vector2(52f, 50f), 26, () => AdjustDrawThickness(-SandboxDrawStrokeData.ThicknessStep));
+        LayoutElement tmLe = thickMinusBtn.gameObject.AddComponent<LayoutElement>();
+        tmLe.preferredWidth = 52f;
+        tmLe.preferredHeight = 50f;
+        CreateOutline(thickMinusBtn.transform, SubtleGoldBorder);
+        TMP_Text tmTxt = thickMinusBtn.GetComponentInChildren<TMP_Text>();
+        if (tmTxt != null) tmTxt.color = GoldAccent;
+
+        GameObject previewCard = CreateRoundedCard(botRow.transform, "StrokePreviewPill", NavyPanelDark, Vector2.zero, new Vector2(114f, 50f));
+        LayoutElement pvLe = previewCard.AddComponent<LayoutElement>();
+        pvLe.preferredWidth = 114f;
+        pvLe.preferredHeight = 50f;
+        previewCard.GetComponent<Image>().raycastTarget = false;
+        CreateOutline(previewCard.transform, GoldAccent);
+
+        GameObject pvWell = new GameObject("PreviewWell");
+        pvWell.transform.SetParent(previewCard.transform, false);
+        RectTransform pvWellRt = pvWell.AddComponent<RectTransform>();
+        pvWellRt.anchorMin = new Vector2(0f, 0.5f);
+        pvWellRt.anchorMax = new Vector2(0f, 0.5f);
+        pvWellRt.pivot = new Vector2(0.5f, 0.5f);
+        pvWellRt.anchoredPosition = new Vector2(28f, 0f);
+        pvWellRt.sizeDelta = new Vector2(44f, 44f);
+
+        GameObject pvDotObj = new GameObject("PreviewDot");
+        pvDotObj.transform.SetParent(pvWell.transform, false);
+        drawPreviewDotRect = pvDotObj.AddComponent<RectTransform>();
+        drawPreviewDotRect.anchoredPosition = Vector2.zero;
+        drawPreviewDotRect.sizeDelta = new Vector2(12f, 12f);
+        drawPreviewDotImg = pvDotObj.AddComponent<Image>();
+        drawPreviewDotImg.sprite = RoatanVisualAssets.CircleSprite;
+        drawPreviewDotImg.color = GoldAccent;
+        drawPreviewDotImg.raycastTarget = false;
+
+        GameObject pvRingObj = new GameObject("ContrastRing");
+        pvRingObj.transform.SetParent(pvDotObj.transform, false);
+        RectTransform pvrRt = pvRingObj.AddComponent<RectTransform>();
+        pvrRt.anchorMin = Vector2.zero;
+        pvrRt.anchorMax = Vector2.one;
+        pvrRt.offsetMin = new Vector2(-2f, -2f);
+        pvrRt.offsetMax = new Vector2(2f, 2f);
+        drawPreviewDotContrastRing = pvRingObj.AddComponent<Image>();
+        drawPreviewDotContrastRing.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        drawPreviewDotContrastRing.color = new Color(1f, 1f, 1f, 0.55f);
+        drawPreviewDotContrastRing.raycastTarget = false;
+
+        drawThicknessValueLabel = CreateText(previewCard.transform, "ThicknessTxt", "10px", 17, FontStyles.Bold, GoldAccent, Vector2.zero, Vector2.zero);
+        RectTransform tvRt = drawThicknessValueLabel.GetComponent<RectTransform>();
+        tvRt.anchorMin = Vector2.zero;
+        tvRt.anchorMax = Vector2.one;
+        tvRt.offsetMin = new Vector2(54f, 2f);
+        tvRt.offsetMax = new Vector2(-6f, -2f);
+        drawThicknessValueLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        drawThicknessValueLabel.enableWordWrapping = false;
+        drawThicknessValueLabel.enableAutoSizing = true;
+        drawThicknessValueLabel.fontSizeMin = 12f;
+        drawThicknessValueLabel.fontSizeMax = 17f;
+        drawThicknessValueLabel.raycastTarget = false;
+
+        Button thickPlusBtn = CreatePillButton(botRow.transform, "BtnThicknessPlus", "+", NavyButtonFill, Vector2.zero, new Vector2(52f, 50f), 26, () => AdjustDrawThickness(SandboxDrawStrokeData.ThicknessStep));
+        LayoutElement tpLe = thickPlusBtn.gameObject.AddComponent<LayoutElement>();
+        tpLe.preferredWidth = 52f;
+        tpLe.preferredHeight = 50f;
+        CreateOutline(thickPlusBtn.transform, SubtleGoldBorder);
+        TMP_Text tpTxt = thickPlusBtn.GetComponentInChildren<TMP_Text>();
+        if (tpTxt != null) tpTxt.color = GoldAccent;
+
+        drawPaletteBarObj.SetActive(false);
+    }
+
+    private ColorSwatchButtonRef CreateColorSwatchButton(Transform parent, string name, string colorHex, float diameter, UnityEngine.Events.UnityAction onClick)
+    {
+        GameObject obj = new GameObject(name);
+        obj.transform.SetParent(parent, false);
+        RectTransform rt = obj.AddComponent<RectTransform>();
+        rt.sizeDelta = new Vector2(diameter, diameter);
+        LayoutElement le = obj.AddComponent<LayoutElement>();
+        le.preferredWidth = diameter;
+        le.preferredHeight = diameter;
+
+        Image hitBg = obj.AddComponent<Image>();
+        hitBg.sprite = RoatanVisualAssets.CircleSprite;
+        hitBg.color = new Color(1f, 1f, 1f, 0.001f);
+        hitBg.raycastTarget = true;
+
+        Button btn = obj.AddComponent<Button>();
+        btn.targetGraphic = hitBg;
+        btn.onClick.AddListener(onClick);
+
+        Color swatchColor = SandboxAnnotationPalette.ParseHex(colorHex, GoldAccent);
+        bool isVeryDark = (swatchColor.r * 0.299f + swatchColor.g * 0.587f + swatchColor.b * 0.114f) < 0.22f;
+
+        GameObject fillObj = new GameObject("SwatchFill");
+        fillObj.transform.SetParent(obj.transform, false);
+        RectTransform fillRt = fillObj.AddComponent<RectTransform>();
+        fillRt.anchorMin = new Vector2(0.5f, 0.5f);
+        fillRt.anchorMax = new Vector2(0.5f, 0.5f);
+        fillRt.pivot = new Vector2(0.5f, 0.5f);
+        fillRt.sizeDelta = new Vector2(diameter - 10f, diameter - 10f);
+        Image fillImg = fillObj.AddComponent<Image>();
+        fillImg.sprite = RoatanVisualAssets.CircleSprite;
+        fillImg.color = swatchColor;
+        fillImg.raycastTarget = false;
+
+        // Subtle inner rim so dark ink / black swatches stay clearly visible on dark navy
+        GameObject rimObj = new GameObject("SubtleRim");
+        rimObj.transform.SetParent(fillObj.transform, false);
+        RectTransform rimRt = rimObj.AddComponent<RectTransform>();
+        rimRt.anchorMin = Vector2.zero;
+        rimRt.anchorMax = Vector2.one;
+        rimRt.offsetMin = Vector2.zero;
+        rimRt.offsetMax = Vector2.zero;
+        Image rimImg = rimObj.AddComponent<Image>();
+        rimImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        rimImg.color = isVeryDark ? new Color(0.75f, 0.84f, 0.94f, 0.65f) : new Color(0f, 0f, 0f, 0.28f);
+        rimImg.raycastTarget = false;
+
+        GameObject ringObj = new GameObject("ActiveRing");
+        ringObj.transform.SetParent(obj.transform, false);
+        RectTransform ringRt = ringObj.AddComponent<RectTransform>();
+        ringRt.anchorMin = Vector2.zero;
+        ringRt.anchorMax = Vector2.one;
+        ringRt.offsetMin = Vector2.zero;
+        ringRt.offsetMax = Vector2.zero;
+        Image ringImg = ringObj.AddComponent<Image>();
+        ringImg.sprite = RoatanVisualAssets.CircleOutlineSprite;
+        ringImg.color = string.Equals(colorHex, SandboxAnnotationPalette.GoldHex, StringComparison.OrdinalIgnoreCase) ? Color.white : GoldAccent;
+        ringImg.raycastTarget = false;
+        ringObj.SetActive(false);
+
+        return new ColorSwatchButtonRef
+        {
+            ColorHex = colorHex,
+            FillImg = fillImg,
+            ActiveRingImg = ringImg
+        };
     }
 
     private ToolbarButtonRef CreateToolbarButton(
@@ -795,14 +1316,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         TextMeshProUGUI tmp = lblObj.AddComponent<TextMeshProUGUI>();
         if (uiFont != null) tmp.font = uiFont;
         tmp.text = labelText;
-        tmp.fontSize = 15f;
+        tmp.fontSize = 14f;
         tmp.fontStyle = FontStyles.Bold;
         tmp.color = Color.white;
         tmp.alignment = TextAlignmentOptions.Center;
         tmp.enableWordWrapping = false;
         tmp.enableAutoSizing = true;
-        tmp.fontSizeMin = 10f;
-        tmp.fontSizeMax = 15f;
+        tmp.fontSizeMin = 9f;
+        tmp.fontSizeMax = 14f;
+        tmp.overflowMode = TextOverflowModes.Truncate;
         tmp.raycastTarget = false;
 
         ToolbarButtonRef bRef = new ToolbarButtonRef
@@ -952,9 +1474,20 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         hdrLblRect.anchorMin = new Vector2(0f, 0f);
         hdrLblRect.anchorMax = new Vector2(1f, 1f);
         hdrLblRect.offsetMin = new Vector2(6f, 0f);
-        hdrLblRect.offsetMax = new Vector2(-46f, 0f);
+        hdrLblRect.offsetMax = new Vector2(-176f, 0f);
         inspectorHeaderLabel.alignment = TextAlignmentOptions.MidlineLeft;
         inspectorHeaderLabel.raycastTarget = false;
+
+        inspQuickFlip180Btn = CreatePillButton(hdrObj.transform, "BtnQuickFlip180", "Flip 180°", NavyButtonFill, Vector2.zero, new Vector2(118f, 36f), 18, OnInspectorQuickFlip180Clicked);
+        RectTransform qfRect = inspQuickFlip180Btn.GetComponent<RectTransform>();
+        qfRect.anchorMin = new Vector2(1f, 0.5f);
+        qfRect.anchorMax = new Vector2(1f, 0.5f);
+        qfRect.pivot = new Vector2(1f, 0.5f);
+        qfRect.anchoredPosition = new Vector2(-48f, 0f);
+        inspQuickFlip180Cg = inspQuickFlip180Btn.gameObject.AddComponent<CanvasGroup>();
+        CreateOutline(inspQuickFlip180Btn.transform, GoldAccent);
+        TMP_Text qfTxt = inspQuickFlip180Btn.GetComponentInChildren<TMP_Text>();
+        if (qfTxt != null) qfTxt.color = GoldAccent;
 
         Button dismissBtn = CreatePillButton(hdrObj.transform, "BtnDismissInspector", "X", NavyButtonFill, Vector2.zero, new Vector2(40f, 36f), 20, () =>
         {
@@ -1000,6 +1533,147 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         BuildRadialRotationWheelSubPanel(tileInspectorObj.transform);
 
         tileInspectorObj.SetActive(false);
+    }
+
+    // ==================== CONTEXTUAL TEXT BOX INSPECTOR POPOVER ====================
+
+    private void BuildContextualTextBoxInspector()
+    {
+        const float textInspWidth = 760f;
+        textBoxInspectorObj = new GameObject("ContextualTextBoxInspector");
+        textBoxInspectorObj.transform.SetParent(sandboxRoot.transform, false);
+        textBoxInspectorRect = textBoxInspectorObj.AddComponent<RectTransform>();
+        textBoxInspectorRect.anchorMin = new Vector2(0.5f, 0.5f);
+        textBoxInspectorRect.anchorMax = new Vector2(0.5f, 0.5f);
+        textBoxInspectorRect.pivot = new Vector2(0.5f, 0.5f);
+        textBoxInspectorRect.anchoredPosition = Vector2.zero;
+        textBoxInspectorRect.sizeDelta = new Vector2(textInspWidth, 198f);
+
+        Image bg = textBoxInspectorObj.AddComponent<Image>();
+        bg.sprite = RoatanVisualAssets.OrientationCardFrameSprite;
+        bg.type = Image.Type.Sliced;
+        bg.color = Color.white;
+        bg.raycastTarget = true;
+
+        // Header Row
+        GameObject hdrObj = new GameObject("TextInspectorHeader");
+        hdrObj.transform.SetParent(textBoxInspectorObj.transform, false);
+        RectTransform hdrRect = hdrObj.AddComponent<RectTransform>();
+        hdrRect.anchorMin = new Vector2(0f, 1f);
+        hdrRect.anchorMax = new Vector2(1f, 1f);
+        hdrRect.pivot = new Vector2(0.5f, 1f);
+        hdrRect.anchoredPosition = new Vector2(0f, -8f);
+        hdrRect.sizeDelta = new Vector2(-24f, 36f);
+
+        textInspectorHeaderLabel = CreateText(hdrObj.transform, "HeaderText", "TEXT BOX  •  36pt  •  PILL ON", 21, FontStyles.Bold, GoldAccent, Vector2.zero, Vector2.zero);
+        RectTransform hdrLblRect = textInspectorHeaderLabel.GetComponent<RectTransform>();
+        hdrLblRect.anchorMin = Vector2.zero;
+        hdrLblRect.anchorMax = Vector2.one;
+        hdrLblRect.offsetMin = new Vector2(6f, 0f);
+        hdrLblRect.offsetMax = new Vector2(-50f, 0f);
+        textInspectorHeaderLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        textInspectorHeaderLabel.raycastTarget = false;
+
+        Button dismissBtn = CreatePillButton(hdrObj.transform, "BtnDismissTextInspector", "X", NavyButtonFill, Vector2.zero, new Vector2(40f, 34f), 19, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            SelectTextBox(null);
+        });
+        RectTransform dismissRect = dismissBtn.GetComponent<RectTransform>();
+        dismissRect.anchorMin = new Vector2(1f, 0.5f);
+        dismissRect.anchorMax = new Vector2(1f, 0.5f);
+        dismissRect.pivot = new Vector2(1f, 0.5f);
+        dismissRect.anchoredPosition = Vector2.zero;
+        CreateOutline(dismissBtn.transform, SubtleGoldBorder);
+
+        // Action Row: Edit | Size - | Size Val | Size + | Pill | Duplicate | Delete
+        GameObject rowObj = new GameObject("TextInspectorActionRow");
+        rowObj.transform.SetParent(textBoxInspectorObj.transform, false);
+        textInspectorActionRowRect = rowObj.AddComponent<RectTransform>();
+        textInspectorActionRowRect.anchorMin = new Vector2(0f, 1f);
+        textInspectorActionRowRect.anchorMax = new Vector2(1f, 1f);
+        textInspectorActionRowRect.pivot = new Vector2(0.5f, 1f);
+        textInspectorActionRowRect.anchoredPosition = new Vector2(0f, -48f);
+        textInspectorActionRowRect.sizeDelta = new Vector2(-20f, 70f);
+
+        HorizontalLayoutGroup rowHlg = rowObj.AddComponent<HorizontalLayoutGroup>();
+        rowHlg.padding = new RectOffset(4, 4, 2, 2);
+        rowHlg.spacing = 7f;
+        rowHlg.childAlignment = TextAnchor.MiddleCenter;
+        rowHlg.childControlWidth = true;
+        rowHlg.childControlHeight = true;
+        rowHlg.childForceExpandWidth = false;
+        rowHlg.childForceExpandHeight = true;
+
+        textInspectorButtons.Clear();
+        textInspEditBtnRef = CreateToolbarButton(rowObj.transform, textInspectorButtons, "BtnTextEdit", iconDrawPenSprite, "Edit", GoldAccent, OnTextInspectorEditClicked);
+        textInspEditBtnRef.Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        Button sizeMinusBtn = CreatePillButton(rowObj.transform, "BtnTextSizeMinus", "A−", NavyButtonFill, Vector2.zero, new Vector2(76f, 66f), 22, () => OnTextInspectorAdjustSizeClicked(-SandboxTextBoxData.FontSizeStep));
+        LayoutElement smLe = sizeMinusBtn.gameObject.AddComponent<LayoutElement>();
+        smLe.preferredWidth = 76f;
+        CreateOutline(sizeMinusBtn.transform, SubtleGoldBorder);
+        TMP_Text smTxt = sizeMinusBtn.GetComponentInChildren<TMP_Text>();
+        if (smTxt != null) smTxt.color = GoldAccent;
+
+        GameObject sizeValPill = CreateRoundedCard(rowObj.transform, "TextSizeValuePill", NavyPanelDark, Vector2.zero, new Vector2(82f, 66f));
+        LayoutElement svLe = sizeValPill.AddComponent<LayoutElement>();
+        svLe.preferredWidth = 82f;
+        sizeValPill.GetComponent<Image>().raycastTarget = false;
+        CreateOutline(sizeValPill.transform, GoldAccent);
+        textInspSizeValueLabel = CreateText(sizeValPill.transform, "SizeVal", "36pt", 20, FontStyles.Bold, GoldAccent, Vector2.zero, new Vector2(76f, 44f));
+        textInspSizeValueLabel.raycastTarget = false;
+
+        Button sizePlusBtn = CreatePillButton(rowObj.transform, "BtnTextSizePlus", "A+", NavyButtonFill, Vector2.zero, new Vector2(76f, 66f), 22, () => OnTextInspectorAdjustSizeClicked(SandboxTextBoxData.FontSizeStep));
+        LayoutElement spLe = sizePlusBtn.gameObject.AddComponent<LayoutElement>();
+        spLe.preferredWidth = 76f;
+        CreateOutline(sizePlusBtn.transform, SubtleGoldBorder);
+        TMP_Text spTxt = sizePlusBtn.GetComponentInChildren<TMP_Text>();
+        if (spTxt != null) spTxt.color = GoldAccent;
+
+        textInspPillBtnRef = CreateToolbarButton(rowObj.transform, textInspectorButtons, "BtnTextPillToggle", iconPillBgSprite, "Pill", GoldAccent, OnTextInspectorTogglePillClicked);
+        textInspPillBtnRef.Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        textInspDuplicateBtnRef = CreateToolbarButton(rowObj.transform, textInspectorButtons, "BtnTextDuplicate", RoatanVisualAssets.IconDuplicateSprite, "Copy", Color.white, OnTextInspectorDuplicateClicked);
+        textInspDuplicateBtnRef.Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        textInspDeleteBtnRef = CreateToolbarButton(rowObj.transform, textInspectorButtons, "BtnTextDelete", RoatanVisualAssets.IconTrashSprite, "Delete", RoatanVisualAssets.SunsetCoral, OnTextInspectorDeleteClicked);
+        textInspDeleteBtnRef.Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        // Color Swatch Row
+        GameObject colorRowCard = CreateRoundedCard(textBoxInspectorObj.transform, "TextColorSwatchRow", NavyPanelDark, Vector2.zero, new Vector2(textInspWidth - 24f, 58f));
+        RectTransform crRt = colorRowCard.GetComponent<RectTransform>();
+        crRt.anchorMin = new Vector2(0.5f, 0f);
+        crRt.anchorMax = new Vector2(0.5f, 0f);
+        crRt.pivot = new Vector2(0.5f, 0f);
+        crRt.anchoredPosition = new Vector2(0f, 12f);
+        CreateOutline(colorRowCard.transform, SubtleGoldBorder);
+
+        HorizontalLayoutGroup crHlg = colorRowCard.AddComponent<HorizontalLayoutGroup>();
+        crHlg.padding = new RectOffset(14, 14, 5, 5);
+        crHlg.spacing = 14f;
+        crHlg.childAlignment = TextAnchor.MiddleLeft;
+        crHlg.childControlWidth = true;
+        crHlg.childControlHeight = true;
+        crHlg.childForceExpandWidth = false;
+        crHlg.childForceExpandHeight = false;
+
+        TMP_Text colorLbl = CreateText(colorRowCard.transform, "ColorLbl", "TEXT COLOR", 18, FontStyles.Bold, MutedTextCol, Vector2.zero, new Vector2(138f, 36f));
+        colorLbl.alignment = TextAlignmentOptions.MidlineLeft;
+        colorLbl.raycastTarget = false;
+        LayoutElement clLe = colorLbl.gameObject.AddComponent<LayoutElement>();
+        clLe.preferredWidth = 138f;
+        clLe.preferredHeight = 36f;
+
+        textInspColorSwatches.Clear();
+        for (int i = 0; i < SandboxAnnotationPalette.TextColorHexes.Length; i++)
+        {
+            string hex = SandboxAnnotationPalette.TextColorHexes[i];
+            ColorSwatchButtonRef sw = CreateColorSwatchButton(colorRowCard.transform, $"TextColorSwatch_{i}", hex, 46f, () => OnTextInspectorColorClicked(hex));
+            textInspColorSwatches.Add(sw);
+        }
+
+        textBoxInspectorObj.SetActive(false);
     }
 
     private void BuildTileScaleSubPanel(Transform parent)
@@ -1390,6 +2064,133 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         layoutsModalObj.SetActive(false);
     }
 
+    // ==================== QUICK TEXT INPUT MODAL ====================
+
+    private void BuildTextInputModal()
+    {
+        textInputModalObj = new GameObject("SandboxTextInputModal");
+        textInputModalObj.transform.SetParent(sandboxRoot.transform, false);
+        RectTransform scrimRect = textInputModalObj.AddComponent<RectTransform>();
+        scrimRect.anchorMin = Vector2.zero;
+        scrimRect.anchorMax = Vector2.one;
+        scrimRect.offsetMin = Vector2.zero;
+        scrimRect.offsetMax = Vector2.zero;
+
+        Image scrimImg = textInputModalObj.AddComponent<Image>();
+        scrimImg.color = new Color(0f, 0f, 0f, 0.72f);
+        Button scrimBtn = textInputModalObj.AddComponent<Button>();
+        scrimBtn.transition = Selectable.Transition.None;
+        scrimBtn.onClick.AddListener(CloseTextInputModal);
+
+        GameObject cardObj = new GameObject("TextInputModalCard");
+        cardObj.transform.SetParent(textInputModalObj.transform, false);
+        RectTransform cardRect = cardObj.AddComponent<RectTransform>();
+        // Slightly elevated so mobile soft keyboard does not cover the input card
+        cardRect.anchoredPosition = new Vector2(0f, 200f);
+        cardRect.sizeDelta = new Vector2(820f, 430f);
+
+        Image cardImg = cardObj.AddComponent<Image>();
+        cardImg.sprite = RoatanVisualAssets.OrientationCardFrameSprite;
+        cardImg.type = Image.Type.Sliced;
+        cardImg.color = Color.white;
+        cardImg.raycastTarget = true;
+
+        textInputModalTitle = CreateText(cardObj.transform, "ModalTitle", "ADD TEXT BOX", 26, FontStyles.Bold, GoldAccent, new Vector2(-30f, 174f), new Vector2(640f, 44f));
+        textInputModalTitle.alignment = TextAlignmentOptions.MidlineLeft;
+        textInputModalTitle.raycastTarget = false;
+
+        Button closeBtn = CreatePillButton(cardObj.transform, "BtnCloseTextModal", "X", NavyButtonFill, new Vector2(354f, 174f), new Vector2(54f, 48f), 22, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseTextInputModal();
+        });
+        CreateOutline(closeBtn.transform, SubtleGoldBorder);
+
+        textInputModalField = CreateMultilineInputField(cardObj.transform, "TextBoxInputField", "Enter note, label, or callout...", "", new Vector2(0f, 54f), new Vector2(752f, 152f));
+
+        // Color quick-pick row inside modal
+        GameObject colorRowObj = CreateRoundedCard(cardObj.transform, "ModalColorRow", NavyPanelDark, new Vector2(0f, -66f), new Vector2(752f, 62f));
+        CreateOutline(colorRowObj.transform, SubtleGoldBorder);
+        HorizontalLayoutGroup colorHlg = colorRowObj.AddComponent<HorizontalLayoutGroup>();
+        colorHlg.padding = new RectOffset(16, 16, 6, 6);
+        colorHlg.spacing = 14f;
+        colorHlg.childAlignment = TextAnchor.MiddleLeft;
+        colorHlg.childControlWidth = true;
+        colorHlg.childControlHeight = true;
+        colorHlg.childForceExpandWidth = false;
+        colorHlg.childForceExpandHeight = false;
+
+        TMP_Text colorCaption = CreateText(colorRowObj.transform, "ColorCaption", "COLOR", 19, FontStyles.Bold, MutedTextCol, Vector2.zero, new Vector2(104f, 36f));
+        colorCaption.alignment = TextAlignmentOptions.MidlineLeft;
+        colorCaption.raycastTarget = false;
+        LayoutElement ccLe = colorCaption.gameObject.AddComponent<LayoutElement>();
+        ccLe.preferredWidth = 104f;
+        ccLe.preferredHeight = 36f;
+
+        modalTextColorSwatches.Clear();
+        for (int i = 0; i < SandboxAnnotationPalette.TextColorHexes.Length; i++)
+        {
+            string hex = SandboxAnnotationPalette.TextColorHexes[i];
+            ColorSwatchButtonRef sw = CreateColorSwatchButton(colorRowObj.transform, $"ModalTextColor_{i}", hex, 46f, () => OnModalSelectTextColorClicked(hex));
+            modalTextColorSwatches.Add(sw);
+        }
+
+        Button cancelBtn = CreatePillButton(cardObj.transform, "BtnCancelText", "Cancel", NavyButtonFill, new Vector2(-194f, -154f), new Vector2(360f, 66f), 24, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            CloseTextInputModal();
+        });
+        CreateOutline(cancelBtn.transform, SubtleGoldBorder);
+
+        Button confirmBtn = CreatePillButton(cardObj.transform, "BtnConfirmText", "Add Text", GoldAccent, new Vector2(194f, -154f), new Vector2(360f, 66f), 24, OnConfirmTextInputModalClicked);
+        textInputModalConfirmLabel = confirmBtn.GetComponentInChildren<TMP_Text>();
+        if (textInputModalConfirmLabel != null) textInputModalConfirmLabel.color = NavyBg;
+
+        textInputModalObj.SetActive(false);
+    }
+
+    private TMP_InputField CreateMultilineInputField(Transform parent, string name, string placeholder, string initialValue, Vector2 pos, Vector2 size)
+    {
+        GameObject obj = CreateRoundedCard(parent, name, NavyPanelDark, pos, size);
+        CreateOutline(obj.transform, GoldAccent);
+
+        GameObject textArea = new GameObject("TextArea");
+        textArea.transform.SetParent(obj.transform, false);
+        RectTransform taRect = textArea.AddComponent<RectTransform>();
+        taRect.anchorMin = Vector2.zero;
+        taRect.anchorMax = Vector2.one;
+        taRect.offsetMin = new Vector2(18f, 12f);
+        taRect.offsetMax = new Vector2(-18f, -12f);
+        textArea.AddComponent<RectMask2D>();
+
+        TMP_Text ph = CreateText(textArea.transform, "Placeholder", placeholder, 24, FontStyles.Italic, new Color(0.55f, 0.68f, 0.76f, 0.85f), Vector2.zero, Vector2.zero);
+        RectTransform phRect = ph.GetComponent<RectTransform>();
+        phRect.anchorMin = Vector2.zero;
+        phRect.anchorMax = Vector2.one;
+        phRect.offsetMin = Vector2.zero;
+        phRect.offsetMax = Vector2.zero;
+        ph.alignment = TextAlignmentOptions.TopLeft;
+        ph.enableWordWrapping = true;
+
+        TMP_Text txt = CreateText(textArea.transform, "Text", "", 25, FontStyles.Bold, Color.white, Vector2.zero, Vector2.zero);
+        RectTransform tRect = txt.GetComponent<RectTransform>();
+        tRect.anchorMin = Vector2.zero;
+        tRect.anchorMax = Vector2.one;
+        tRect.offsetMin = Vector2.zero;
+        tRect.offsetMax = Vector2.zero;
+        txt.alignment = TextAlignmentOptions.TopLeft;
+        txt.enableWordWrapping = true;
+
+        TMP_InputField input = obj.AddComponent<TMP_InputField>();
+        input.textViewport = taRect;
+        input.textComponent = txt;
+        input.placeholder = ph;
+        input.lineType = TMP_InputField.LineType.MultiLineNewline;
+        input.characterLimit = 240;
+        input.text = initialValue ?? string.Empty;
+        return input;
+    }
+
     private void RebuildSavedLayoutsList()
     {
         for (int i = 0; i < spawnedLayoutRows.Count; i++)
@@ -1422,7 +2223,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             nameLbl.enableWordWrapping = false;
             nameLbl.raycastTarget = false;
 
-            TMP_Text metaLbl = CreateText(row.transform, "Meta", $"{info.TileCount} tiles  •  {info.SavedAtUtc}", 17, FontStyles.Normal, MutedTextCol, Vector2.zero, Vector2.zero);
+            string metaSummary = $"{info.TileCount} tiles";
+            if (info.TextBoxCount > 0) metaSummary += $"  •  {info.TextBoxCount} notes";
+            if (info.DrawStrokeCount > 0) metaSummary += $"  •  {info.DrawStrokeCount} strokes";
+            TMP_Text metaLbl = CreateText(row.transform, "Meta", $"{metaSummary}  •  {info.SavedAtUtc}", 17, FontStyles.Normal, MutedTextCol, Vector2.zero, Vector2.zero);
             RectTransform mr = metaLbl.GetComponent<RectTransform>();
             mr.anchorMin = new Vector2(0f, 0f);
             mr.anchorMax = new Vector2(1f, 0.5f);
@@ -1457,8 +2261,18 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     {
         List<SandboxTileData> sortedTiles = new List<SandboxTileData>(tilesById.Values);
         sortedTiles.Sort((a, b) => a.ZOrder.CompareTo(b.ZOrder));
-        List<SandboxTileData> cloned = new List<SandboxTileData>(sortedTiles.Count);
-        for (int i = 0; i < sortedTiles.Count; i++) cloned.Add(sortedTiles[i].Clone());
+        List<SandboxTileData> clonedTiles = new List<SandboxTileData>(sortedTiles.Count);
+        for (int i = 0; i < sortedTiles.Count; i++) clonedTiles.Add(sortedTiles[i].Clone());
+
+        List<SandboxTextBoxData> sortedTextBoxes = new List<SandboxTextBoxData>(textBoxesById.Values);
+        sortedTextBoxes.Sort((a, b) => a.ZOrder.CompareTo(b.ZOrder));
+        List<SandboxTextBoxData> clonedTextBoxes = new List<SandboxTextBoxData>(sortedTextBoxes.Count);
+        for (int i = 0; i < sortedTextBoxes.Count; i++) clonedTextBoxes.Add(sortedTextBoxes[i].Clone());
+
+        List<SandboxDrawStrokeData> sortedStrokes = new List<SandboxDrawStrokeData>(drawStrokesById.Values);
+        sortedStrokes.Sort((a, b) => a.ZOrder.CompareTo(b.ZOrder));
+        List<SandboxDrawStrokeData> clonedStrokes = new List<SandboxDrawStrokeData>(sortedStrokes.Count);
+        for (int i = 0; i < sortedStrokes.Count; i++) clonedStrokes.Add(sortedStrokes[i].Clone());
 
         return new SandboxLayoutSnapshot
         {
@@ -1467,7 +2281,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             TableConfig = config.Clone(),
             CameraZoom = currentZoom,
             CameraPan = currentPan,
-            Tiles = cloned
+            Tiles = clonedTiles,
+            TextBoxes = clonedTextBoxes,
+            DrawStrokes = clonedStrokes
         };
     }
 
@@ -1479,7 +2295,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (willOpen)
         {
             CloseSettingsPopover();
+            CloseTextInputModal();
             SelectTile(null);
+            SelectTextBox(null);
             RebuildSavedLayoutsList();
             layoutsModalObj.transform.SetAsLastSibling();
             if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
@@ -1497,6 +2315,14 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
     }
 
+    private static string FormatLayoutCountsSummary(int tiles, int textBoxes, int strokes)
+    {
+        string summary = $"{tiles} tiles";
+        if (textBoxes > 0) summary += $", {textBoxes} notes";
+        if (strokes > 0) summary += $", {strokes} strokes";
+        return summary;
+    }
+
     private void OnSaveLayoutClicked()
     {
         RoatanSoundFX.Instance?.PlayTap();
@@ -1506,7 +2332,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             if (layoutNameInput != null) layoutNameInput.text = string.Empty;
             RebuildSavedLayoutsList();
-            ShowToast($"Saved layout \"{snapshot.LayoutName}\" ({snapshot.Tiles.Count} tiles)");
+            string counts = FormatLayoutCountsSummary(snapshot.Tiles.Count, snapshot.TextBoxes.Count, snapshot.DrawStrokes.Count);
+            ShowToast($"Saved layout \"{snapshot.LayoutName}\" ({counts})");
         }
         else
         {
@@ -1522,7 +2349,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             : $"Sandbox_{tilesById.Count}Tiles";
         SandboxLayoutSnapshot snapshot = BuildCurrentLayoutSnapshot(desiredName);
         SandboxLayoutSerializer.CopySnapshotJsonToClipboard(snapshot);
-        ShowToast($"Copied JSON to clipboard ({snapshot.Tiles.Count} tiles • Zoom {Mathf.RoundToInt(snapshot.CameraZoom * 100f)}%)");
+        string counts = FormatLayoutCountsSummary(snapshot.Tiles.Count, snapshot.TextBoxes.Count, snapshot.DrawStrokes.Count);
+        ShowToast($"Copied JSON to clipboard ({counts} • Zoom {Mathf.RoundToInt(snapshot.CameraZoom * 100f)}%)");
     }
 
     private void OnLoadLayoutClicked(string filePath)
@@ -1535,6 +2363,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         }
 
         List<SandboxTileData> prevTiles = new List<SandboxTileData>(tilesById.Values);
+        List<SandboxTextBoxData> prevTextBoxes = new List<SandboxTextBoxData>(textBoxesById.Values);
+        List<SandboxDrawStrokeData> prevStrokes = new List<SandboxDrawStrokeData>(drawStrokesById.Values);
         SandboxTableConfig prevConfig = config.Clone();
         SandboxTableConfig loadedConfig = loaded.TableConfig != null ? loaded.TableConfig.Clone() : config.Clone();
         // Preserve user UI toggles when loading a layout
@@ -1545,6 +2375,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             this,
             prevTiles,
             loaded.Tiles,
+            prevTextBoxes,
+            loaded.TextBoxes,
+            prevStrokes,
+            loaded.DrawStrokes,
             prevConfig,
             loadedConfig,
             $"Load Layout '{loaded.LayoutName}'"));
@@ -1554,7 +2388,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         ClampTargetPan();
 
         CloseLayoutsModal();
-        ShowToast($"Loaded \"{loaded.LayoutName}\" ({loaded.Tiles.Count} tiles)");
+        string counts = FormatLayoutCountsSummary(loaded.Tiles.Count, loaded.TextBoxes.Count, loaded.DrawStrokes.Count);
+        ShowToast($"Loaded \"{loaded.LayoutName}\" ({counts})");
     }
 
     private void OnDeleteSavedLayoutClicked(string filePath, string layoutName)
@@ -2110,8 +2945,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         if (enabled)
         {
+            if (drawMode) SetDrawMode(false);
             CloseSettingsPopover();
             CloseLayoutsModal();
+            CloseTextInputModal();
+            SelectTextBox(null);
             if (!string.IsNullOrEmpty(selectedTileId) &&
                 tilesById.TryGetValue(selectedTileId, out SandboxTileData sel) &&
                 !sel.IsLocked)
@@ -2130,14 +2968,100 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshToolbarActiveHighlights();
     }
 
+    private void OnTextToolClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (drawMode) SetDrawMode(false);
+        if (multiSelectMode) SetMultiSelectMode(false);
+        CloseSettingsPopover();
+        CloseLayoutsModal();
+        SelectTile(null);
+        OpenTextInputModal(existingTextBoxId: null);
+    }
+
+    private void OnToggleDrawModeClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        SetDrawMode(!drawMode);
+        if (drawMode)
+        {
+            ShowToast(drawEraserMode ? "Draw Mode ON • Tap or swipe strokes to erase" : "Draw Mode ON • Drag on table to draw", 1.8f);
+        }
+    }
+
+    private void SetDrawMode(bool enabled)
+    {
+        if (drawMode == enabled)
+        {
+            if (drawPaletteBarObj != null) drawPaletteBarObj.SetActive(drawMode);
+            if (tilesLayerCanvasGroup != null) tilesLayerCanvasGroup.blocksRaycasts = !drawMode;
+            if (textBoxesLayerCanvasGroup != null) textBoxesLayerCanvasGroup.blocksRaycasts = !drawMode;
+            RefreshToolbarActiveHighlights();
+            return;
+        }
+
+        drawMode = enabled;
+        if (enabled)
+        {
+            if (multiSelectMode) SetMultiSelectMode(false);
+            CloseSettingsPopover();
+            CloseLayoutsModal();
+            CloseTextInputModal();
+            SelectTile(null);
+            SelectTextBox(null);
+        }
+        else
+        {
+            CancelActiveStrokeDraft();
+            FinishPendingEraseSwipe();
+        }
+
+        if (tilesLayerCanvasGroup != null) tilesLayerCanvasGroup.blocksRaycasts = !drawMode;
+        if (textBoxesLayerCanvasGroup != null) textBoxesLayerCanvasGroup.blocksRaycasts = !drawMode;
+
+        if (drawPaletteBarObj != null)
+        {
+            drawPaletteBarObj.SetActive(drawMode);
+            if (drawMode)
+            {
+                PositionDrawPaletteBar();
+                SyncDrawPaletteUI();
+                drawPaletteBarObj.transform.SetAsLastSibling();
+                if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
+            }
+        }
+
+        PositionToastBanner();
+        RefreshToolbarActiveHighlights();
+    }
+
     private void OnToggleMagnetSnapClicked()
     {
         RoatanSoundFX.Instance?.PlayTap();
         config.MagnetSnapEnabled = !config.MagnetSnapEnabled;
         SandboxTableConfig.SaveMagnetSnapPref(config.MagnetSnapEnabled);
         if (!config.MagnetSnapEnabled) HideSnapPreview();
+        SyncSnapMatchSubPillUI();
+        PositionDrawPaletteBar();
+        PositionToastBanner();
         RefreshToolbarActiveHighlights();
-        ShowToast(config.MagnetSnapEnabled ? "Magnet Snap ON" : "Magnet Snap OFF", 1.5f);
+        string msg = config.MagnetSnapEnabled
+            ? (config.MagnetAutoMatchPips ? "Magnet Snap ON • Match Pips: ON" : "Magnet Snap ON • Free Orientation")
+            : "Magnet Snap OFF";
+        ShowToast(msg, 1.8f);
+    }
+
+    private void OnToggleMagnetAutoMatchClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        config.MagnetAutoMatchPips = !config.MagnetAutoMatchPips;
+        SandboxTableConfig.SaveMagnetAutoMatchPipsPref(config.MagnetAutoMatchPips);
+        SyncSnapMatchSubPillUI();
+        ShowToast(
+            config.MagnetAutoMatchPips
+                ? "Auto-Match Pips ON • Equal pips auto-align"
+                : "Auto-Match Pips OFF • Free orientation snap",
+            1.8f);
     }
 
     private void OnToggleGhostHudClicked()
@@ -2157,6 +3081,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         SandboxTableConfig.SaveShowMetricsHudPref(config.ShowMetricsHud);
         SyncSettingsPopoverUI();
         UpdateMetricsHud(force: true);
+        PositionDrawPaletteBar();
+        PositionToastBanner();
     }
 
     private void ToggleSettingsPopover()
@@ -2168,7 +3094,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (willOpen)
         {
             CloseLayoutsModal();
+            CloseTextInputModal();
             SelectTile(null);
+            SelectTextBox(null);
             settingsPopoverObj.transform.SetAsLastSibling();
             SyncSettingsPopoverUI();
         }
@@ -2194,10 +3122,12 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     private void OnClearTableClicked()
     {
-        if (tilesById.Count == 0) return;
+        if (tilesById.Count == 0 && textBoxesById.Count == 0 && drawStrokesById.Count == 0) return;
         RoatanSoundFX.Instance?.PlayTap();
-        List<SandboxTileData> snapshot = new List<SandboxTileData>(tilesById.Values);
-        commandStack.ExecuteCommand(new ClearTableCommand(this, snapshot));
+        List<SandboxTileData> tileSnapshot = new List<SandboxTileData>(tilesById.Values);
+        List<SandboxTextBoxData> textSnapshot = new List<SandboxTextBoxData>(textBoxesById.Values);
+        List<SandboxDrawStrokeData> strokeSnapshot = new List<SandboxDrawStrokeData>(drawStrokesById.Values);
+        commandStack.ExecuteCommand(new ClearTableCommand(this, tileSnapshot, textSnapshot, strokeSnapshot));
     }
 
     private void OnToggleIconLabelsClicked()
@@ -2280,6 +3210,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             trayCollapseChevronLabel.text = trayExpanded ? "▼" : "▲";
         }
         PositionTileInspector();
+        PositionTextBoxInspector();
         PositionGroupActionBar();
         RecenterCamera(playSound: false, immediate: false);
     }
@@ -2317,6 +3248,16 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
         RoatanSoundFX.Instance?.PlayTap();
         commandStack.ExecuteCommand(new FlipTileCommand(this, tile.Id, tile.IsFaceDown, !tile.IsFaceDown));
+    }
+
+    private void OnInspectorQuickFlip180Clicked()
+    {
+        if (!TryGetSelectedTile(out SandboxTileData tile) || tile.IsLocked) return;
+        float oldAngle = tile.AngleDegrees;
+        float newAngle = NormalizeSnapAngle(oldAngle + 180f);
+        RoatanGameSettings.TriggerHapticFeedback(heavy: false);
+        RoatanSoundFX.Instance?.PlayPipTick();
+        commandStack.ExecuteCommand(new RotateTileCommand(this, tile.Id, oldAngle, newAngle));
     }
 
     private void OnInspectorDuplicateClicked()
@@ -2821,18 +3762,79 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     // ==================== SMART DOMINO MAGNET SNAPPING ====================
 
+    private static float NormalizeSnapAngle(float degrees)
+    {
+        float a = SandboxTileData.NormalizeAngle(degrees);
+        return a >= 359.99f ? 0f : a;
+    }
+
+    private static float PickClosestAxisAngle(float referenceAngle, float primaryAngle, float oppositeAngle)
+    {
+        float diffPrimary = Mathf.Abs(Mathf.DeltaAngle(referenceAngle, primaryAngle));
+        float diffOpposite = Mathf.Abs(Mathf.DeltaAngle(referenceAngle, oppositeAngle));
+        return diffPrimary <= diffOpposite + 0.01f ? primaryAngle : oppositeAngle;
+    }
+
+    /// <summary>
+    /// Computes the snapped tile rotation along a snap axis.
+    /// - When <see cref="SandboxTableConfig.MagnetAutoMatchPips"/> is ON and the dragged tile shares a pip
+    ///   with the target attachment face, automatically orients the matching pip flush against that face.
+    /// - When OFF (Free Orientation) or when the tiles share no matching pip, aligns cleanly to the snap axis
+    ///   while preserving whichever 180-degree facing is closest to the user's current rotation.
+    /// </summary>
+    private float ResolveSnapOrientation(
+        SandboxTileData dragged,
+        SandboxTileData other,
+        bool hasTargetPip,
+        int targetPip,
+        float angleWherePipATouches,
+        float angleWherePipBTouches,
+        float defaultFreeAngle,
+        out bool pipMatched)
+    {
+        float normA = NormalizeSnapAngle(angleWherePipATouches);
+        float normB = NormalizeSnapAngle(angleWherePipBTouches);
+        float normDefault = NormalizeSnapAngle(defaultFreeAngle);
+
+        bool draggedIsDouble = dragged.PipA == dragged.PipB;
+        bool pipsVisible = !dragged.IsFaceDown && !other.IsFaceDown;
+
+        if (draggedIsDouble)
+        {
+            pipMatched = hasTargetPip && pipsVisible && dragged.PipA == targetPip;
+            float oppDefault = NormalizeSnapAngle(normDefault + 180f);
+            return PickClosestAxisAngle(dragged.AngleDegrees, normDefault, oppDefault);
+        }
+
+        bool aMatches = hasTargetPip && pipsVisible && dragged.PipA == targetPip;
+        bool bMatches = hasTargetPip && pipsVisible && dragged.PipB == targetPip;
+        pipMatched = aMatches || bMatches;
+
+        if (config.MagnetAutoMatchPips && pipMatched)
+        {
+            return aMatches ? normA : normB;
+        }
+
+        float oppFree = NormalizeSnapAngle(normDefault + 180f);
+        return PickClosestAxisAngle(dragged.AngleDegrees, normDefault, oppFree);
+    }
+
     private bool TryFindMagnetSnapPose(
         SandboxTileData dragged,
         Vector2 rawPos,
         out Vector2 snapPos,
         out float snapAngle,
-        out string snapKey)
+        out string snapKey,
+        out bool pipMatched)
     {
         snapPos = rawPos;
-        snapAngle = dragged != null ? dragged.AngleDegrees : 0f;
+        snapAngle = dragged != null ? NormalizeSnapAngle(dragged.AngleDegrees) : 0f;
         snapKey = null;
+        pipMatched = false;
 
-        if (!config.MagnetSnapEnabled || dragged == null || tilesById.Count < 2) return false;
+        if (!config.MagnetSnapEnabled || dragged == null || tilesById.Count == 0) return false;
+        bool draggedIsPlaced = !string.IsNullOrEmpty(dragged.Id) && tilesById.ContainsKey(dragged.Id);
+        if (draggedIsPlaced && tilesById.Count < 2) return false;
 
         float gScale = config.GlobalTileScale;
         float dW = BaseTileW * dragged.Scale * gScale;
@@ -2846,35 +3848,63 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         foreach (SandboxTileData other in tilesById.Values)
         {
-            if (other.Id == dragged.Id) continue;
+            if (draggedIsPlaced && other.Id == dragged.Id) continue;
 
             float oW = BaseTileW * other.Scale * gScale;
             float oH = BaseTileH * other.Scale * gScale;
             bool otherIsDouble = other.PipA == other.PipB;
 
             float rad = other.AngleDegrees * Mathf.Deg2Rad;
+            // In local tile space, +Y (up) holds PipA and -Y (-up) holds PipB; rotation is Euler(0, 0, -AngleDegrees).
             Vector2 up = new Vector2(Mathf.Sin(rad), Mathf.Cos(rad));
             Vector2 right = new Vector2(Mathf.Cos(rad), -Mathf.Sin(rad));
 
-            // 1. Top & Bottom open ends along longitudinal axis
+            // 1. Top (+up, exposes other.PipA) & Bottom (-up, exposes other.PipB) open ends along longitudinal axis
             float endDist = oH * 0.5f + (draggedIsDouble ? dW : dH) * 0.5f + gap;
-            float endAngle = draggedIsDouble
-                ? SandboxTileData.NormalizeAngle(other.AngleDegrees + 90f)
-                : SandboxTileData.NormalizeAngle(other.AngleDegrees);
+            float endDefaultFreeAngle = draggedIsDouble ? other.AngleDegrees + 90f : other.AngleDegrees;
 
-            EvaluateSnapCandidate(rawPos, other.Position + up * endDist, endAngle, other.Id + "_U", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
-            EvaluateSnapCandidate(rawPos, other.Position - up * endDist, endAngle, other.Id + "_D", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
+            float upAngle = ResolveSnapOrientation(
+                dragged, other,
+                hasTargetPip: true, targetPip: other.PipA,
+                angleWherePipATouches: other.AngleDegrees + 180f,
+                angleWherePipBTouches: other.AngleDegrees,
+                defaultFreeAngle: endDefaultFreeAngle,
+                out bool upMatched);
+            EvaluateSnapCandidate(rawPos, other.Position + up * endDist, upAngle, other.Id + "_U", upMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
 
-            // 2. Perpendicular center snap on Left & Right sides (classic double-tile junction or perpendicular join)
+            float downAngle = ResolveSnapOrientation(
+                dragged, other,
+                hasTargetPip: true, targetPip: other.PipB,
+                angleWherePipATouches: other.AngleDegrees,
+                angleWherePipBTouches: other.AngleDegrees + 180f,
+                defaultFreeAngle: endDefaultFreeAngle,
+                out bool downMatched);
+            EvaluateSnapCandidate(rawPos, other.Position - up * endDist, downAngle, other.Id + "_D", downMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
+
+            // 2. Perpendicular center snap on Right (+right) & Left (-right) sides (classic double-tile junction or perpendicular join)
             if (otherIsDouble || draggedIsDouble)
             {
                 float sideDist = oW * 0.5f + (draggedIsDouble ? dW : dH) * 0.5f + gap;
-                float sideAngle = draggedIsDouble
-                    ? SandboxTileData.NormalizeAngle(other.AngleDegrees)
-                    : SandboxTileData.NormalizeAngle(other.AngleDegrees + 90f);
+                float rightDefaultFree = draggedIsDouble ? other.AngleDegrees : other.AngleDegrees + 90f;
+                float leftDefaultFree = draggedIsDouble ? other.AngleDegrees : other.AngleDegrees + 270f;
 
-                EvaluateSnapCandidate(rawPos, other.Position + right * sideDist, sideAngle, other.Id + "_R", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
-                EvaluateSnapCandidate(rawPos, other.Position - right * sideDist, sideAngle, other.Id + "_L", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
+                float rightAngle = ResolveSnapOrientation(
+                    dragged, other,
+                    hasTargetPip: otherIsDouble, targetPip: other.PipA,
+                    angleWherePipATouches: other.AngleDegrees + 270f,
+                    angleWherePipBTouches: other.AngleDegrees + 90f,
+                    defaultFreeAngle: rightDefaultFree,
+                    out bool rightMatched);
+                EvaluateSnapCandidate(rawPos, other.Position + right * sideDist, rightAngle, other.Id + "_R", rightMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
+
+                float leftAngle = ResolveSnapOrientation(
+                    dragged, other,
+                    hasTargetPip: otherIsDouble, targetPip: other.PipA,
+                    angleWherePipATouches: other.AngleDegrees + 90f,
+                    angleWherePipBTouches: other.AngleDegrees + 270f,
+                    defaultFreeAngle: leftDefaultFree,
+                    out bool leftMatched);
+                EvaluateSnapCandidate(rawPos, other.Position - right * sideDist, leftAngle, other.Id + "_L", leftMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
             }
             else
             {
@@ -2882,13 +3912,49 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 float perpDiff = Mathf.Abs(Mathf.DeltaAngle(dragged.AngleDegrees, other.AngleDegrees + 90f));
                 if (perpDiff <= 40f || Mathf.Abs(Mathf.DeltaAngle(dragged.AngleDegrees, other.AngleDegrees - 90f)) <= 40f)
                 {
-                    float turnAngle = SandboxTileData.NormalizeAngle(other.AngleDegrees + 90f);
+                    float turnDefaultFree = other.AngleDegrees + 90f;
                     float turnForward = oH * 0.5f + dW * 0.5f + gap;
                     float turnShift = (dH - oW) * 0.5f;
-                    EvaluateSnapCandidate(rawPos, other.Position + up * turnForward + right * turnShift, turnAngle, other.Id + "_UR", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
-                    EvaluateSnapCandidate(rawPos, other.Position + up * turnForward - right * turnShift, turnAngle, other.Id + "_UL", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
-                    EvaluateSnapCandidate(rawPos, other.Position - up * turnForward + right * turnShift, turnAngle, other.Id + "_DR", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
-                    EvaluateSnapCandidate(rawPos, other.Position - up * turnForward - right * turnShift, turnAngle, other.Id + "_DL", ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey);
+
+                    // _UR: dragged sits on +up (PipA) end shifted +right, so dragged's -right half touches other.PipA
+                    float urAngle = ResolveSnapOrientation(
+                        dragged, other,
+                        hasTargetPip: true, targetPip: other.PipA,
+                        angleWherePipATouches: other.AngleDegrees + 270f,
+                        angleWherePipBTouches: other.AngleDegrees + 90f,
+                        defaultFreeAngle: turnDefaultFree,
+                        out bool urMatched);
+                    EvaluateSnapCandidate(rawPos, other.Position + up * turnForward + right * turnShift, urAngle, other.Id + "_UR", urMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
+
+                    // _UL: dragged sits on +up (PipA) end shifted -right, so dragged's +right half touches other.PipA
+                    float ulAngle = ResolveSnapOrientation(
+                        dragged, other,
+                        hasTargetPip: true, targetPip: other.PipA,
+                        angleWherePipATouches: other.AngleDegrees + 90f,
+                        angleWherePipBTouches: other.AngleDegrees + 270f,
+                        defaultFreeAngle: turnDefaultFree,
+                        out bool ulMatched);
+                    EvaluateSnapCandidate(rawPos, other.Position + up * turnForward - right * turnShift, ulAngle, other.Id + "_UL", ulMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
+
+                    // _DR: dragged sits on -up (PipB) end shifted +right, so dragged's -right half touches other.PipB
+                    float drAngle = ResolveSnapOrientation(
+                        dragged, other,
+                        hasTargetPip: true, targetPip: other.PipB,
+                        angleWherePipATouches: other.AngleDegrees + 270f,
+                        angleWherePipBTouches: other.AngleDegrees + 90f,
+                        defaultFreeAngle: turnDefaultFree,
+                        out bool drMatched);
+                    EvaluateSnapCandidate(rawPos, other.Position - up * turnForward + right * turnShift, drAngle, other.Id + "_DR", drMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
+
+                    // _DL: dragged sits on -up (PipB) end shifted -right, so dragged's +right half touches other.PipB
+                    float dlAngle = ResolveSnapOrientation(
+                        dragged, other,
+                        hasTargetPip: true, targetPip: other.PipB,
+                        angleWherePipATouches: other.AngleDegrees + 90f,
+                        angleWherePipBTouches: other.AngleDegrees + 270f,
+                        defaultFreeAngle: turnDefaultFree,
+                        out bool dlMatched);
+                    EvaluateSnapCandidate(rawPos, other.Position - up * turnForward - right * turnShift, dlAngle, other.Id + "_DL", dlMatched, ref bestDistSq, ref found, ref snapPos, ref snapAngle, ref snapKey, ref pipMatched);
                 }
             }
         }
@@ -2901,11 +3967,13 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         Vector2 candidatePos,
         float candidateAngle,
         string candidateKey,
+        bool candidatePipMatched,
         ref float bestDistSq,
         ref bool found,
         ref Vector2 bestPos,
         ref float bestAngle,
-        ref string bestKey)
+        ref string bestKey,
+        ref bool bestPipMatched)
     {
         float dSq = (candidatePos - rawPos).sqrMagnitude;
         if (dSq < bestDistSq)
@@ -2913,14 +3981,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             bestDistSq = dSq;
             found = true;
             bestPos = candidatePos;
-            bestAngle = candidateAngle >= 359.99f ? 0f : candidateAngle;
+            bestAngle = NormalizeSnapAngle(candidateAngle);
             bestKey = candidateKey;
+            bestPipMatched = candidatePipMatched;
         }
     }
 
     private void UpdateSnapPreviewForDrag(SandboxTileData dragged, Vector2 rawPos)
     {
-        if (TryFindMagnetSnapPose(dragged, rawPos, out Vector2 sPos, out float sAngle, out string sKey))
+        if (TryFindMagnetSnapPose(dragged, rawPos, out Vector2 sPos, out float sAngle, out string sKey, out bool sPipMatched))
         {
             bool newlyLocked = !hasActiveSnapCandidate || sKey != activeSnapKey;
             hasActiveSnapCandidate = true;
@@ -2934,9 +4003,28 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 snapPreviewRect.sizeDelta = new Vector2(BaseTileW * effScale, BaseTileH * effScale);
                 snapPreviewRect.anchoredPosition = sPos;
                 snapPreviewRect.localRotation = Quaternion.Euler(0f, 0f, -sAngle);
+
+                if (snapPreviewFaceImg != null)
+                {
+                    snapPreviewFaceImg.sprite = dragged.IsFaceDown
+                        ? RoatanVisualAssets.DominoBackSprite
+                        : RoatanVisualAssets.GetDominoSprite(dragged.PipA, dragged.PipB);
+                }
+
+                // Bright gold when equal pips match (or in Free Orientation mode); soft cool slate when geometric-only snap with no matching pip
+                bool highlightGold = !config.MagnetAutoMatchPips || sPipMatched;
+                Color outlineCol = highlightGold ? GoldAccent : new Color(0.70f, 0.84f, 0.94f, 0.85f);
+                Color fillCol = highlightGold
+                    ? new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.22f)
+                    : new Color(0.55f, 0.72f, 0.86f, 0.14f);
+                if (snapPreviewOutlineImg != null) snapPreviewOutlineImg.color = outlineCol;
+                if (snapPreviewFillImg != null) snapPreviewFillImg.color = fillCol;
+
                 snapPreviewObj.SetActive(true);
                 snapPreviewObj.transform.SetAsLastSibling();
-                if (tileViewsById.TryGetValue(dragged.Id, out TileVisualRef draggedView) && draggedView.Root != null)
+                if (!string.IsNullOrEmpty(dragged.Id) &&
+                    tileViewsById.TryGetValue(dragged.Id, out TileVisualRef draggedView) &&
+                    draggedView.Root != null)
                 {
                     draggedView.Root.transform.SetAsLastSibling();
                 }
@@ -3142,7 +4230,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (config.Mode == SandboxTableMode.Dynamic) ReframeForDynamicMode(immediate: false);
     }
 
-    public void ApplyClearTable()
+    private void ClearTilesOnly()
     {
         foreach (TileVisualRef view in tileViewsById.Values)
         {
@@ -3153,9 +4241,40 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         multiSelectedIds.Clear();
         selectedTileId = null;
         spawnCascadeIndex = 0;
+    }
+
+    private void ClearTextBoxesOnly()
+    {
+        foreach (TextBoxVisualRef view in textBoxViewsById.Values)
+        {
+            if (view.Root != null) Destroy(view.Root);
+        }
+        textBoxViewsById.Clear();
+        textBoxesById.Clear();
+        selectedTextBoxId = null;
+        textBoxCascadeIndex = 0;
+    }
+
+    private void ClearDrawStrokesOnly()
+    {
+        CancelActiveStrokeDraft();
+        foreach (DrawStrokeVisualRef view in drawStrokeViewsById.Values)
+        {
+            if (view.Root != null) Destroy(view.Root);
+        }
+        drawStrokeViewsById.Clear();
+        drawStrokesById.Clear();
+    }
+
+    public void ApplyClearTable()
+    {
+        ClearTilesOnly();
+        ClearTextBoxesOnly();
+        ClearDrawStrokesOnly();
         RefreshSelectionOverlays();
         RefreshTrayAvailability();
         RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
         UpdateMetricsHud(force: true);
 
         if (config.Mode == SandboxTableMode.Dynamic) ReframeForDynamicMode(immediate: false);
@@ -3163,7 +4282,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     public void ApplyRestoreTiles(List<SandboxTileData> tiles)
     {
-        ApplyClearTable();
+        ClearTilesOnly();
         if (tiles != null)
         {
             for (int i = 0; i < tiles.Count; i++)
@@ -3176,11 +4295,190 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             }
             SortTileSiblingsByZOrder();
         }
+        RefreshSelectionOverlays();
         RefreshTrayAvailability();
         RefreshClearButtonVisuals();
         UpdateMetricsHud(force: true);
 
         if (config.Mode == SandboxTableMode.Dynamic) ReframeForDynamicMode(immediate: false);
+    }
+
+    public void ApplyRestoreAll(
+        List<SandboxTileData> tiles,
+        List<SandboxTextBoxData> textBoxes,
+        List<SandboxDrawStrokeData> drawStrokes)
+    {
+        ClearTilesOnly();
+        ClearTextBoxesOnly();
+        ClearDrawStrokesOnly();
+
+        if (tiles != null)
+        {
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                if (tiles[i] == null) continue;
+                SandboxTileData copy = tiles[i].Clone();
+                tilesById[copy.Id] = copy;
+                if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+                CreateOrUpdateTileVisual(copy);
+            }
+            SortTileSiblingsByZOrder();
+        }
+
+        if (textBoxes != null)
+        {
+            for (int i = 0; i < textBoxes.Count; i++)
+            {
+                if (textBoxes[i] == null) continue;
+                SandboxTextBoxData copy = textBoxes[i].Clone();
+                textBoxesById[copy.Id] = copy;
+                if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+                CreateOrUpdateTextBoxVisual(copy);
+            }
+            SortTextBoxSiblingsByZOrder();
+        }
+
+        if (drawStrokes != null)
+        {
+            for (int i = 0; i < drawStrokes.Count; i++)
+            {
+                if (drawStrokes[i] == null) continue;
+                SandboxDrawStrokeData copy = drawStrokes[i].Clone();
+                drawStrokesById[copy.Id] = copy;
+                if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+                CreateOrUpdateDrawStrokeVisual(copy);
+            }
+            SortDrawStrokeSiblingsByZOrder();
+        }
+
+        RefreshSelectionOverlays();
+        RefreshTrayAvailability();
+        RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
+        UpdateMetricsHud(force: true);
+
+        if (config.Mode == SandboxTableMode.Dynamic) ReframeForDynamicMode(immediate: false);
+    }
+
+    public void ApplyAddTextBox(SandboxTextBoxData textBox)
+    {
+        if (textBox == null) return;
+        SandboxTextBoxData copy = textBox.Clone();
+        if (copy.ZOrder <= 0) copy.ZOrder = ++nextZOrder;
+        else if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+
+        textBoxesById[copy.Id] = copy;
+        CreateOrUpdateTextBoxVisual(copy);
+        SortTextBoxSiblingsByZOrder();
+        RefreshClearButtonVisuals();
+        RefreshSelectionOverlays();
+    }
+
+    public void ApplyRemoveTextBox(string textBoxId)
+    {
+        if (string.IsNullOrEmpty(textBoxId)) return;
+        textBoxesById.Remove(textBoxId);
+        if (textBoxViewsById.TryGetValue(textBoxId, out TextBoxVisualRef view))
+        {
+            if (view.Root != null) Destroy(view.Root);
+            textBoxViewsById.Remove(textBoxId);
+        }
+        if (selectedTextBoxId == textBoxId) selectedTextBoxId = null;
+
+        RefreshClearButtonVisuals();
+        RefreshSelectionOverlays();
+    }
+
+    public void ApplyUpdateTextBox(SandboxTextBoxData textBox)
+    {
+        if (textBox == null || string.IsNullOrEmpty(textBox.Id)) return;
+        SandboxTextBoxData copy = textBox.Clone();
+        if (copy.ZOrder <= 0) copy.ZOrder = ++nextZOrder;
+        else if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+
+        textBoxesById[copy.Id] = copy;
+        CreateOrUpdateTextBoxVisual(copy);
+        SortTextBoxSiblingsByZOrder();
+        RefreshSelectionOverlays();
+    }
+
+    public void ApplyMoveTextBox(string textBoxId, Vector2 position, int zOrder)
+    {
+        if (string.IsNullOrEmpty(textBoxId) || !textBoxesById.TryGetValue(textBoxId, out SandboxTextBoxData data)) return;
+        data.Position = position;
+        data.ZOrder = zOrder;
+        if (zOrder >= nextZOrder) nextZOrder = zOrder + 1;
+
+        CreateOrUpdateTextBoxVisual(data);
+        SortTextBoxSiblingsByZOrder();
+        if (selectedTextBoxId == textBoxId) RefreshTextBoxInspector();
+    }
+
+    public void ApplyAddDrawStroke(SandboxDrawStrokeData stroke)
+    {
+        if (stroke == null) return;
+        SandboxDrawStrokeData copy = stroke.Clone();
+        if (copy.ZOrder <= 0) copy.ZOrder = ++nextZOrder;
+        else if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+
+        drawStrokesById[copy.Id] = copy;
+        CreateOrUpdateDrawStrokeVisual(copy);
+        SortDrawStrokeSiblingsByZOrder();
+        RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
+    }
+
+    public void ApplyRemoveDrawStroke(string strokeId)
+    {
+        if (string.IsNullOrEmpty(strokeId)) return;
+        drawStrokesById.Remove(strokeId);
+        if (drawStrokeViewsById.TryGetValue(strokeId, out DrawStrokeVisualRef view))
+        {
+            if (view.Root != null) Destroy(view.Root);
+            drawStrokeViewsById.Remove(strokeId);
+        }
+        RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
+    }
+
+    public void ApplyBulkRemoveDrawStrokes(List<string> strokeIds)
+    {
+        if (strokeIds != null)
+        {
+            for (int i = 0; i < strokeIds.Count; i++)
+            {
+                string id = strokeIds[i];
+                if (string.IsNullOrEmpty(id)) continue;
+                drawStrokesById.Remove(id);
+                if (drawStrokeViewsById.TryGetValue(id, out DrawStrokeVisualRef view))
+                {
+                    if (view.Root != null) Destroy(view.Root);
+                    drawStrokeViewsById.Remove(id);
+                }
+            }
+        }
+        RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
+    }
+
+    public void ApplyBulkRestoreDrawStrokes(List<SandboxDrawStrokeData> strokes)
+    {
+        if (strokes != null)
+        {
+            for (int i = 0; i < strokes.Count; i++)
+            {
+                if (strokes[i] == null) continue;
+                SandboxDrawStrokeData copy = strokes[i].Clone();
+                if (copy.ZOrder <= 0) copy.ZOrder = ++nextZOrder;
+                else if (copy.ZOrder >= nextZOrder) nextZOrder = copy.ZOrder + 1;
+
+                drawStrokesById[copy.Id] = copy;
+                CreateOrUpdateDrawStrokeVisual(copy);
+            }
+            SortDrawStrokeSiblingsByZOrder();
+        }
+        RefreshClearButtonVisuals();
+        SyncDrawPaletteUI();
     }
 
     public void ApplyTableConfig(SandboxTableConfig newConfig)
@@ -3193,6 +4491,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         bool currentLabelPref = config.ShowIconLabels;
         float currentSnapPref = config.RotationSnapDegrees;
         bool currentMagnetPref = config.MagnetSnapEnabled;
+        bool currentAutoMatchPref = config.MagnetAutoMatchPips;
         bool currentGhostPref = config.ShowMatchHudGhost;
         bool currentMetricsPref = config.ShowMetricsHud;
 
@@ -3200,6 +4499,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         config.ShowIconLabels = currentLabelPref;
         config.RotationSnapDegrees = currentSnapPref;
         config.MagnetSnapEnabled = currentMagnetPref;
+        config.MagnetAutoMatchPips = currentAutoMatchPref;
         config.ShowMatchHudGhost = currentGhostPref;
         config.ShowMetricsHud = currentMetricsPref;
 
@@ -3360,6 +4660,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     {
         string prevId = selectedTileId;
         selectedTileId = (!string.IsNullOrEmpty(tileId) && tilesById.ContainsKey(tileId)) ? tileId : null;
+        if (!string.IsNullOrEmpty(selectedTileId))
+        {
+            selectedTextBoxId = null;
+        }
         if (selectedTileId != prevId)
         {
             activeInspectorSubPanel = InspectorSubPanel.None;
@@ -3376,6 +4680,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             selectedTileId = null;
         }
+        if (!string.IsNullOrEmpty(selectedTextBoxId) && !textBoxesById.ContainsKey(selectedTextBoxId))
+        {
+            selectedTextBoxId = null;
+        }
 
         foreach (KeyValuePair<string, TileVisualRef> kv in tileViewsById)
         {
@@ -3385,8 +4693,18 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             }
         }
 
+        foreach (KeyValuePair<string, TextBoxVisualRef> kv in textBoxViewsById)
+        {
+            if (textBoxesById.TryGetValue(kv.Key, out SandboxTextBoxData tb))
+            {
+                ApplyTextBoxSelectionStyle(kv.Value, tb, kv.Key == selectedTextBoxId);
+            }
+        }
+
         RefreshGroupActionBar();
         RefreshTileInspector();
+        RefreshTextBoxInspector();
+        RefreshToolbarActiveHighlights();
     }
 
     private void RefreshGroupActionBar()
@@ -3498,6 +4816,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         SetInspectorButtonEnabled(inspScaleBtnRef, !tile.IsLocked);
         SetInspectorButtonEnabled(inspFlipBtnRef, !tile.IsLocked);
         SetInspectorButtonEnabled(inspDeleteBtnRef, !tile.IsLocked);
+        if (inspQuickFlip180Btn != null) inspQuickFlip180Btn.interactable = !tile.IsLocked;
+        if (inspQuickFlip180Cg != null) inspQuickFlip180Cg.alpha = tile.IsLocked ? 0.30f : 1f;
 
         if (!tile.IsLocked)
         {
@@ -3608,7 +4928,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         Rect vp = tableViewport.rect;
         if (vp.width <= 10f || vp.height <= 10f) return;
 
-        float topBarH = (config.ShowIconLabels ? 112f : 84f) + 18f;
+        float topBarH = (config.ShowIconLabels ? 112f : 84f) + ((config.ShowMetricsHud || config.MagnetSnapEnabled) ? 62f : 18f);
         float bottomTrayH = (trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight) + 18f;
 
         float inspHalfW = tileInspectorRect.sizeDelta.x * 0.5f;
@@ -3633,6 +4953,862 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float clampedX = minX <= maxX ? Mathf.Clamp(tileVp.x, minX, maxX) : 0f;
         float clampedY = minY <= maxY ? Mathf.Clamp(desiredY, minY, maxY) : (minY + maxY) * 0.5f;
         tileInspectorRect.anchoredPosition = new Vector2(clampedX, clampedY);
+    }
+
+    // ==================== BOARD-SPACE TEXT BOXES & CONTEXTUAL INSPECTOR ====================
+
+    private bool TryGetSelectedTextBox(out SandboxTextBoxData data)
+    {
+        data = null;
+        return !string.IsNullOrEmpty(selectedTextBoxId) && textBoxesById.TryGetValue(selectedTextBoxId, out data);
+    }
+
+    private void SelectTextBox(string textBoxId)
+    {
+        selectedTextBoxId = (!string.IsNullOrEmpty(textBoxId) && textBoxesById.ContainsKey(textBoxId)) ? textBoxId : null;
+        if (!string.IsNullOrEmpty(selectedTextBoxId))
+        {
+            selectedTileId = null;
+            multiSelectedIds.Clear();
+            activeInspectorSubPanel = InspectorSubPanel.None;
+        }
+        RefreshSelectionOverlays();
+    }
+
+    private void OpenTextInputModal(string existingTextBoxId)
+    {
+        if (textInputModalObj == null || textInputModalField == null) return;
+        editingTextBoxId = existingTextBoxId;
+
+        if (!string.IsNullOrEmpty(existingTextBoxId) && textBoxesById.TryGetValue(existingTextBoxId, out SandboxTextBoxData existing))
+        {
+            activeTextColorHex = existing.ColorHex;
+            if (textInputModalTitle != null) textInputModalTitle.text = "EDIT TEXT BOX";
+            if (textInputModalConfirmLabel != null) textInputModalConfirmLabel.text = "Save";
+            textInputModalField.text = existing.Text ?? string.Empty;
+        }
+        else
+        {
+            if (textInputModalTitle != null) textInputModalTitle.text = "ADD TEXT BOX";
+            if (textInputModalConfirmLabel != null) textInputModalConfirmLabel.text = "Add Text";
+            textInputModalField.text = string.Empty;
+        }
+
+        SyncColorSwatches(modalTextColorSwatches, activeTextColorHex, showActive: true);
+        textInputModalObj.SetActive(true);
+        textInputModalObj.transform.SetAsLastSibling();
+        if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
+        textInputModalField.ActivateInputField();
+        textInputModalField.Select();
+        RefreshToolbarActiveHighlights();
+    }
+
+    private void CloseTextInputModal()
+    {
+        if (textInputModalObj != null && textInputModalObj.activeSelf)
+        {
+            if (textInputModalField != null) textInputModalField.DeactivateInputField();
+            textInputModalObj.SetActive(false);
+            editingTextBoxId = null;
+            RefreshToolbarActiveHighlights();
+        }
+    }
+
+    private void OnModalSelectTextColorClicked(string colorHex)
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        activeTextColorHex = SandboxAnnotationPalette.NormalizeHex(colorHex, SandboxAnnotationPalette.GoldHex);
+        SyncColorSwatches(modalTextColorSwatches, activeTextColorHex, showActive: true);
+    }
+
+    private void OnConfirmTextInputModalClicked()
+    {
+        string entered = textInputModalField != null ? textInputModalField.text.Trim() : string.Empty;
+        if (string.IsNullOrEmpty(entered))
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            ShowToast("Enter text for the box first", 1.6f);
+            return;
+        }
+
+        RoatanSoundFX.Instance?.PlayTilePlace();
+        string editId = editingTextBoxId;
+        CloseTextInputModal();
+
+        if (!string.IsNullOrEmpty(editId) && textBoxesById.TryGetValue(editId, out SandboxTextBoxData existing))
+        {
+            SandboxTextBoxData before = existing.Clone();
+            SandboxTextBoxData after = existing.Clone();
+            after.Text = entered;
+            after.ColorHex = activeTextColorHex;
+            if (!before.ValueEquals(after))
+            {
+                commandStack.ExecuteCommand(new EditTextBoxCommand(this, before, after, "Edit Text Box"));
+            }
+            SelectTextBox(editId);
+        }
+        else
+        {
+            Vector2 centerBoardPos = GetViewportCenterInBoardSpace();
+            Vector2 spawnPos = FindNonOverlappingTextBoxPosition(centerBoardPos);
+            if (config.MagnetSnapEnabled)
+            {
+                spawnPos = SnapBoardPositionToGrid(spawnPos);
+            }
+
+            SandboxTextBoxData newBox = new SandboxTextBoxData(
+                id: Guid.NewGuid().ToString("N"),
+                text: entered,
+                position: spawnPos,
+                fontSize: SandboxTextBoxData.DefaultFontSize,
+                colorHex: activeTextColorHex,
+                showBackgroundPill: true,
+                zOrder: ++nextZOrder);
+
+            commandStack.ExecuteCommand(new AddTextBoxCommand(this, newBox, "Add Text Box"));
+            SelectTextBox(newBox.Id);
+        }
+    }
+
+    private Vector2 FindNonOverlappingTextBoxPosition(Vector2 basePos)
+    {
+        bool occupied = false;
+        foreach (SandboxTextBoxData tb in textBoxesById.Values)
+        {
+            if (Vector2.Distance(tb.Position, basePos) < 34f)
+            {
+                occupied = true;
+                break;
+            }
+        }
+        if (!occupied)
+        {
+            textBoxCascadeIndex = 0;
+            return basePos;
+        }
+
+        textBoxCascadeIndex++;
+        float offset = 42f * ((textBoxCascadeIndex % 5) + 1);
+        return basePos + new Vector2(offset * 0.65f, -offset);
+    }
+
+    private static Vector2 SnapBoardPositionToGrid(Vector2 boardPos)
+    {
+        float gridStep = BaseTileW * 0.5f; // Half-tile grid alignment (31 board units)
+        return new Vector2(
+            Mathf.Round(boardPos.x / gridStep) * gridStep,
+            Mathf.Round(boardPos.y / gridStep) * gridStep);
+    }
+
+    private void CreateOrUpdateTextBoxVisual(SandboxTextBoxData data)
+    {
+        if (textBoxesLayer == null || data == null) return;
+
+        if (!textBoxViewsById.TryGetValue(data.Id, out TextBoxVisualRef view) || view.Root == null)
+        {
+            GameObject boxObj = new GameObject($"SandboxTextBox_{data.Id.Substring(0, Math.Min(6, data.Id.Length))}");
+            boxObj.transform.SetParent(textBoxesLayer, false);
+            RectTransform rt = boxObj.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+
+            Image pillBg = boxObj.AddComponent<Image>();
+            pillBg.sprite = RoatanVisualAssets.RoundedCardSprite;
+            pillBg.type = Image.Type.Sliced;
+            pillBg.color = new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.86f);
+            pillBg.raycastTarget = true;
+
+            Image pillBorder = CreateOutline(boxObj.transform, SubtleGoldBorder);
+            pillBorder.raycastTarget = false;
+
+            TMP_Text lbl = CreateText(boxObj.transform, "Text", "", Mathf.RoundToInt(data.FontSize), FontStyles.Bold, data.GetColor(), Vector2.zero, Vector2.zero);
+            RectTransform lblRt = lbl.GetComponent<RectTransform>();
+            lblRt.anchorMin = Vector2.zero;
+            lblRt.anchorMax = Vector2.one;
+            lblRt.offsetMin = new Vector2(18f, 10f);
+            lblRt.offsetMax = new Vector2(-18f, -10f);
+            lbl.alignment = TextAlignmentOptions.Center;
+            lbl.enableWordWrapping = true;
+            lbl.raycastTarget = false;
+
+            SandboxTextBoxInputHandler input = boxObj.AddComponent<SandboxTextBoxInputHandler>();
+            input.Bind(this, data.Id);
+
+            view = new TextBoxVisualRef
+            {
+                Id = data.Id,
+                Root = boxObj,
+                Rect = rt,
+                PillBg = pillBg,
+                PillBorder = pillBorder,
+                Label = lbl,
+                InputHandler = input
+            };
+            textBoxViewsById[data.Id] = view;
+        }
+
+        string displayText = string.IsNullOrEmpty(data.Text) ? "Text" : data.Text;
+        view.Label.text = displayText;
+        view.Label.fontSize = data.FontSize;
+        view.Label.color = data.GetColor();
+
+        const float maxTextWidth = 540f;
+        Vector2 preferred = view.Label.GetPreferredValues(displayText, maxTextWidth, 0f);
+        float boxW = Mathf.Clamp(preferred.x + 38f, 96f, maxTextWidth + 38f);
+        float boxH = Mathf.Max(data.FontSize + 24f, preferred.y + 22f);
+
+        view.Rect.sizeDelta = new Vector2(boxW, boxH);
+        view.Rect.anchoredPosition = data.Position;
+        view.Rect.localScale = Vector3.one;
+
+        ApplyTextBoxSelectionStyle(view, data, data.Id == selectedTextBoxId);
+    }
+
+    private static void ApplyTextBoxSelectionStyle(TextBoxVisualRef view, SandboxTextBoxData data, bool isSelected)
+    {
+        if (view == null || data == null) return;
+        if (view.PillBg != null)
+        {
+            view.PillBg.color = data.ShowBackgroundPill
+                ? new Color(NavyBg.r, NavyBg.g, NavyBg.b, 0.86f)
+                : new Color(0f, 0f, 0f, 0.001f); // Transparent but keeps tap/drag hit area active
+        }
+        if (view.PillBorder != null)
+        {
+            if (isSelected)
+            {
+                view.PillBorder.gameObject.SetActive(true);
+                view.PillBorder.color = GoldAccent;
+            }
+            else if (data.ShowBackgroundPill)
+            {
+                view.PillBorder.gameObject.SetActive(true);
+                view.PillBorder.color = SubtleGoldBorder;
+            }
+            else
+            {
+                view.PillBorder.gameObject.SetActive(false);
+            }
+        }
+    }
+
+    private void SortTextBoxSiblingsByZOrder()
+    {
+        List<SandboxTextBoxData> sorted = new List<SandboxTextBoxData>(textBoxesById.Values);
+        sorted.Sort((a, b) => a.ZOrder.CompareTo(b.ZOrder));
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            if (textBoxViewsById.TryGetValue(sorted[i].Id, out TextBoxVisualRef view) && view.Root != null)
+            {
+                view.Root.transform.SetSiblingIndex(i);
+            }
+        }
+    }
+
+    private void RefreshTextBoxInspector()
+    {
+        if (textBoxInspectorObj == null) return;
+
+        SandboxTextBoxData tb = null;
+        bool show = !isDraggingTextBox && !isDraggingTile && !drawMode && TryGetSelectedTextBox(out tb);
+        textBoxInspectorObj.SetActive(show);
+        if (!show || tb == null) return;
+
+        if (textInspectorHeaderLabel != null)
+        {
+            string pillTag = tb.ShowBackgroundPill ? "PILL ON" : "FLOATING";
+            textInspectorHeaderLabel.text = $"TEXT BOX  •  {Mathf.RoundToInt(tb.FontSize)}pt  •  {pillTag}";
+        }
+        if (textInspSizeValueLabel != null)
+        {
+            textInspSizeValueLabel.text = $"{Mathf.RoundToInt(tb.FontSize)}pt";
+        }
+
+        ApplyButtonListLabelMode(textInspectorButtons, config.ShowIconLabels, 30f, 26f, 12f);
+        ApplyToggleHighlight(textInspPillBtnRef, tb.ShowBackgroundPill);
+        SyncColorSwatches(textInspColorSwatches, tb.ColorHex, showActive: true);
+
+        float rowH = config.ShowIconLabels ? 86f : 68f;
+        if (textInspectorActionRowRect != null) textInspectorActionRowRect.sizeDelta = new Vector2(-20f, rowH);
+        float totalH = 52f + rowH + 80f;
+        textBoxInspectorRect.sizeDelta = new Vector2(760f, totalH);
+
+        textBoxInspectorObj.transform.SetAsLastSibling();
+        if (toastObj != null && toastObj.activeSelf) toastObj.transform.SetAsLastSibling();
+        PositionTextBoxInspector();
+    }
+
+    private void PositionTextBoxInspector()
+    {
+        if (textBoxInspectorObj == null || !textBoxInspectorObj.activeSelf || tableViewport == null) return;
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+
+        Rect vp = tableViewport.rect;
+        if (vp.width <= 10f || vp.height <= 10f) return;
+
+        float topBarH = (config.ShowIconLabels ? 112f : 84f) + ((config.ShowMetricsHud || config.MagnetSnapEnabled) ? 62f : 18f);
+        float bottomTrayH = (trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight) + 18f;
+
+        float inspHalfW = textBoxInspectorRect.sizeDelta.x * 0.5f;
+        float inspHalfH = textBoxInspectorRect.sizeDelta.y * 0.5f;
+
+        float minX = vp.xMin + 12f + inspHalfW;
+        float maxX = vp.xMax - 12f - inspHalfW;
+        float minY = vp.yMin + bottomTrayH + inspHalfH;
+        float maxY = vp.yMax - topBarH - inspHalfH;
+
+        Vector2 boxVp = currentPan + tb.Position * currentZoom;
+        float boxHalfH = 44f;
+        if (textBoxViewsById.TryGetValue(tb.Id, out TextBoxVisualRef view) && view.Rect != null)
+        {
+            boxHalfH = (view.Rect.sizeDelta.y * 0.5f) * currentZoom + 22f;
+        }
+
+        float aboveY = boxVp.y + boxHalfH + inspHalfH;
+        float belowY = boxVp.y - boxHalfH - inspHalfH;
+
+        float desiredY;
+        if (aboveY <= maxY) desiredY = aboveY;
+        else if (belowY >= minY) desiredY = belowY;
+        else desiredY = (maxY - boxVp.y) >= (boxVp.y - minY) ? maxY : minY;
+
+        float clampedX = minX <= maxX ? Mathf.Clamp(boxVp.x, minX, maxX) : 0f;
+        float clampedY = minY <= maxY ? Mathf.Clamp(desiredY, minY, maxY) : (minY + maxY) * 0.5f;
+        textBoxInspectorRect.anchoredPosition = new Vector2(clampedX, clampedY);
+    }
+
+    private void OnTextInspectorEditClicked()
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        OpenTextInputModal(tb.Id);
+    }
+
+    private void OnTextInspectorAdjustSizeClicked(float delta)
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        float nextSize = Mathf.Clamp(tb.FontSize + delta, SandboxTextBoxData.MinFontSize, SandboxTextBoxData.MaxFontSize);
+        if (Mathf.Approximately(nextSize, tb.FontSize)) return;
+
+        RoatanSoundFX.Instance?.PlayPipTick();
+        SandboxTextBoxData before = tb.Clone();
+        SandboxTextBoxData after = tb.Clone();
+        after.FontSize = nextSize;
+        commandStack.ExecuteCommand(new EditTextBoxCommand(this, before, after, $"Resize Text ({Mathf.RoundToInt(nextSize)}pt)"));
+    }
+
+    private void OnTextInspectorTogglePillClicked()
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        SandboxTextBoxData before = tb.Clone();
+        SandboxTextBoxData after = tb.Clone();
+        after.ShowBackgroundPill = !tb.ShowBackgroundPill;
+        commandStack.ExecuteCommand(new EditTextBoxCommand(this, before, after, after.ShowBackgroundPill ? "Enable Text Pill" : "Disable Text Pill"));
+    }
+
+    private void OnTextInspectorColorClicked(string colorHex)
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        string normalized = SandboxAnnotationPalette.NormalizeHex(colorHex, SandboxAnnotationPalette.GoldHex);
+        if (string.Equals(tb.ColorHex, normalized, StringComparison.OrdinalIgnoreCase)) return;
+
+        RoatanSoundFX.Instance?.PlayTap();
+        activeTextColorHex = normalized;
+        SandboxTextBoxData before = tb.Clone();
+        SandboxTextBoxData after = tb.Clone();
+        after.ColorHex = normalized;
+        commandStack.ExecuteCommand(new EditTextBoxCommand(this, before, after, "Change Text Color"));
+    }
+
+    private void OnTextInspectorDuplicateClicked()
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        RoatanSoundFX.Instance?.PlayTilePlace();
+
+        SandboxTextBoxData clone = tb.Clone();
+        clone.Id = Guid.NewGuid().ToString("N");
+        clone.Position = tb.Position + new Vector2(36f, -36f);
+        clone.ZOrder = ++nextZOrder;
+
+        commandStack.ExecuteCommand(new AddTextBoxCommand(this, clone, "Duplicate Text Box"));
+        SelectTextBox(clone.Id);
+    }
+
+    private void OnTextInspectorDeleteClicked()
+    {
+        if (!TryGetSelectedTextBox(out SandboxTextBoxData tb)) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        commandStack.ExecuteCommand(new DeleteTextBoxCommand(this, tb));
+    }
+
+    internal void OnTextBoxTapped(string textBoxId)
+    {
+        if (drawMode) return;
+        CloseSettingsPopover();
+        RoatanSoundFX.Instance?.PlayTap();
+        SelectTextBox(selectedTextBoxId == textBoxId ? null : textBoxId);
+    }
+
+    internal void OnTextBoxDoubleTapped(string textBoxId)
+    {
+        if (drawMode) return;
+        CloseSettingsPopover();
+        RoatanSoundFX.Instance?.PlayTap();
+        SelectTextBox(textBoxId);
+        OpenTextInputModal(textBoxId);
+    }
+
+    internal bool BeginTextBoxDrag(string textBoxId, PointerEventData eventData, out Vector2 startPos, out Vector2 pointerStartBoardPos, out int startZ, out int dragZ)
+    {
+        startPos = Vector2.zero;
+        pointerStartBoardPos = Vector2.zero;
+        startZ = 0;
+        dragZ = 0;
+
+        if (drawMode || !textBoxesById.TryGetValue(textBoxId, out SandboxTextBoxData data)) return false;
+        CloseSettingsPopover();
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out pointerStartBoardPos))
+        {
+            return false;
+        }
+
+        isDraggingTextBox = true;
+        startPos = data.Position;
+        startZ = data.ZOrder;
+        dragZ = ++nextZOrder;
+
+        SelectTextBox(textBoxId);
+        if (textBoxViewsById.TryGetValue(textBoxId, out TextBoxVisualRef view) && view.Root != null)
+        {
+            view.Root.transform.SetAsLastSibling();
+            view.Rect.localScale = Vector3.one * 1.04f;
+        }
+        return true;
+    }
+
+    internal void UpdateTextBoxDrag(string textBoxId, Vector2 startBoxPos, Vector2 pointerStartBoardPos, PointerEventData eventData)
+    {
+        if (!isDraggingTextBox) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 currentBoardPt))
+        {
+            return;
+        }
+
+        if (!textBoxViewsById.TryGetValue(textBoxId, out TextBoxVisualRef view) || view.Rect == null) return;
+        Vector2 candidatePos = startBoxPos + (currentBoardPt - pointerStartBoardPos);
+        if (config.MagnetSnapEnabled)
+        {
+            candidatePos = SnapBoardPositionToGrid(candidatePos);
+        }
+        view.Rect.anchoredPosition = candidatePos;
+    }
+
+    internal void EndTextBoxDrag(string textBoxId, Vector2 startBoxPos, int startZ, int dragZ)
+    {
+        if (!isDraggingTextBox) return;
+        isDraggingTextBox = false;
+
+        if (!textBoxesById.TryGetValue(textBoxId, out SandboxTextBoxData _))
+        {
+            RefreshSelectionOverlays();
+            return;
+        }
+        if (!textBoxViewsById.TryGetValue(textBoxId, out TextBoxVisualRef view) || view.Rect == null)
+        {
+            RefreshSelectionOverlays();
+            return;
+        }
+
+        view.Rect.localScale = Vector3.one;
+        Vector2 endPos = view.Rect.anchoredPosition;
+        if ((endPos - startBoxPos).sqrMagnitude > 0.25f)
+        {
+            RoatanSoundFX.Instance?.PlayTilePlace();
+            commandStack.ExecuteCommand(new MoveTextBoxCommand(this, textBoxId, startBoxPos, startZ, endPos, dragZ));
+        }
+        else
+        {
+            view.Rect.anchoredPosition = startBoxPos;
+            SortTextBoxSiblingsByZOrder();
+        }
+
+        RefreshSelectionOverlays();
+    }
+
+    // ==================== FREEHAND PEN/PENCIL DRAW MODE & PALETTE ====================
+
+    internal bool IsDrawModeActive => drawMode;
+
+    private void PositionDrawPaletteBar()
+    {
+        if (drawPaletteBarRect == null) return;
+        float barH = config.ShowIconLabels ? 110f : 84f;
+        bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
+        float topY = hasSubRow ? -(barH + 64f) : -(barH + 14f);
+        drawPaletteBarRect.anchoredPosition = new Vector2(0f, topY);
+    }
+
+    private void PositionToastBanner()
+    {
+        if (toastObj == null) return;
+        RectTransform rt = toastObj.GetComponent<RectTransform>();
+        if (rt == null) return;
+        float barH = config.ShowIconLabels ? 110f : 84f;
+        bool hasSubRow = config.ShowMetricsHud || config.MagnetSnapEnabled;
+        float y = barH + (hasSubRow ? 64f : 16f);
+        if (drawMode) y += 154f;
+        rt.anchoredPosition = new Vector2(0f, -y);
+    }
+
+    private void SyncDrawPaletteUI()
+    {
+        SyncColorSwatches(drawColorSwatches, activeDrawColorHex, showActive: !drawEraserMode);
+
+        Color activeCol = SandboxAnnotationPalette.ParseHex(activeDrawColorHex, GoldAccent);
+        bool isVeryDark = (activeCol.r * 0.299f + activeCol.g * 0.587f + activeCol.b * 0.114f) < 0.22f;
+
+        for (int i = 0; i < drawWeightPresets.Count; i++)
+        {
+            StrokePresetButtonRef p = drawWeightPresets[i];
+            bool active = !drawEraserMode && Mathf.Abs(p.Thickness - activeDrawThickness) < 0.6f;
+            if (p.Background != null) p.Background.color = active ? ActiveGoldFill : NavyButtonFill;
+            if (p.Outline != null) p.Outline.color = active ? GoldAccent : SubtleGoldBorder;
+            if (p.Label != null) p.Label.color = active ? GoldAccent : Color.white;
+            if (p.DotImg != null) p.DotImg.color = active ? GoldAccent : Color.white;
+        }
+
+        if (drawPreviewDotRect != null)
+        {
+            float previewDia = Mathf.Clamp(activeDrawThickness, 4f, 40f);
+            drawPreviewDotRect.sizeDelta = new Vector2(previewDia, previewDia);
+        }
+        if (drawPreviewDotImg != null)
+        {
+            drawPreviewDotImg.color = activeCol;
+        }
+        if (drawPreviewDotContrastRing != null)
+        {
+            drawPreviewDotContrastRing.gameObject.SetActive(isVeryDark);
+        }
+        if (drawThicknessValueLabel != null)
+        {
+            drawThicknessValueLabel.text = $"{Mathf.RoundToInt(activeDrawThickness)}px";
+        }
+
+        if (drawEraserBtnBg != null) drawEraserBtnBg.color = drawEraserMode ? ActiveGoldFill : NavyButtonFill;
+        if (drawEraserBtnOutline != null) drawEraserBtnOutline.color = drawEraserMode ? GoldAccent : SubtleGoldBorder;
+        if (drawEraserBtnIcon != null) drawEraserBtnIcon.color = drawEraserMode ? GoldAccent : Color.white;
+        if (drawEraserBtnLabel != null) drawEraserBtnLabel.color = drawEraserMode ? GoldAccent : Color.white;
+
+        bool hasStrokes = drawStrokesById.Count > 0;
+        if (drawClearStrokesBtn != null) drawClearStrokesBtn.interactable = hasStrokes;
+        if (drawClearStrokesCg != null) drawClearStrokesCg.alpha = hasStrokes ? 1f : 0.34f;
+    }
+
+    private static void SyncColorSwatches(List<ColorSwatchButtonRef> swatches, string activeHex, bool showActive)
+    {
+        for (int i = 0; i < swatches.Count; i++)
+        {
+            ColorSwatchButtonRef sw = swatches[i];
+            if (sw == null || sw.ActiveRingImg == null) continue;
+            bool selected = showActive && string.Equals(sw.ColorHex, activeHex, StringComparison.OrdinalIgnoreCase);
+            sw.ActiveRingImg.gameObject.SetActive(selected);
+        }
+    }
+
+    private void OnSelectDrawColorClicked(string colorHex)
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        activeDrawColorHex = SandboxAnnotationPalette.NormalizeHex(colorHex, SandboxAnnotationPalette.GoldHex);
+        drawEraserMode = false;
+        SyncDrawPaletteUI();
+    }
+
+    private void OnSelectDrawThicknessPreset(float thickness)
+    {
+        RoatanSoundFX.Instance?.PlayPipTick();
+        activeDrawThickness = Mathf.Clamp(thickness, SandboxDrawStrokeData.MinThickness, SandboxDrawStrokeData.MaxThickness);
+        drawEraserMode = false;
+        SyncDrawPaletteUI();
+    }
+
+    private void AdjustDrawThickness(float delta)
+    {
+        float next = Mathf.Clamp(Mathf.Round(activeDrawThickness + delta), SandboxDrawStrokeData.MinThickness, SandboxDrawStrokeData.MaxThickness);
+        if (Mathf.Approximately(next, activeDrawThickness)) return;
+        RoatanSoundFX.Instance?.PlayPipTick();
+        activeDrawThickness = next;
+        drawEraserMode = false;
+        SyncDrawPaletteUI();
+    }
+
+    private void OnToggleDrawEraserClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        drawEraserMode = !drawEraserMode;
+        SyncDrawPaletteUI();
+        ShowToast(drawEraserMode ? "Eraser ON • Tap or swipe over strokes" : "Pen ON • Drag on table to draw", 1.5f);
+    }
+
+    private void OnClearStrokesClicked()
+    {
+        if (drawStrokesById.Count == 0) return;
+        RoatanSoundFX.Instance?.PlayTap();
+        List<SandboxDrawStrokeData> allStrokes = new List<SandboxDrawStrokeData>(drawStrokesById.Values);
+        commandStack.ExecuteCommand(new EraseDrawStrokeCommand(this, allStrokes, $"Clear Strokes ({allStrokes.Count})"));
+        ShowToast($"Cleared {allStrokes.Count} stroke(s)", 1.5f);
+    }
+
+    internal void BeginDrawOrErase(PointerEventData eventData)
+    {
+        if (!drawMode || boardContent == null) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 boardPt))
+        {
+            return;
+        }
+
+        if (drawEraserMode)
+        {
+            isErasingStrokes = true;
+            lastEraseBoardPos = boardPt;
+            pendingErasedStrokes.Clear();
+            TryEraseStrokesAlongSegment(boardPt, boardPt);
+            return;
+        }
+
+        CancelActiveStrokeDraft();
+        isDrawingStroke = true;
+        activeStrokeDraft = new SandboxDrawStrokeData(
+            id: Guid.NewGuid().ToString("N"),
+            points: new List<Vector2> { boardPt },
+            colorHex: activeDrawColorHex,
+            thickness: activeDrawThickness,
+            zOrder: ++nextZOrder);
+
+        activeStrokeDraftView = BuildDrawStrokeVisualObject(activeStrokeDraft);
+        activeStrokeDraftView.Graphic.SetStrokeData(activeStrokeDraft.Points, activeStrokeDraft.Thickness, activeStrokeDraft.GetColor());
+    }
+
+    internal void UpdateDrawOrErase(PointerEventData eventData)
+    {
+        if (!drawMode || boardContent == null) return;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 boardPt))
+        {
+            return;
+        }
+
+        if (isErasingStrokes)
+        {
+            TryEraseStrokesAlongSegment(lastEraseBoardPos, boardPt);
+            lastEraseBoardPos = boardPt;
+            return;
+        }
+
+        if (!isDrawingStroke || activeStrokeDraft == null || activeStrokeDraftView == null) return;
+
+        // Dynamic spacing keeps strokes crisp while bounding vertex count on very long scribbles
+        float minStep = activeStrokeDraft.Points.Count > 450 ? 9f : 3f;
+        if (activeStrokeDraft.Points.Count < 1100)
+        {
+            Vector2 lastPt = activeStrokeDraft.Points[activeStrokeDraft.Points.Count - 1];
+            if ((boardPt - lastPt).sqrMagnitude >= minStep * minStep)
+            {
+                activeStrokeDraft.Points.Add(boardPt);
+                activeStrokeDraftView.Graphic.SetStrokeData(activeStrokeDraft.Points, activeStrokeDraft.Thickness, activeStrokeDraft.GetColor());
+            }
+        }
+    }
+
+    internal void EndDrawOrErase(PointerEventData eventData)
+    {
+        if (isErasingStrokes)
+        {
+            FinishPendingEraseSwipe();
+            return;
+        }
+
+        if (!isDrawingStroke || activeStrokeDraft == null) return;
+        isDrawingStroke = false;
+
+        SandboxDrawStrokeData committed = activeStrokeDraft;
+        activeStrokeDraft = null;
+        if (activeStrokeDraftView != null)
+        {
+            if (activeStrokeDraftView.Root != null) Destroy(activeStrokeDraftView.Root);
+            activeStrokeDraftView = null;
+        }
+
+        if (committed.Points != null && committed.Points.Count > 0)
+        {
+            commandStack.ExecuteCommand(new AddDrawStrokeCommand(this, committed));
+        }
+    }
+
+    private void CancelActiveStrokeDraft()
+    {
+        isDrawingStroke = false;
+        activeStrokeDraft = null;
+        if (activeStrokeDraftView != null)
+        {
+            if (activeStrokeDraftView.Root != null) Destroy(activeStrokeDraftView.Root);
+            activeStrokeDraftView = null;
+        }
+    }
+
+    private void FinishPendingEraseSwipe()
+    {
+        isErasingStrokes = false;
+        if (pendingErasedStrokes.Count > 0)
+        {
+            List<SandboxDrawStrokeData> batch = new List<SandboxDrawStrokeData>(pendingErasedStrokes);
+            pendingErasedStrokes.Clear();
+            commandStack.ExecuteCommand(new EraseDrawStrokeCommand(this, batch));
+        }
+    }
+
+    private void TryEraseStrokesAlongSegment(Vector2 segA, Vector2 segB)
+    {
+        if (drawStrokesById.Count == 0) return;
+
+        float zoomScale = Mathf.Max(0.25f, currentZoom);
+        float baseHitMargin = 20f / zoomScale;
+        List<string> hitIds = null;
+
+        foreach (KeyValuePair<string, SandboxDrawStrokeData> kv in drawStrokesById)
+        {
+            SandboxDrawStrokeData stroke = kv.Value;
+            if (stroke == null || stroke.Points == null || stroke.Points.Count == 0) continue;
+
+            float hitRadius = Mathf.Max(baseHitMargin, stroke.Thickness * 0.5f + 12f / zoomScale);
+            float hitRadiusSq = hitRadius * hitRadius;
+            bool hit = false;
+
+            if (stroke.Points.Count == 1)
+            {
+                hit = DistanceSquaredPointToSegment(stroke.Points[0], segA, segB) <= hitRadiusSq;
+            }
+            else
+            {
+                for (int i = 0; i < stroke.Points.Count - 1; i++)
+                {
+                    if (DistanceSquaredSegmentToSegment(segA, segB, stroke.Points[i], stroke.Points[i + 1]) <= hitRadiusSq)
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hit)
+            {
+                if (hitIds == null) hitIds = new List<string>();
+                hitIds.Add(kv.Key);
+            }
+        }
+
+        if (hitIds == null) return;
+        for (int i = 0; i < hitIds.Count; i++)
+        {
+            string id = hitIds[i];
+            if (drawStrokesById.TryGetValue(id, out SandboxDrawStrokeData removed))
+            {
+                pendingErasedStrokes.Add(removed.Clone());
+                drawStrokesById.Remove(id);
+                if (drawStrokeViewsById.TryGetValue(id, out DrawStrokeVisualRef view))
+                {
+                    if (view.Root != null) Destroy(view.Root);
+                    drawStrokeViewsById.Remove(id);
+                }
+                RoatanSoundFX.Instance?.PlayPipTick();
+            }
+        }
+        SyncDrawPaletteUI();
+        RefreshClearButtonVisuals();
+    }
+
+    private static float DistanceSquaredPointToSegment(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float lenSq = ab.sqrMagnitude;
+        if (lenSq < 0.0001f) return (p - a).sqrMagnitude;
+        float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
+        Vector2 proj = a + ab * t;
+        return (p - proj).sqrMagnitude;
+    }
+
+    private static float DistanceSquaredSegmentToSegment(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
+    {
+        // Check proper segment intersection first
+        if (SegmentsIntersect(a0, a1, b0, b1)) return 0f;
+        float d0 = DistanceSquaredPointToSegment(a0, b0, b1);
+        float d1 = DistanceSquaredPointToSegment(a1, b0, b1);
+        float d2 = DistanceSquaredPointToSegment(b0, a0, a1);
+        float d3 = DistanceSquaredPointToSegment(b1, a0, a1);
+        return Mathf.Min(Mathf.Min(d0, d1), Mathf.Min(d2, d3));
+    }
+
+    private static bool SegmentsIntersect(Vector2 p1, Vector2 p2, Vector2 p3, Vector2 p4)
+    {
+        float d1 = Cross2D(p4 - p3, p1 - p3);
+        float d2 = Cross2D(p4 - p3, p2 - p3);
+        float d3 = Cross2D(p2 - p1, p3 - p1);
+        float d4 = Cross2D(p2 - p1, p4 - p1);
+        return ((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) &&
+               ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f));
+    }
+
+    private static float Cross2D(Vector2 u, Vector2 v)
+    {
+        return u.x * v.y - u.y * v.x;
+    }
+
+    private DrawStrokeVisualRef BuildDrawStrokeVisualObject(SandboxDrawStrokeData data)
+    {
+        GameObject strokeObj = new GameObject($"SandboxStroke_{data.Id.Substring(0, Math.Min(6, data.Id.Length))}");
+        strokeObj.transform.SetParent(drawStrokesLayer, false);
+        RectTransform rt = strokeObj.AddComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = Vector2.zero;
+        rt.sizeDelta = Vector2.zero;
+
+        SandboxStrokeGraphic graphic = strokeObj.AddComponent<SandboxStrokeGraphic>();
+        graphic.raycastTarget = false;
+
+        return new DrawStrokeVisualRef
+        {
+            Id = data.Id,
+            Root = strokeObj,
+            Rect = rt,
+            Graphic = graphic
+        };
+    }
+
+    private void CreateOrUpdateDrawStrokeVisual(SandboxDrawStrokeData data)
+    {
+        if (drawStrokesLayer == null || data == null) return;
+        if (!drawStrokeViewsById.TryGetValue(data.Id, out DrawStrokeVisualRef view) || view.Root == null)
+        {
+            view = BuildDrawStrokeVisualObject(data);
+            drawStrokeViewsById[data.Id] = view;
+        }
+        view.Graphic.SetStrokeData(data.Points, data.Thickness, data.GetColor());
+    }
+
+    private void SortDrawStrokeSiblingsByZOrder()
+    {
+        List<SandboxDrawStrokeData> sorted = new List<SandboxDrawStrokeData>(drawStrokesById.Values);
+        sorted.Sort((a, b) => a.ZOrder.CompareTo(b.ZOrder));
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            if (drawStrokeViewsById.TryGetValue(sorted[i].Id, out DrawStrokeVisualRef view) && view.Root != null)
+            {
+                view.Root.transform.SetSiblingIndex(i);
+            }
+        }
     }
 
     // ==================== TRAY SPAWNING & DRAG-ONTO-FELT ====================
@@ -3699,6 +5875,9 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         if (!CanSpawnTileFromTray(pipA, pipB)) return;
         CloseSettingsPopover();
         isDraggingFromTray = true;
+        trayDragPipA = pipA;
+        trayDragPipB = pipB;
+        HideSnapPreview();
 
         Sprite sp = RoatanVisualAssets.GetDominoSprite(pipA, pipB);
         dragGhostFaceImg.sprite = sp;
@@ -3706,6 +5885,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float visualScale = Mathf.Clamp(currentZoom * config.GlobalTileScale, 0.55f, 1.85f);
         dragGhostRect.sizeDelta = new Vector2(BaseTileW * visualScale, BaseTileH * visualScale);
         dragGhostRect.localScale = Vector3.one * 1.08f;
+        dragGhostRect.localRotation = Quaternion.identity;
         dragGhostObj.SetActive(true);
         dragGhostLayer.SetAsLastSibling();
         UpdateTrayGhostDrag(eventData);
@@ -3718,11 +5898,39 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             dragGhostRect.anchoredPosition = localPt;
         }
+
+        if (config.MagnetSnapEnabled &&
+            (trayPanelRect == null || !RectTransformUtility.RectangleContainsScreenPoint(trayPanelRect, eventData.position, eventData.pressEventCamera)) &&
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 boardPos))
+        {
+            SandboxTileData previewTile = new SandboxTileData
+            {
+                Id = null,
+                PipA = trayDragPipA,
+                PipB = trayDragPipB,
+                Position = boardPos,
+                AngleDegrees = 0f,
+                Scale = 1f,
+                IsFaceDown = false
+            };
+            UpdateSnapPreviewForDrag(previewTile, boardPos);
+            dragGhostRect.localRotation = hasActiveSnapCandidate
+                ? Quaternion.Euler(0f, 0f, -activeSnapAngle)
+                : Quaternion.identity;
+        }
+        else
+        {
+            HideSnapPreview();
+            dragGhostRect.localRotation = Quaternion.identity;
+        }
     }
 
     internal void CommitTrayGhostDrag(int pipA, int pipB, PointerEventData eventData)
     {
         bool wasDragging = isDraggingFromTray;
+        bool snapped = hasActiveSnapCandidate;
+        Vector2 snapPos = activeSnapPos;
+        float snapAngle = activeSnapAngle;
         EndTrayGhostDrag();
         if (!wasDragging || !CanSpawnTileFromTray(pipA, pipB)) return;
 
@@ -3733,12 +5941,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         if (RectTransformUtility.ScreenPointToLocalPointInRectangle(boardContent, eventData.position, eventData.pressEventCamera, out Vector2 boardPos))
         {
+            Vector2 finalPos = snapped ? snapPos : boardPos;
+            float finalAngle = snapped ? snapAngle : 0f;
+
             SandboxTileData newTile = new SandboxTileData(
                 id: Guid.NewGuid().ToString("N"),
                 pipA: pipA,
                 pipB: pipB,
-                position: boardPos,
-                angleDegrees: 0f,
+                position: finalPos,
+                angleDegrees: finalAngle,
                 scale: 1f,
                 isFaceDown: false,
                 isLocked: false,
@@ -3753,6 +5964,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     internal void EndTrayGhostDrag()
     {
         isDraggingFromTray = false;
+        HideSnapPreview();
+        if (dragGhostRect != null) dragGhostRect.localRotation = Quaternion.identity;
         if (dragGhostObj != null) dragGhostObj.SetActive(false);
     }
 
@@ -3969,8 +6182,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             RecenterCamera(playSound: false, immediate: true);
         }
 
-        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingFromTray && !isDraggingRotationWheel && !isDraggingGroupWheel)
+        if (Input.touchCount == 2 && !isDraggingTile && !isDraggingTextBox && !isDraggingFromTray && !isDraggingRotationWheel && !isDraggingGroupWheel)
         {
+            if (isDrawingStroke) CancelActiveStrokeDraft();
+            if (isErasingStrokes) FinishPendingEraseSwipe();
+
             Touch t0 = Input.GetTouch(0);
             Touch t1 = Input.GetTouch(1);
             float dist = Vector2.Distance(t0.position, t1.position);
@@ -4019,6 +6235,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             PositionTileInspector();
         }
+        if (textBoxInspectorObj != null && textBoxInspectorObj.activeSelf)
+        {
+            PositionTextBoxInspector();
+        }
         UpdateMetricsHud(force: false);
     }
 
@@ -4035,7 +6255,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     internal void PanCameraByScreenDelta(Vector2 screenDelta)
     {
-        if (isPinching || isDraggingTile || isDraggingFromTray || isDraggingRotationWheel || isDraggingGroupWheel || isDrawingMarquee || tableViewport == null) return;
+        if (drawMode || isPinching || isDraggingTile || isDraggingTextBox || isDraggingFromTray || isDraggingRotationWheel || isDraggingGroupWheel || isDrawingMarquee || tableViewport == null) return;
         float canvasScale = tableViewport.lossyScale.x > 0.001f ? tableViewport.lossyScale.x : 1f;
         targetPan += screenDelta / canvasScale;
         ClampTargetPan();
@@ -4048,16 +6268,19 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         {
             multiSelectedIds.Clear();
             selectedTileId = null;
+            selectedTextBoxId = null;
             RefreshSelectionOverlays();
         }
         else
         {
             SelectTile(null);
+            SelectTextBox(null);
         }
     }
 
     internal void OnEmptyFeltDoubleTap()
     {
+        if (drawMode) return;
         CloseSettingsPopover();
         RecenterCamera(playSound: true, immediate: false);
     }
@@ -4109,6 +6332,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             boardContent.localScale = Vector3.one * currentZoom;
             boardContent.anchoredPosition = currentPan;
             PositionTileInspector();
+            PositionTextBoxInspector();
             UpdateMetricsHud(force: true);
         }
     }
@@ -4118,7 +6342,8 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float vpW = tableViewport != null && tableViewport.rect.width > 10f ? tableViewport.rect.width : 1040f;
         float vpH = tableViewport != null && tableViewport.rect.height > 10f ? tableViewport.rect.height : 1880f;
 
-        float topMargin = (config.ShowIconLabels ? 114f : 86f) + (config.ShowMetricsHud ? 58f : 22f);
+        bool hasSubBar = config.ShowMetricsHud || config.MagnetSnapEnabled;
+        float topMargin = (config.ShowIconLabels ? 114f : 86f) + (hasSubBar ? 58f : 22f) + (drawMode ? 152f : 0f);
         float bottomMargin = (trayExpanded ? (TrayHeaderHeight + TrayBodyExpandedHeight) : TrayHeaderHeight) + 22f;
         const float sideMargin = 28f;
 
@@ -4179,20 +6404,70 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             return;
         }
         ComputeTileOnlyBounds(out minX, out maxX, out minY, out maxY, out hasBounds);
+
+        // Also include board-space text boxes and drawing strokes so Fit frames annotations cleanly
+        foreach (SandboxTextBoxData tb in textBoxesById.Values)
+        {
+            float halfW = 80f;
+            float halfH = 30f;
+            if (textBoxViewsById.TryGetValue(tb.Id, out TextBoxVisualRef view) && view.Rect != null)
+            {
+                halfW = view.Rect.sizeDelta.x * 0.5f;
+                halfH = view.Rect.sizeDelta.y * 0.5f;
+            }
+            ExpandBounds(tb.Position.x - halfW, tb.Position.x + halfW, tb.Position.y - halfH, tb.Position.y + halfH, ref minX, ref maxX, ref minY, ref maxY, ref hasBounds);
+        }
+
+        foreach (SandboxDrawStrokeData stroke in drawStrokesById.Values)
+        {
+            if (stroke == null || stroke.Points == null || stroke.Points.Count == 0) continue;
+            float pad = stroke.Thickness * 0.5f;
+            for (int i = 0; i < stroke.Points.Count; i++)
+            {
+                Vector2 pt = stroke.Points[i];
+                ExpandBounds(pt.x - pad, pt.x + pad, pt.y - pad, pt.y + pad, ref minX, ref maxX, ref minY, ref maxY, ref hasBounds);
+            }
+        }
+    }
+
+    private static void ExpandBounds(float x0, float x1, float y0, float y1, ref float minX, ref float maxX, ref float minY, ref float maxY, ref bool hasBounds)
+    {
+        if (!hasBounds)
+        {
+            hasBounds = true;
+            minX = x0; maxX = x1; minY = y0; maxY = y1;
+        }
+        else
+        {
+            minX = Mathf.Min(minX, x0);
+            maxX = Mathf.Max(maxX, x1);
+            minY = Mathf.Min(minY, y0);
+            maxY = Mathf.Max(maxY, y1);
+        }
     }
 
     private bool IsPointerOverHudControls(Vector2 screenPos)
     {
         if (layoutsModalObj != null && layoutsModalObj.activeSelf) return true;
+        if (textInputModalObj != null && textInputModalObj.activeSelf) return true;
         if (trayPanelRect != null && RectTransformUtility.RectangleContainsScreenPoint(trayPanelRect, screenPos, null))
             return true;
         if (topToolbarRect != null && RectTransformUtility.RectangleContainsScreenPoint(topToolbarRect, screenPos, null))
+            return true;
+        if (snapMatchSubPillObj != null && snapMatchSubPillObj.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(snapMatchSubPillRect, screenPos, null))
+            return true;
+        if (drawPaletteBarObj != null && drawPaletteBarObj.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(drawPaletteBarRect, screenPos, null))
             return true;
         if (settingsPopoverObj != null && settingsPopoverObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(settingsPopoverRect, screenPos, null))
             return true;
         if (tileInspectorObj != null && tileInspectorObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(tileInspectorRect, screenPos, null))
+            return true;
+        if (textBoxInspectorObj != null && textBoxInspectorObj.activeSelf &&
+            RectTransformUtility.RectangleContainsScreenPoint(textBoxInspectorRect, screenPos, null))
             return true;
         if (groupActionBarObj != null && groupActionBarObj.activeSelf &&
             RectTransformUtility.RectangleContainsScreenPoint(groupActionBarRect, screenPos, null))
@@ -4229,6 +6504,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         RefreshAllTileVisualTransforms();
         RefreshTrayAvailability();
         RefreshToolbarActiveHighlights();
+        SyncSnapMatchSubPillUI();
         SyncSettingsPopoverUI();
         UpdateMetricsHud(force: true);
 
@@ -4240,11 +6516,15 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         float barH = showLabels ? 110f : 84f;
         if (topToolbarRect != null) topToolbarRect.sizeDelta = new Vector2(-12f, barH);
         if (metricsChipRect != null) metricsChipRect.anchoredPosition = new Vector2(12f, -(barH + 14f));
+        if (snapMatchSubPillRect != null) snapMatchSubPillRect.anchoredPosition = new Vector2(-12f, -(barH + 14f));
 
-        ApplyButtonListLabelMode(toolbarButtons, showLabels, 32f, 28f, 13f);
+        ApplyButtonListLabelMode(toolbarButtons, showLabels, 30f, 26f, 13f);
         ApplyInspectorLabelMode(showLabels);
+        ApplyButtonListLabelMode(textInspectorButtons, showLabels, 30f, 26f, 12f);
         ApplyButtonListLabelMode(groupButtons, showLabels, 32f, 28f, 12f);
 
+        PositionDrawPaletteBar();
+        PositionToastBanner();
         PositionSettingsPopover();
         RefreshToolbarActiveHighlights();
     }
@@ -4335,7 +6615,10 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
     {
         bool settingsOpen = settingsPopoverObj != null && settingsPopoverObj.activeSelf;
         bool layoutsOpen = layoutsModalObj != null && layoutsModalObj.activeSelf;
+        bool textActive = (textInputModalObj != null && textInputModalObj.activeSelf) || !string.IsNullOrEmpty(selectedTextBoxId);
         ApplyToggleHighlight(multiSelectBtnRef, multiSelectMode);
+        ApplyToggleHighlight(textToolBtnRef, textActive);
+        ApplyToggleHighlight(drawToolBtnRef, drawMode);
         ApplyToggleHighlight(magnetSnapBtnRef, config.MagnetSnapEnabled);
         ApplyToggleHighlight(ghostHudBtnRef, config.ShowMatchHudGhost);
         ApplyToggleHighlight(settingsBtnRef, settingsOpen);
@@ -4376,11 +6659,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
     private void RefreshClearButtonVisuals()
     {
-        bool hasTiles = tilesById.Count > 0;
+        bool hasContent = tilesById.Count > 0 || textBoxesById.Count > 0 || drawStrokesById.Count > 0;
         if (clearBtnRef != null)
         {
-            clearBtnRef.Button.interactable = hasTiles;
-            clearBtnRef.CanvasGroup.alpha = hasTiles ? 1f : 0.34f;
+            clearBtnRef.Button.interactable = hasContent;
+            clearBtnRef.CanvasGroup.alpha = hasContent ? 1f : 0.34f;
         }
     }
 
@@ -4569,6 +6852,158 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         return tmp;
     }
 
+    // ==================== PROCEDURAL SANDBOX TOOL ICONS ====================
+
+    private static void EnsureSandboxToolIcons()
+    {
+        if (iconTextToolSprite == null) iconTextToolSprite = CreateTextToolIconSprite(96);
+        if (iconDrawPenSprite == null) iconDrawPenSprite = CreateDrawPenIconSprite(96);
+        if (iconEraserSprite == null) iconEraserSprite = CreateEraserIconSprite(96);
+        if (iconPillBgSprite == null) iconPillBgSprite = CreatePillBgIconSprite(96);
+    }
+
+    private static float SdfRoundedRect(Vector2 p, Vector2 center, Vector2 halfSize, float radius)
+    {
+        Vector2 d = new Vector2(Mathf.Abs(p.x - center.x), Mathf.Abs(p.y - center.y)) - (halfSize - Vector2.one * radius);
+        return Mathf.Sqrt(Mathf.Max(d.x, 0f) * Mathf.Max(d.x, 0f) + Mathf.Max(d.y, 0f) * Mathf.Max(d.y, 0f))
+               + Mathf.Min(Mathf.Max(d.x, d.y), 0f) - radius;
+    }
+
+    private static float SdfSegment(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 pa = p - a;
+        Vector2 ba = b - a;
+        float h = Mathf.Clamp01(Vector2.Dot(pa, ba) / Mathf.Max(0.0001f, Vector2.Dot(ba, ba)));
+        return (pa - ba * h).magnitude;
+    }
+
+    private static Sprite CreateIconSpriteFromPixels(int size, Color[] pixels)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        tex.SetPixels(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    private static Sprite CreateTextToolIconSprite(int size)
+    {
+        Color[] px = new Color[size * size];
+        float s = size / 96f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 p = new Vector2((x + 0.5f) / s, (y + 0.5f) / s);
+                // Top crossbar of bold T
+                float dTop = SdfRoundedRect(p, new Vector2(48f, 72f), new Vector2(31f, 6.5f), 3f);
+                // Left & right subtle serif drops
+                float dSerifL = SdfRoundedRect(p, new Vector2(21f, 65f), new Vector2(4.2f, 9f), 2.5f);
+                float dSerifR = SdfRoundedRect(p, new Vector2(75f, 65f), new Vector2(4.2f, 9f), 2.5f);
+                // Center vertical stem
+                float dStem = SdfRoundedRect(p, new Vector2(48f, 46f), new Vector2(6.5f, 28f), 2.5f);
+                // Bottom serif foot
+                float dFoot = SdfRoundedRect(p, new Vector2(48f, 20f), new Vector2(16f, 4.5f), 2.5f);
+
+                float d = Mathf.Min(dTop, Mathf.Min(Mathf.Min(dSerifL, dSerifR), Mathf.Min(dStem, dFoot)));
+                float a = Mathf.Clamp01(0.5f - d * 0.85f);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        }
+        return CreateIconSpriteFromPixels(size, px);
+    }
+
+    private static Sprite CreateDrawPenIconSprite(int size)
+    {
+        Color[] px = new Color[size * size];
+        float s = size / 96f;
+        const float invSqrt2 = 0.70710678f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 p = new Vector2((x + 0.5f) / s, (y + 0.5f) / s) - new Vector2(48f, 48f);
+                // Rotate into pencil-local coords: u along diagonal (+ = eraser end, - = tip), v perpendicular
+                float u = (p.x + p.y) * invSqrt2;
+                float v = (-p.x + p.y) * invSqrt2;
+
+                // Main barrel body (u in [-16, 20], |v| <= 10)
+                float dBody = SdfRoundedRect(new Vector2(u, v), new Vector2(2f, 0f), new Vector2(18f, 10f), 2f);
+                // Eraser cap separated by a clean ferrule gap (u in [24, 34], |v| <= 10)
+                float dCap = SdfRoundedRect(new Vector2(u, v), new Vector2(29.5f, 0f), new Vector2(5.5f, 10f), 3.5f);
+                // Sharp triangular nib tip tapering from u = -18 to u = -37
+                float tNib = Mathf.Clamp01((u + 37f) / 19f);
+                float halfNibW = tNib * 9.5f;
+                float dNib = Mathf.Max(Mathf.Abs(v) - halfNibW, Mathf.Max(-37f - u, u + 17.5f));
+
+                float d = Mathf.Min(dBody, Mathf.Min(dCap, dNib));
+                // Clean subtle horizontal ink underline at bottom-right
+                float dLine = SdfSegment(new Vector2((x + 0.5f) / s, (y + 0.5f) / s), new Vector2(40f, 18f), new Vector2(78f, 18f)) - 3.6f;
+                d = Mathf.Min(d, dLine);
+
+                float a = Mathf.Clamp01(0.5f - d * 0.85f);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        }
+        return CreateIconSpriteFromPixels(size, px);
+    }
+
+    private static Sprite CreateEraserIconSprite(int size)
+    {
+        Color[] px = new Color[size * size];
+        float s = size / 96f;
+        const float invSqrt2 = 0.70710678f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 raw = new Vector2((x + 0.5f) / s, (y + 0.5f) / s);
+                Vector2 p = raw - new Vector2(46f, 50f);
+                float u = (p.x + p.y) * invSqrt2;
+                float v = (-p.x + p.y) * invSqrt2;
+
+                // Outer tilted eraser block
+                float dOuter = SdfRoundedRect(new Vector2(u, v), Vector2.zero, new Vector2(27f, 15.5f), 5.5f);
+                // Hollow out lower-left half to create a classic two-tone eraser look
+                float dHollow = SdfRoundedRect(new Vector2(u, v), new Vector2(-12f, 0f), new Vector2(11.5f, 10.5f), 2.5f);
+                float dEraser = Mathf.Max(dOuter, -dHollow);
+
+                // Clean baseline below eraser
+                float dBase = SdfSegment(raw, new Vector2(34f, 20f), new Vector2(80f, 20f)) - 3.6f;
+                float d = Mathf.Min(dEraser, dBase);
+
+                float a = Mathf.Clamp01(0.5f - d * 0.85f);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        }
+        return CreateIconSpriteFromPixels(size, px);
+    }
+
+    private static Sprite CreatePillBgIconSprite(int size)
+    {
+        Color[] px = new Color[size * size];
+        float s = size / 96f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 p = new Vector2((x + 0.5f) / s, (y + 0.5f) / s);
+                float dOuter = SdfRoundedRect(p, new Vector2(48f, 48f), new Vector2(36f, 22f), 14f);
+                float dInnerCut = SdfRoundedRect(p, new Vector2(48f, 48f), new Vector2(29f, 15f), 9f);
+                float dFrame = Mathf.Max(dOuter, -dInnerCut);
+                float dBar = SdfRoundedRect(p, new Vector2(48f, 48f), new Vector2(18f, 4.5f), 3f);
+                float d = Mathf.Min(dFrame, dBar);
+
+                float a = Mathf.Clamp01(0.5f - d * 0.85f);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        }
+        return CreateIconSpriteFromPixels(size, px);
+    }
+
     // ==================== INPUT HELPER COMPONENTS ====================
 
     private sealed class SandboxFeltInputSurface : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
@@ -4577,6 +7012,7 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         private Vector2 pointerDownPos;
         private bool movedTooFar;
         private bool marqueeDragging;
+        private bool drawingActive;
         private float lastTapTime = -10f;
         private Vector2 lastTapPos;
 
@@ -4590,17 +7026,40 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
             if (Input.touchCount >= 2)
             {
                 movedTooFar = true;
+                if (drawingActive && owner != null)
+                {
+                    drawingActive = false;
+                    owner.CancelActiveStrokeDraft();
+                    owner.FinishPendingEraseSwipe();
+                }
                 return;
             }
             pointerDownPos = eventData.position;
             movedTooFar = false;
             marqueeDragging = false;
+            drawingActive = false;
+
+            if (owner != null && owner.IsDrawModeActive)
+            {
+                drawingActive = true;
+                movedTooFar = true;
+                owner.BeginDrawOrErase(eventData);
+            }
         }
 
         public void OnBeginDrag(PointerEventData eventData)
         {
             if (owner == null || Input.touchCount >= 2) return;
             movedTooFar = true;
+            if (drawingActive || owner.IsDrawModeActive)
+            {
+                if (!drawingActive)
+                {
+                    drawingActive = true;
+                    owner.BeginDrawOrErase(eventData);
+                }
+                return;
+            }
             if (owner.IsMultiSelectMarqueeActive)
             {
                 marqueeDragging = true;
@@ -4611,6 +7070,11 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
         public void OnDrag(PointerEventData eventData)
         {
             if (owner == null || Input.touchCount >= 2) return;
+            if (drawingActive)
+            {
+                owner.UpdateDrawOrErase(eventData);
+                return;
+            }
             if (Vector2.Distance(eventData.position, pointerDownPos) > TapCancelDragDistancePx)
             {
                 movedTooFar = true;
@@ -4627,6 +7091,12 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         public void OnEndDrag(PointerEventData eventData)
         {
+            if (drawingActive && owner != null)
+            {
+                drawingActive = false;
+                owner.EndDrawOrErase(eventData);
+                return;
+            }
             if (marqueeDragging && owner != null)
             {
                 marqueeDragging = false;
@@ -4636,6 +7106,12 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
 
         public void OnPointerUp(PointerEventData eventData)
         {
+            if (drawingActive && owner != null)
+            {
+                drawingActive = false;
+                owner.EndDrawOrErase(eventData);
+                return;
+            }
             if (marqueeDragging && owner != null)
             {
                 marqueeDragging = false;
@@ -4660,6 +7136,226 @@ public class RoatanSandboxController : MonoBehaviour, ISandboxStateTarget
                 lastTapTime = now;
                 lastTapPos = eventData.position;
                 owner.OnEmptyFeltSingleTap();
+            }
+        }
+    }
+
+    private sealed class SandboxTextBoxInputHandler : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
+    {
+        private RoatanSandboxController owner;
+        private string textBoxId;
+        private Vector2 pointerDownPos;
+        private bool isDragging;
+        private Vector2 dragStartBoxPos;
+        private Vector2 dragPointerStartBoardPos;
+        private int dragStartZ;
+        private int dragActiveZ;
+        private float lastTapTime = -10f;
+        private Vector2 lastTapPos;
+
+        public void Bind(RoatanSandboxController controller, string id)
+        {
+            owner = controller;
+            textBoxId = id;
+        }
+
+        public void OnPointerDown(PointerEventData eventData)
+        {
+            pointerDownPos = eventData.position;
+            isDragging = false;
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            if (owner == null || Input.touchCount >= 2) return;
+            isDragging = owner.BeginTextBoxDrag(
+                textBoxId,
+                eventData,
+                out dragStartBoxPos,
+                out dragPointerStartBoardPos,
+                out dragStartZ,
+                out dragActiveZ);
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            owner.UpdateTextBoxDrag(textBoxId, dragStartBoxPos, dragPointerStartBoardPos, eventData);
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+            if (!isDragging || owner == null) return;
+            isDragging = false;
+            owner.EndTextBoxDrag(textBoxId, dragStartBoxPos, dragStartZ, dragActiveZ);
+        }
+
+        public void OnPointerUp(PointerEventData eventData)
+        {
+            if (isDragging || owner == null) return;
+            if (Vector2.Distance(eventData.position, pointerDownPos) <= TapCancelDragDistancePx)
+            {
+                float now = Time.unscaledTime;
+                bool isDoubleTap = eventData.clickCount >= 2 ||
+                                   ((now - lastTapTime) <= DoubleTapMaxInterval &&
+                                    Vector2.Distance(eventData.position, lastTapPos) <= DoubleTapMaxDistancePx);
+                if (isDoubleTap)
+                {
+                    lastTapTime = -10f;
+                    owner.OnTextBoxDoubleTapped(textBoxId);
+                }
+                else
+                {
+                    lastTapTime = now;
+                    lastTapPos = eventData.position;
+                    owner.OnTextBoxTapped(textBoxId);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Procedural board-space UI polyline renderer with Chaikin smoothing, rounded end caps,
+    /// rounded joints, and tight RectTransform bounds so RectMask2D never clips off-origin strokes.
+    /// </summary>
+    private sealed class SandboxStrokeGraphic : MaskableGraphic
+    {
+        private readonly List<Vector2> rawPoints = new List<Vector2>();
+        private readonly List<Vector2> renderPoints = new List<Vector2>();
+        private float strokeThickness = SandboxDrawStrokeData.PresetMediumThickness;
+        private Vector2 boundsCenter = Vector2.zero;
+
+        public void SetStrokeData(IList<Vector2> points, float thickness, Color strokeColor)
+        {
+            rawPoints.Clear();
+            if (points != null)
+            {
+                for (int i = 0; i < points.Count; i++) rawPoints.Add(points[i]);
+            }
+
+            strokeThickness = Mathf.Clamp(thickness, SandboxDrawStrokeData.MinThickness, SandboxDrawStrokeData.MaxThickness);
+            color = strokeColor;
+
+            UpdateBoundsRect();
+            SetVerticesDirty();
+        }
+
+        private void UpdateBoundsRect()
+        {
+            if (rawPoints.Count == 0)
+            {
+                boundsCenter = Vector2.zero;
+                rectTransform.anchoredPosition = Vector2.zero;
+                rectTransform.sizeDelta = Vector2.zero;
+                return;
+            }
+
+            float minX = rawPoints[0].x;
+            float maxX = rawPoints[0].x;
+            float minY = rawPoints[0].y;
+            float maxY = rawPoints[0].y;
+            for (int i = 1; i < rawPoints.Count; i++)
+            {
+                Vector2 p = rawPoints[i];
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.y > maxY) maxY = p.y;
+            }
+
+            float pad = strokeThickness * 0.5f + 6f;
+            boundsCenter = new Vector2((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
+            rectTransform.anchoredPosition = boundsCenter;
+            rectTransform.sizeDelta = new Vector2((maxX - minX) + pad * 2f, (maxY - minY) + pad * 2f);
+        }
+
+        protected override void OnPopulateMesh(VertexHelper vh)
+        {
+            vh.Clear();
+            if (rawPoints.Count == 0) return;
+
+            BuildSmoothedPoints();
+            Color32 col32 = color;
+            float radius = Mathf.Max(1.5f, strokeThickness * 0.5f);
+
+            if (renderPoints.Count == 1)
+            {
+                AddCircle(vh, renderPoints[0] - boundsCenter, radius, 14, col32);
+                return;
+            }
+
+            // Start cap
+            AddCircle(vh, renderPoints[0] - boundsCenter, radius, 12, col32);
+
+            int lastIdx = renderPoints.Count - 1;
+            for (int i = 0; i < lastIdx; i++)
+            {
+                Vector2 p0 = renderPoints[i] - boundsCenter;
+                Vector2 p1 = renderPoints[i + 1] - boundsCenter;
+                Vector2 diff = p1 - p0;
+                float len = diff.magnitude;
+                if (len < 0.01f) continue;
+
+                Vector2 normal = new Vector2(-diff.y / len, diff.x / len) * radius;
+                int baseVert = vh.currentVertCount;
+
+                UIVertex v = UIVertex.simpleVert;
+                v.color = col32;
+
+                v.position = p0 - normal; vh.AddVert(v);
+                v.position = p0 + normal; vh.AddVert(v);
+                v.position = p1 + normal; vh.AddVert(v);
+                v.position = p1 - normal; vh.AddVert(v);
+
+                vh.AddTriangle(baseVert, baseVert + 1, baseVert + 2);
+                vh.AddTriangle(baseVert, baseVert + 2, baseVert + 3);
+
+                // Rounded joint / end cap
+                int capSegs = (i == lastIdx - 1) ? 12 : 8;
+                AddCircle(vh, p1, radius, capSegs, col32);
+            }
+        }
+
+        private void BuildSmoothedPoints()
+        {
+            renderPoints.Clear();
+            int count = rawPoints.Count;
+            if (count < 3 || count > 480)
+            {
+                for (int i = 0; i < count; i++) renderPoints.Add(rawPoints[i]);
+                return;
+            }
+
+            // Single Chaikin corner-cutting pass keeping exact start & end points
+            renderPoints.Add(rawPoints[0]);
+            for (int i = 0; i < count - 1; i++)
+            {
+                Vector2 a = rawPoints[i];
+                Vector2 b = rawPoints[i + 1];
+                if (i > 0) renderPoints.Add(Vector2.Lerp(a, b, 0.25f));
+                if (i < count - 2) renderPoints.Add(Vector2.Lerp(a, b, 0.75f));
+            }
+            renderPoints.Add(rawPoints[count - 1]);
+        }
+
+        private static void AddCircle(VertexHelper vh, Vector2 center, float radius, int segments, Color32 col32)
+        {
+            int centerIdx = vh.currentVertCount;
+            UIVertex v = UIVertex.simpleVert;
+            v.color = col32;
+            v.position = center;
+            vh.AddVert(v);
+
+            float step = (Mathf.PI * 2f) / segments;
+            for (int i = 0; i <= segments; i++)
+            {
+                float angle = i * step;
+                v.position = new Vector2(center.x + Mathf.Cos(angle) * radius, center.y + Mathf.Sin(angle) * radius);
+                vh.AddVert(v);
+                if (i > 0)
+                {
+                    vh.AddTriangle(centerIdx, centerIdx + i, centerIdx + i + 1);
+                }
             }
         }
     }

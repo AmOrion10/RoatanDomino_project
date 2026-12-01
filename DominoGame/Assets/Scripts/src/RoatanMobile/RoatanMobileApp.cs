@@ -959,7 +959,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         bool canLeft = tileMoves.Any(m => m.End == BoardEnd.Left);
         bool canRight = tileMoves.Any(m => m.End == BoardEnd.Right);
-        boardView.ShowEndSlots(canLeft, canRight);
+        boardView.ShowEndSlots(canLeft, canRight, selectedIsDouble: domino.Side1 == domino.Side2);
 
         UpdateStatusBanner(tileMoves.Count == 1
             ? "Tap the glowing end to place (or tap SLAM!)"
@@ -988,7 +988,7 @@ public class RoatanMobileApp : MonoBehaviour
         slamArmed = true;
         if (slamButton != null) slamButton.gameObject.SetActive(true);
         RebuildHumanHand();
-        boardView.ShowEndSlots(true, true);
+        boardView.ShowEndSlots(true, true, selectedIsDouble: domino.Side1 == domino.Side2);
         UpdateStatusBanner("SLAM ARMED! Tap either glowing end to SLAM!");
     }
 
