@@ -15,7 +15,11 @@ public class DominoEndPosition(
     bool verticalColumnHasDouble = false,
     double bridgePrevColumnOuterEdge = 0.0,
     bool isBridgeTurnReady = false,
-    bool isCenterSpine = false)
+    bool isCenterSpine = false,
+    int horizontalRowSpanCells = 0,
+    int horizontalRowCenterRow = -1,
+    bool horizontalRowHasDouble = false,
+    double bridgePrevRowOuterEdge = 0.0)
 {
     public GridCell GridCell { get; } = gridCell;
     public Domino Domino { get; } = domino;
@@ -30,4 +34,8 @@ public class DominoEndPosition(
     public double BridgePrevColumnOuterEdge { get; } = bridgePrevColumnOuterEdge;
     public bool IsBridgeTurnReady { get; } = isBridgeTurnReady;
     public bool IsCenterSpine { get; } = isCenterSpine;
+    public int HorizontalRowSpanCells { get; } = horizontalRowSpanCells;
+    public int HorizontalRowCenterRow { get; } = horizontalRowCenterRow;
+    public bool HorizontalRowHasDouble { get; } = horizontalRowHasDouble;
+    public double BridgePrevRowOuterEdge { get; } = bridgePrevRowOuterEdge;
 }

@@ -347,9 +347,10 @@ public class RoatanTableStyleModesTests
         hGame.PlaceFirstDomino();
         Assert.Equal(Orientation.PerpendicularVerticalFromLeft, hGame.MoveHistory.MoveHistory[0].Orientation);
 
-        // Grow Branch 1 (+X) across 6 tiles -> must grow HorizontalRight, fold 2 steps VerticalUp, and reverse HorizontalLeft
+        // Grow Branch 1 (+X, Right end) alone -> hits 5-cell (~2.5-tile) single-arm cap after 2 HorizontalRight tiles,
+        // bridges VerticalDown x2 and breaks HorizontalLeft on the 3rd tile of the turn with ~3.0x row spacing.
         int[] hChainPips = [6, 1, 2, 3, 4, 5, 0, 2];
-        List<Orientation> hBranch1Orientations = [];
+        List<GameMove> hBranch1Moves = [];
         for (int i = 0; i < hChainPips.Length - 1; i++)
         {
             hGame.NextTurn();
@@ -362,15 +363,18 @@ public class RoatanTableStyleModesTests
             Assert.Equal(moves.Select(m => (m.Row, m.Col)).Distinct().Count(), moves.Count);
             GameMove branch1Move = moves.First(m => m.BranchSide == 1);
             Assert.True(hGame.PlaceDomino(branch1Move));
-            hBranch1Orientations.Add(branch1Move.Orientation);
+            hBranch1Moves.Add(branch1Move);
         }
 
-        // Expect: HorizontalRight x2 -> VerticalUp x2 (2-step fold) -> HorizontalLeft (reversed!)
-        Assert.Equal(Orientation.HorizontalRight, hBranch1Orientations[0]);
-        Assert.Equal(Orientation.HorizontalRight, hBranch1Orientations[1]);
-        Assert.Equal(Orientation.VerticalUp, hBranch1Orientations[2]);
-        Assert.Equal(Orientation.VerticalUp, hBranch1Orientations[3]);
-        Assert.Equal(Orientation.HorizontalLeft, hBranch1Orientations[4]);
+        // Expect: HorizontalRight x2 -> VerticalDown x2 (2-tile bridge) -> HorizontalLeft on 3rd bridge tile (row 33)
+        Assert.Equal(Orientation.HorizontalRight, hBranch1Moves[0].Orientation);
+        Assert.Equal(Orientation.HorizontalRight, hBranch1Moves[1].Orientation);
+        Assert.Equal(Orientation.VerticalDown, hBranch1Moves[2].Orientation);
+        Assert.Equal(Orientation.VerticalDown, hBranch1Moves[3].Orientation);
+        Assert.Equal(Orientation.HorizontalLeft, hBranch1Moves[4].Orientation);
+        Assert.Equal(33, hBranch1Moves[4].Row);
+        double hRowSpacingTileWidths = (hBranch1Moves[4].Row - 30) * 65.0 / 62.0;
+        Assert.InRange(hRowSpacingTileWidths, 2.75, 3.50);
 
         // --- 2. VERTICAL TABLE STYLE ---
         List<GamePlayer> vPlayers =
@@ -444,8 +448,8 @@ public class RoatanTableStyleModesTests
             return move;
         }
 
-        // --- Branch 1 (+X -> VerticalUp -> HorizontalLeft) ---
-        // Straight horizontal run to right margin
+        // --- Branch 1 (+X -> VerticalDown -> HorizontalLeft) ---
+        // Single-arm center-row cap (5 cells): opener double (1 cell) + 2 HorizontalRight tiles (4 cells) = 5 cells -> fold Down!
         GameMove h1 = PlayOnBranch(new Domino(6, 1), branchSide: 1);
         Assert.Equal(Orientation.HorizontalRight, h1.Orientation);
         Assert.Equal((30, 31), (h1.Row, h1.Col));
@@ -454,44 +458,34 @@ public class RoatanTableStyleModesTests
         Assert.Equal(Orientation.HorizontalRight, h2.Orientation);
         Assert.Equal((30, 33), (h2.Row, h2.Col));
 
-        // Entering Horizontal -> Vertical corner with double [2|2]:
-        // Must orient HORIZONTAL (parallel to incoming row), stepped 1 row UP flush with outer half (30, 34) -> (29, 34) HorizontalLeft
+        // Entering HorizontalRight -> VerticalDown corner with double [2|2]:
+        // Must orient HORIZONTAL (parallel to incoming row), stepped 1 row DOWN flush with outer half (30, 34) -> (31, 34) HorizontalLeft
         GameMove cornerEnter = PlayOnBranch(new Domino(2, 2), branchSide: 1);
         Assert.Equal(Orientation.HorizontalLeft, cornerEnter.Orientation);
-        Assert.Equal((29, 34), (cornerEnter.Row, cornerEnter.Col));
-        Assert.Equal(2, grid.Grid[29][34]);
-        Assert.Equal(2, grid.Grid[29][33]);
+        Assert.Equal((31, 34), (cornerEnter.Row, cornerEnter.Col));
+        Assert.Equal(2, grid.Grid[31][34]);
+        Assert.Equal(2, grid.Grid[31][33]);
         Assert.Equal(GameGridDto.EmptySpotValue, grid.Grid[30][35]);
 
-        // Next tile [2|3] attaches vertically flush against opposite (top) long face of corner double -> (28, 34) VerticalUp
-        GameMove v1 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
-        Assert.Equal(Orientation.VerticalUp, v1.Orientation);
-        Assert.Equal((28, 34), (v1.Row, v1.Col));
+        // 2nd bridge tile [2|3] attaches vertically flush against opposite (bottom) long face of corner double -> (32, 34) VerticalDown
+        // Outer half lands at row 33 (3.0 cells / 3.15x row spacing; 1.50x clear gap over opener vertical double!)
+        GameMove v2 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
+        Assert.Equal(Orientation.VerticalDown, v2.Orientation);
+        Assert.Equal((32, 34), (v2.Row, v2.Col));
 
-        // Mid-run vertical double [3|3] stays PERPENDICULAR (Horizontal across straight vertical run)
-        GameMove midVertDouble = PlayOnBranch(new Domino(3, 3), branchSide: 1);
-        Assert.Equal(Orientation.PerpendicularHorizontalFromBottom, midVertDouble.Orientation);
-        Assert.Equal((26, 34), (midVertDouble.Row, midVertDouble.Col));
+        // 3rd tile of the turn [3|3] breaks 90 degrees horizontally as a vertical corner-turn exit double at (33, 33) VerticalUp
+        GameMove cornerExit = PlayOnBranch(new Domino(3, 3), branchSide: 1);
+        Assert.Equal(Orientation.VerticalUp, cornerExit.Orientation);
+        Assert.Equal((33, 33), (cornerExit.Row, cornerExit.Col));
+        Assert.Equal(3, grid.Grid[33][33]);
+        Assert.Equal(3, grid.Grid[32][33]);
 
-        // Second vertical step [3|4] completes the 2-step vertical fold -> (25, 34) VerticalUp (outer half at (24, 34))
-        GameMove v2 = PlayOnBranch(new Domino(3, 4), branchSide: 1);
-        Assert.Equal(Orientation.VerticalUp, v2.Orientation);
-        Assert.Equal((25, 34), (v2.Row, v2.Col));
-
-        // Exiting Vertical -> Horizontal corner with double [4|4]:
-        // Must orient VERTICAL (parallel to incoming column), stepped 1 col LEFT flush with outer half (24, 34) -> (24, 33) VerticalDown
-        GameMove cornerExit = PlayOnBranch(new Domino(4, 4), branchSide: 1);
-        Assert.Equal(Orientation.VerticalDown, cornerExit.Orientation);
-        Assert.Equal((24, 33), (cornerExit.Row, cornerExit.Col));
-        Assert.Equal(4, grid.Grid[24][33]);
-        Assert.Equal(4, grid.Grid[25][33]);
-
-        // Next tile [4|5] attaches horizontally flush against opposite (left) long face -> (24, 32) HorizontalLeft
-        GameMove rev1 = PlayOnBranch(new Domino(4, 5), branchSide: 1);
+        // Next tile [3|5] attaches horizontally flush against opposite (left) long face -> (33, 32) HorizontalLeft
+        GameMove rev1 = PlayOnBranch(new Domino(3, 5), branchSide: 1);
         Assert.Equal(Orientation.HorizontalLeft, rev1.Orientation);
-        Assert.Equal((24, 32), (rev1.Row, rev1.Col));
+        Assert.Equal((33, 32), (rev1.Row, rev1.Col));
 
-        // --- Branch 0 (-X -> VerticalDown) ---
+        // --- Branch 0 (-X -> VerticalUp -> HorizontalRight) ---
         GameMove l1 = PlayOnBranch(new Domino(6, 0), branchSide: 0);
         Assert.Equal(Orientation.HorizontalLeft, l1.Orientation);
         Assert.Equal((30, 29), (l1.Row, l1.Col));
@@ -500,18 +494,23 @@ public class RoatanTableStyleModesTests
         Assert.Equal(Orientation.HorizontalLeft, l2.Orientation);
         Assert.Equal((30, 27), (l2.Row, l2.Col));
 
-        // Entering HorizontalLeft -> VerticalDown corner with double [5|5]:
-        // Oriented HORIZONTAL (HorizontalRight), stepped 1 row DOWN flush with outer half (30, 26) -> (31, 26)
+        // Entering HorizontalLeft -> VerticalUp corner with double [5|5]:
+        // Oriented HORIZONTAL (HorizontalRight), stepped 1 row UP flush with outer half (30, 26) -> (29, 26)
         GameMove leftCornerEnter = PlayOnBranch(new Domino(5, 5), branchSide: 0);
         Assert.Equal(Orientation.HorizontalRight, leftCornerEnter.Orientation);
-        Assert.Equal((31, 26), (leftCornerEnter.Row, leftCornerEnter.Col));
-        Assert.Equal(5, grid.Grid[31][26]);
-        Assert.Equal(5, grid.Grid[31][27]);
+        Assert.Equal((29, 26), (leftCornerEnter.Row, leftCornerEnter.Col));
+        Assert.Equal(5, grid.Grid[29][26]);
+        Assert.Equal(5, grid.Grid[29][27]);
 
-        // Next tile [5|1] attaches vertically down flush against opposite (bottom) long face -> (32, 26) VerticalDown
-        GameMove leftV1 = PlayOnBranch(new Domino(5, 1), branchSide: 0);
-        Assert.Equal(Orientation.VerticalDown, leftV1.Orientation);
-        Assert.Equal((32, 26), (leftV1.Row, leftV1.Col));
+        // 2nd bridge tile [5|1] attaches vertically UP flush against opposite (top) long face -> (28, 26) VerticalUp
+        GameMove leftV2 = PlayOnBranch(new Domino(5, 1), branchSide: 0);
+        Assert.Equal(Orientation.VerticalUp, leftV2.Orientation);
+        Assert.Equal((28, 26), (leftV2.Row, leftV2.Col));
+
+        // 3rd tile [1|4] immediately breaks 90 degrees back HorizontalRight at (27, 27)
+        GameMove leftRev1 = PlayOnBranch(new Domino(1, 4), branchSide: 0);
+        Assert.Equal(Orientation.HorizontalRight, leftRev1.Orientation);
+        Assert.Equal((27, 27), (leftRev1.Row, leftRev1.Col));
     }
 
     [Fact]
@@ -914,5 +913,193 @@ public class RoatanTableStyleModesTests
         Assert.Equal(27, downCol2.Col);
         double downClearGap = (30 - 1.0) - (downCol2.Col + 0.5);
         Assert.InRange(downClearGap, 1.25, 1.85);
+    }
+
+    [Fact]
+    public void HorizontalTableStyle_SharedCenterRowCap_AlternatingBothEnds_BreaksAtEightToNineCellsAndThirdBridgeTile()
+    {
+        // --- CASE 1: Opening vertical double [6|6] + 2 tiles Right + 2 tiles Left = 9 cells (4 horizontal tiles + 1 double) ---
+        {
+            GameGridDto grid = new(60, 60);
+            DominoPlacer placer = new(grid, RoatanTableStyle.Horizontal);
+            GamePlayer actor = new(new User("halt1@roatan.test", "HAlt1") { Id = 601 });
+
+            Domino opener = new(6, 6);
+            actor.Hand.Add(opener);
+            placer.PlaceFirstDomino(actor, new GameMove(opener, 30, 30, Orientation.PerpendicularVerticalFromLeft, actor.Id));
+
+            GameMove PlayOnBranch(Domino tile, int branchSide)
+            {
+                actor.Hand.Clear();
+                actor.Hand.Add(tile);
+                List<GameMove> moves = placer.GetPlayerPossibleMoves(actor);
+                GameMove move = moves.First(m => m.BranchSide == branchSide);
+                Assert.True(placer.PlaceDomino(actor, move));
+                return move;
+            }
+
+            int[] rightPips = [6, 1, 2];
+            int[] leftPips = [6, 0, 5];
+            int minCenterCol = 30;
+            int maxCenterCol = 30;
+
+            for (int i = 0; i < 2; i++)
+            {
+                GameMove rightMove = PlayOnBranch(new Domino(rightPips[i], rightPips[i + 1]), branchSide: 1);
+                Assert.Equal(Orientation.HorizontalRight, rightMove.Orientation);
+                Assert.Equal(30, rightMove.Row);
+                maxCenterCol = Math.Max(maxCenterCol, rightMove.Col + 1);
+
+                GameMove leftMove = PlayOnBranch(new Domino(leftPips[i], leftPips[i + 1]), branchSide: 0);
+                Assert.Equal(Orientation.HorizontalLeft, leftMove.Orientation);
+                Assert.Equal(30, leftMove.Row);
+                minCenterCol = Math.Min(minCenterCol, leftMove.Col - 1);
+            }
+
+            // Combined center row horizontal span: 2 Left (4 cells) + opener double (1 cell) + 2 Right (4 cells) = 9 cells (~9.34x)!
+            int combinedRowCells = maxCenterCol - minCenterCol + 1;
+            Assert.Equal(9, combinedRowCells);
+
+            // BOTH open ends MUST immediately turn 90 degrees vertically: Left end UP, Right end DOWN!
+            GameMove rightTurn1 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
+            Assert.Equal(Orientation.VerticalDown, rightTurn1.Orientation);
+            GameMove leftTurn1 = PlayOnBranch(new Domino(5, 4), branchSide: 0);
+            Assert.Equal(Orientation.VerticalUp, leftTurn1.Orientation);
+
+            // Standard 2-tile vertical bridge ([V1] -> [V2]) -> 3rd tile IMMEDIATELY breaks 90 deg horizontally with ~3.0x row spacing!
+            GameMove rightTurn2 = PlayOnBranch(new Domino(3, 1), branchSide: 1);
+            Assert.Equal(Orientation.VerticalDown, rightTurn2.Orientation);
+            GameMove rightRow2First = PlayOnBranch(new Domino(1, 0), branchSide: 1);
+            Assert.Equal(Orientation.HorizontalLeft, rightRow2First.Orientation);
+            Assert.Equal(33, rightRow2First.Row);
+            Assert.InRange((rightRow2First.Row - 30) * 65.0 / 62.0, 2.75, 3.50);
+            Assert.True((rightRow2First.Row - 0.5) - (30 + 1.0) >= DominoPlacer.HorizontalBridgeMinClearGapTileWidths);
+
+            GameMove leftTurn2 = PlayOnBranch(new Domino(4, 2), branchSide: 0);
+            Assert.Equal(Orientation.VerticalUp, leftTurn2.Orientation);
+            GameMove leftRow2First = PlayOnBranch(new Domino(2, 0), branchSide: 0);
+            Assert.Equal(Orientation.HorizontalRight, leftRow2First.Orientation);
+            Assert.Equal(27, leftRow2First.Row);
+            Assert.InRange((30 - leftRow2First.Row) * 65.0 / 62.0, 2.75, 3.50);
+            Assert.True((30 - 1.0) - (leftRow2First.Row + 0.5) >= DominoPlacer.HorizontalBridgeMinClearGapTileWidths);
+
+            // Folded Row 2 (Right arm going HorizontalLeft) independently caps at 8 cells (4 standard tiles total: row2First + 3 more) before folding Down again!
+            int[] row2RemainderPips = [0, 6, 4, 3];
+            for (int i = 0; i < 3; i++)
+            {
+                GameMove row2Move = PlayOnBranch(new Domino(row2RemainderPips[i], row2RemainderPips[i + 1]), branchSide: 1);
+                Assert.Equal(Orientation.HorizontalLeft, row2Move.Orientation);
+                Assert.Equal(33, row2Move.Row);
+            }
+
+            // Subsequent fold on Right arm turns Down -> V2 -> 3rd tile breaks HorizontalRight cleanly at row 36!
+            GameMove rightFold2V1 = PlayOnBranch(new Domino(3, 5), branchSide: 1);
+            Assert.Equal(Orientation.VerticalDown, rightFold2V1.Orientation);
+            GameMove rightFold2V2 = PlayOnBranch(new Domino(5, 2), branchSide: 1);
+            Assert.Equal(Orientation.VerticalDown, rightFold2V2.Orientation);
+            GameMove rightRow3First = PlayOnBranch(new Domino(2, 4), branchSide: 1);
+            Assert.Equal(Orientation.HorizontalRight, rightRow3First.Orientation);
+            Assert.Equal(36, rightRow3First.Row);
+            Assert.InRange((rightRow3First.Row - 33) * 65.0 / 62.0, 2.75, 3.50);
+        }
+
+        // --- CASE 2: Opening non-double [6|1] -> 2 tiles Right + 1 tile Left + opener = EXACTLY 8 cells (4 standard horizontal tiles) -> BOTH ends immediately turn vertically ---
+        {
+            GameGridDto grid = new(60, 60);
+            DominoPlacer placer = new(grid, RoatanTableStyle.Horizontal);
+            GamePlayer actor = new(new User("halt2@roatan.test", "HAlt2") { Id = 602 });
+
+            Domino opener = new(6, 1);
+            actor.Hand.Add(opener);
+            placer.PlaceFirstDomino(actor, new GameMove(opener, 30, 30, Orientation.HorizontalLeft, actor.Id));
+
+            GameMove PlayOnBranch(Domino tile, int branchSide)
+            {
+                actor.Hand.Clear();
+                actor.Hand.Add(tile);
+                List<GameMove> moves = placer.GetPlayerPossibleMoves(actor);
+                GameMove move = moves.First(m => m.BranchSide == branchSide);
+                Assert.True(placer.PlaceDomino(actor, move));
+                return move;
+            }
+
+            // Opener occupies cols 29..30: Branch 0 (Left) exposes Side1=6; Branch 1 (Right) exposes Side2=1
+            GameMove r1 = PlayOnBranch(new Domino(1, 2), branchSide: 1);
+            Assert.Equal(Orientation.HorizontalRight, r1.Orientation);
+            GameMove l1 = PlayOnBranch(new Domino(6, 5), branchSide: 0);
+            Assert.Equal(Orientation.HorizontalLeft, l1.Orientation);
+            GameMove r2 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
+            Assert.Equal(Orientation.HorizontalRight, r2.Orientation);
+
+            // Combined center row now spans cols 27..34 = EXACTLY 8 cells (4 standard horizontal tiles, ~8.29x online width)!
+            Assert.Equal(8, (r2.Col + 1) - (l1.Col - 1) + 1);
+
+            // BOTH open ends MUST immediately turn 90 degrees vertically on their next move!
+            GameMove leftImmediateFold = PlayOnBranch(new Domino(5, 4), branchSide: 0);
+            Assert.Equal(Orientation.VerticalUp, leftImmediateFold.Orientation);
+            GameMove rightImmediateFold = PlayOnBranch(new Domino(3, 4), branchSide: 1);
+            Assert.Equal(Orientation.VerticalDown, rightImmediateFold.Orientation);
+        }
+    }
+
+    [Fact]
+    public void HorizontalTableStyle_LopsidedCenterRow_CapsSingleArmAtFiveToSixCells_AndMidBridgeDoubleBreaksOnFourthTile()
+    {
+        GameGridDto grid = new(60, 60);
+        DominoPlacer placer = new(grid, RoatanTableStyle.Horizontal);
+        GamePlayer actor = new(new User("hlop@roatan.test", "HLop") { Id = 603 });
+
+        // Non-double opener [6|1] at (30, 30) occupies cols 29..30 (2 cells, no double yet)
+        Domino opener = new(6, 1);
+        actor.Hand.Add(opener);
+        placer.PlaceFirstDomino(actor, new GameMove(opener, 30, 30, Orientation.HorizontalLeft, actor.Id));
+
+        GameMove PlayOnBranch(Domino tile, int branchSide)
+        {
+            actor.Hand.Clear();
+            actor.Hand.Add(tile);
+            List<GameMove> moves = placer.GetPlayerPossibleMoves(actor);
+            GameMove move = moves.First(m => m.BranchSide == branchSide);
+            Assert.True(placer.PlaceDomino(actor, move));
+            return move;
+        }
+
+        // Branch 1 (Right) plays 2 standard horizontal tiles alone -> 2 + 4 = 6 cells (>= 5 single-arm cap, 3 horizontal tiles total)
+        GameMove r1 = PlayOnBranch(new Domino(1, 2), branchSide: 1);
+        Assert.Equal(Orientation.HorizontalRight, r1.Orientation);
+        GameMove r2 = PlayOnBranch(new Domino(2, 3), branchSide: 1);
+        Assert.Equal(Orientation.HorizontalRight, r2.Orientation);
+
+        // Branch 1 hits the 5-6 cell single-arm cap and enters a vertical bridge Down with a mid-bridge perpendicular horizontal double:
+        // [Vertical 1] -> [Horizontal Double] -> [Vertical 3] -> 4th tile breaks 90 degrees horizontally!
+        GameMove rightBridge1 = PlayOnBranch(new Domino(3, 5), branchSide: 1);
+        Assert.Equal(Orientation.VerticalDown, rightBridge1.Orientation);
+        GameMove rightBridgeDouble = PlayOnBranch(new Domino(5, 5), branchSide: 1);
+        Assert.Equal(Orientation.PerpendicularHorizontalFromTop, rightBridgeDouble.Orientation);
+        GameMove rightBridge3 = PlayOnBranch(new Domino(5, 4), branchSide: 1);
+        Assert.Equal(Orientation.VerticalDown, rightBridge3.Orientation);
+        GameMove rightRow2First = PlayOnBranch(new Domino(4, 0), branchSide: 1);
+        Assert.Equal(Orientation.HorizontalLeft, rightRow2First.Orientation);
+        Assert.Equal(34, rightRow2First.Row);
+        Assert.True((rightRow2First.Row - 0.5) - (30 + 0.5) >= DominoPlacer.HorizontalBridgeMinClearGapTileWidths);
+
+        // Now Branch 0 (Left) grows on the shared center row (already 6 cells wide):
+        // places a perpendicular vertical double [6|6] (7 cells) + 1 standard horizontal tile (9 cells >= 8 combined cap!)
+        GameMove leftDouble = PlayOnBranch(new Domino(6, 6), branchSide: 0);
+        Assert.Equal(Orientation.PerpendicularVerticalFromRight, leftDouble.Orientation);
+        GameMove leftStd = PlayOnBranch(new Domino(6, 4), branchSide: 0);
+        Assert.Equal(Orientation.HorizontalLeft, leftStd.Orientation);
+
+        // Branch 0 immediately turns VerticalUp -> 2nd vertical bridge tile -> 3rd tile breaks HorizontalRight at row 27,
+        // cleanly clearing the perpendicular vertical double [6|6] on row 30!
+        GameMove leftBridge1 = PlayOnBranch(new Domino(4, 1), branchSide: 0);
+        Assert.Equal(Orientation.VerticalUp, leftBridge1.Orientation);
+        GameMove leftBridge2 = PlayOnBranch(new Domino(1, 2), branchSide: 0);
+        Assert.Equal(Orientation.VerticalUp, leftBridge2.Orientation);
+        GameMove leftRow2First = PlayOnBranch(new Domino(2, 0), branchSide: 0);
+        Assert.Equal(Orientation.HorizontalRight, leftRow2First.Orientation);
+        Assert.Equal(27, leftRow2First.Row);
+        Assert.InRange((30 - leftRow2First.Row) * 65.0 / 62.0, 2.75, 3.50);
+        Assert.True((30 - 1.0) - (leftRow2First.Row + 0.5) >= DominoPlacer.HorizontalBridgeMinClearGapTileWidths);
     }
 }
