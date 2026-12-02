@@ -28,6 +28,7 @@ public class User(string email, string login)
     public string? AvatarUrl { get; set; }
     public string? AvatarBase64 { get; set; }
     public string AuthProvider { get; set; } = "Email";
+    public bool IsPremium { get; set; }
     public UserStats? Statistics { get; set; }
 
     public double AccuracyPercent => RoatanRankTierHelper.CalculateAccuracyPercent(OptimalMoves, TotalMoves);
@@ -54,6 +55,7 @@ public class User(string email, string login)
         AvatarUrl = user.AvatarUrl;
         AvatarBase64 = user.AvatarBase64;
         AuthProvider = user.AuthProvider;
+        IsPremium = user.IsPremium;
         Statistics = user.Statistics;
     }
 

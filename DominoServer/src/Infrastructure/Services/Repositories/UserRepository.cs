@@ -92,7 +92,25 @@ public class UserRepository(ApplicationDbContext dbContext, INationalityReposito
         string normalized = login.Trim().ToLowerInvariant();
         UserEntity? user = await dbContext.Users.FirstOrDefaultAsync(u => u.Login.ToLower() == normalized || u.Email.ToLower() == normalized);
         if (user is null || !VerifyPassword(user, password)) return null;
+        await EnsureNotActivelyBannedAsync(user.Id);
         return user.ToDomainEntity();
+    }
+
+    private async Task EnsureNotActivelyBannedAsync(long userId)
+    {
+        DateTime now = DateTime.UtcNow;
+        BanEntity? activeBan = await dbContext.Bans
+            .Where(b => b.UserId == userId && b.StartBan <= now && b.EndBan > now)
+            .OrderByDescending(b => b.EndBan)
+            .FirstOrDefaultAsync();
+
+        if (activeBan is not null)
+        {
+            string message = string.IsNullOrWhiteSpace(activeBan.Reason)
+                ? "This account has been suspended."
+                : $"This account has been suspended: {activeBan.Reason}";
+            throw new AccountBannedException(message);
+        }
     }
 
     public static bool VerifyPassword(UserEntity user, string password)
@@ -296,6 +314,8 @@ public class UserRepository(ApplicationDbContext dbContext, INationalityReposito
 
         if (existing is not null)
         {
+            await EnsureNotActivelyBannedAsync(existing.Id);
+
             bool changed = false;
             if (!string.IsNullOrWhiteSpace(avatarUrl) && !string.Equals(existing.AvatarUrl, avatarUrl.Trim(), StringComparison.Ordinal))
             {
@@ -424,6 +444,11 @@ public class UserRepository(ApplicationDbContext dbContext, INationalityReposito
             .FirstOrDefaultAsync(u => u.Id == userId);
 
         if (entity is null) return false;
+
+        List<BanEntity> bans = await dbContext.Bans
+            .Where(b => b.UserId == userId)
+            .ToListAsync();
+        if (bans.Count > 0) dbContext.Bans.RemoveRange(bans);
 
         List<FriendRequestEntity> friendRequests = await dbContext.FriendRequests
             .Where(fr => fr.UserIdApplicant == userId || fr.UserIdAsked == userId)

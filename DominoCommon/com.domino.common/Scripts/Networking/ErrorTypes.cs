@@ -44,6 +44,9 @@ namespace DominoCommon.com.domino.common.Scripts.Networking
         Unknown,
 
         // Guest restrictions
-        GuestActionNotAllowed
+        GuestActionNotAllowed,
+
+        // Moderation / LiveOps
+        AccountBanned
     }
 }

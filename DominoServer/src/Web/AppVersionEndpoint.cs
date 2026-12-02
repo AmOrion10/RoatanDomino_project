@@ -1,5 +1,8 @@
+using Application.Interfaces;
+
 using DominoCommon.com.domino.common.Scripts;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
 
 namespace Web;
 
@@ -9,10 +12,26 @@ public static class AppVersionEndpoint
 
     public static void MapAppVersionEndpoint(IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet(Route, (IConfiguration configuration) => Results.Ok(Resolve(configuration)));
+        endpoints.MapGet(Route, async (HttpContext context, IConfiguration configuration, CancellationToken ct) =>
+        {
+            ILiveOpsConfigService? liveOpsService = context.RequestServices.GetService<ILiveOpsConfigService>();
+            AppVersionOverrideDto? liveOpsOverride = null;
+            if (liveOpsService is not null)
+            {
+                LiveOpsConfigDto liveOpsConfig = await liveOpsService.GetConfigAsync(ct);
+                liveOpsOverride = liveOpsConfig.AppVersion;
+            }
+
+            return Results.Ok(Resolve(configuration, liveOpsOverride));
+        });
     }
 
     public static AppVersionInfo Resolve(IConfiguration? configuration)
+    {
+        return Resolve(configuration, liveOpsOverride: null);
+    }
+
+    public static AppVersionInfo Resolve(IConfiguration? configuration, AppVersionOverrideDto? liveOpsOverride)
     {
         IConfigurationSection? section = configuration?.GetSection("AppVersion");
 
@@ -51,6 +70,33 @@ public static class AppVersionEndpoint
             section?["ReleaseNotes"],
             "APP_RELEASE_NOTES",
             RoatanBuildConstants.DefaultReleaseNotes);
+
+        if (liveOpsOverride is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(liveOpsOverride.LatestVersion))
+            {
+                latestVersion = liveOpsOverride.LatestVersion.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(liveOpsOverride.MinRequiredVersion) &&
+                int.TryParse(liveOpsOverride.MinRequiredVersion.Trim(), out int minOverrideCode) &&
+                minOverrideCode > 0)
+            {
+                minSupportedVersionCode = minOverrideCode;
+            }
+
+            if (!string.IsNullOrWhiteSpace(liveOpsOverride.StoreUrl))
+            {
+                string storeOverride = liveOpsOverride.StoreUrl.Trim();
+                androidStoreUrl = storeOverride;
+                iosStoreUrl = storeOverride;
+            }
+
+            if (!string.IsNullOrWhiteSpace(liveOpsOverride.ForceUpdateMessage))
+            {
+                releaseNotes = liveOpsOverride.ForceUpdateMessage.Trim();
+            }
+        }
 
         return new AppVersionInfo
         {

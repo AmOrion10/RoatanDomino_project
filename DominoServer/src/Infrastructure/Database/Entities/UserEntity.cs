@@ -46,6 +46,10 @@ public class UserEntity
 
     public int AbandonedMatches { get; set; }
 
+    public bool IsPremium { get; set; }
+
+    public string UnlockedItemsJson { get; set; } = "[]";
+
     public DateOnly Birthdate { get; set; }
 
     public long? NationalityId { get; set; }
@@ -102,7 +106,8 @@ public class UserEntity
             Nationality = NationalityId is null ? null : Nationality?.Name,
             AvatarUrl = AvatarUrl,
             AvatarBase64 = Avatar is not null && Avatar.Image is { Length: > 0 } ? Convert.ToBase64String(Avatar.Image) : null,
-            AuthProvider = string.IsNullOrWhiteSpace(AuthProvider) ? "Email" : AuthProvider
+            AuthProvider = string.IsNullOrWhiteSpace(AuthProvider) ? "Email" : AuthProvider,
+            IsPremium = IsPremium
         };
     }
 }

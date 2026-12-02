@@ -41,7 +41,8 @@ public static class ExceptionExtensionMethods
         { typeof(EmailAlreadySentException), ErrorTypes.CodeAlreadySent },
         { typeof(InvalidCodeException), ErrorTypes.InvalidCode },
         { typeof(EmailCouldNotBeSentException), ErrorTypes.EmailSendError },
-        { typeof(GuestActionNotAllowedException), ErrorTypes.GuestActionNotAllowed }
+        { typeof(GuestActionNotAllowedException), ErrorTypes.GuestActionNotAllowed },
+        { typeof(AccountBannedException), ErrorTypes.AccountBanned }
     };
 
     public static ErrorTypes ToErrorType(this Exception exception)

@@ -42,6 +42,7 @@ public static class DependencyInjection
         services.AddSingleton<GameServerUpdater>();
         services.AddSingleton<OAuthStateStore>();
         services.AddSingleton<DirectChallengeService>();
+        services.AddSingleton<ILiveOpsConfigService, LiveOpsConfigService>();
         services.AddScoped<ClientDisconnectionManager>();
         services.AddScoped<ResetPasswordManager>();
         services.AddScoped<SocialAuthService>();

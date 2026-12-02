@@ -153,7 +153,8 @@ public static class DtoBuilder
             AvatarUrl = user.AvatarUrl,
             AvatarBase64 = user.AvatarBase64,
             AuthProvider = isGuest ? "Guest" : user.AuthProvider,
-            IsGuest = isGuest
+            IsGuest = isGuest,
+            IsPremium = user.IsPremium
         };
     }
 
