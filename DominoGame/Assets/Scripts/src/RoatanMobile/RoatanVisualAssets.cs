@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
+
 using UnityEngine;
 
 public static class RoatanVisualAssets
@@ -80,6 +83,9 @@ public static class RoatanVisualAssets
     public static event Action<RoatanThemeDefinition> ThemeApplied;
 
     private static readonly Dictionary<string, Sprite> DominoFaceCache = new Dictionary<string, Sprite>();
+    private static readonly Dictionary<string, Sprite> TableSurfaceThemeCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Sprite> WoodFrameThemeCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Sprite> DominoBackThemeCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
 
     public static readonly Color DeepOceanTeal = new Color(0.03f, 0.28f, 0.34f, 1f);
     public static readonly Color CaribbeanTurquoise = new Color(0.06f, 0.48f, 0.51f, 1f);
@@ -177,6 +183,9 @@ public static class RoatanVisualAssets
         IconSaveLoadSprite = CreateSaveLoadIconSprite(96);
         SandboxGridTileSprite = CreateSandboxGridTileSprite(64);
         ActiveTheme = RoatanThemeCatalog.GetUnlockedOrDefault(RoatanGameSettings.SelectedThemeId);
+        TableSurfaceSprite = GetOrCreateThemeTableSprite(ActiveTheme);
+        WoodFrameSprite = GetOrCreateThemeWoodSprite(ActiveTheme);
+        DominoBackSprite = GetOrCreateThemeDominoBackSprite(ActiveTheme);
     }
 
     public static void ApplyTheme(string themeId)
@@ -184,20 +193,63 @@ public static class RoatanVisualAssets
         EnsureInitialized();
         RoatanThemeDefinition resolved = RoatanThemeCatalog.GetUnlockedOrDefault(themeId);
         ActiveTheme = resolved;
+        TableSurfaceSprite = GetOrCreateThemeTableSprite(resolved);
+        WoodFrameSprite = GetOrCreateThemeWoodSprite(resolved);
+        DominoBackSprite = GetOrCreateThemeDominoBackSprite(resolved);
         ThemeApplied?.Invoke(resolved);
     }
 
     public static Sprite GetDominoSprite(int topPip, int bottomPip)
     {
         EnsureInitialized();
-        string key = $"{topPip}_{bottomPip}";
+        RoatanThemeDefinition theme = ActiveTheme ?? RoatanThemeCatalog.ClassicRoatan;
+        string key = $"{theme.Id}_{topPip}_{bottomPip}";
         if (DominoFaceCache.TryGetValue(key, out Sprite cached) && cached != null)
         {
             return cached;
         }
 
-        Sprite created = CreateDominoFaceSprite(128, 256, topPip, bottomPip);
+        Sprite created = CreateDominoFaceSprite(128, 256, topPip, bottomPip, theme);
         DominoFaceCache[key] = created;
+        return created;
+    }
+
+    private static Sprite GetOrCreateThemeTableSprite(RoatanThemeDefinition theme)
+    {
+        RoatanThemeDefinition resolved = theme ?? RoatanThemeCatalog.ClassicRoatan;
+        if (TableSurfaceThemeCache.TryGetValue(resolved.Id, out Sprite cached) && cached != null)
+        {
+            return cached;
+        }
+
+        Sprite created = CreateTropicalTableSprite(512, 768, resolved);
+        TableSurfaceThemeCache[resolved.Id] = created;
+        return created;
+    }
+
+    private static Sprite GetOrCreateThemeWoodSprite(RoatanThemeDefinition theme)
+    {
+        RoatanThemeDefinition resolved = theme ?? RoatanThemeCatalog.ClassicRoatan;
+        if (WoodFrameThemeCache.TryGetValue(resolved.Id, out Sprite cached) && cached != null)
+        {
+            return cached;
+        }
+
+        Sprite created = CreateWoodStripSprite(128, 128, resolved);
+        WoodFrameThemeCache[resolved.Id] = created;
+        return created;
+    }
+
+    private static Sprite GetOrCreateThemeDominoBackSprite(RoatanThemeDefinition theme)
+    {
+        RoatanThemeDefinition resolved = theme ?? RoatanThemeCatalog.ClassicRoatan;
+        if (DominoBackThemeCache.TryGetValue(resolved.Id, out Sprite cached) && cached != null)
+        {
+            return cached;
+        }
+
+        Sprite created = CreateDominoBackSprite(128, 256, resolved);
+        DominoBackThemeCache[resolved.Id] = created;
         return created;
     }
 
@@ -301,17 +353,18 @@ public static class RoatanVisualAssets
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
-    private static Sprite CreateTropicalTableSprite(int w, int h)
+    private static Sprite CreateTropicalTableSprite(int w, int h, RoatanThemeDefinition theme = null)
     {
+        RoatanThemeDefinition t = theme ?? RoatanThemeCatalog.ClassicRoatan;
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
         tex.filterMode = FilterMode.Bilinear;
         Color[] pixels = new Color[w * h];
 
-        Color centerCol = new Color(0.08f, 0.53f, 0.54f, 1f); // Luminous Roatan lagoon turquoise-emerald
-        Color edgeCol = new Color(0.03f, 0.25f, 0.30f, 1f);   // Deep Caribbean reef edge
-        Color woodOuter = WarmTeak;
-        Color woodInner = RichMahogany;
-        Color goldTrim = new Color(0.86f, 0.67f, 0.24f, 1f);
+        Color centerCol = t.TableCenterColor;
+        Color edgeCol = t.TableEdgeColor;
+        Color woodOuter = t.WoodOuterColor;
+        Color woodInner = t.WoodInnerColor;
+        Color goldTrim = t.AccentGoldColor;
 
         int woodBorder = 22;
         int trimWidth = 3;
@@ -338,12 +391,12 @@ public static class RoatanVisualAssets
                 {
                     float radial = Mathf.Clamp01(Mathf.Sqrt(nx * nx * 0.85f + ny * ny * 0.65f));
                     Color col = Color.Lerp(centerCol, edgeCol, radial * radial);
-                    // Subtle tropical woven felt + soft ocean caustics
+                    // Subtle woven felt + soft ocean caustics
                     float wave = Mathf.PerlinNoise(x * 0.025f, y * 0.025f) * 0.045f;
                     float grain = ((x + y) % 2 == 0 ? 0.008f : -0.008f);
                     col.r = Mathf.Clamp01(col.r + wave + grain);
-                    col.g = Mathf.Clamp01(col.g + wave * 1.2f + grain);
-                    col.b = Mathf.Clamp01(col.b + wave * 1.1f + grain);
+                    col.g = Mathf.Clamp01(col.g + wave * 1.15f + grain);
+                    col.b = Mathf.Clamp01(col.b + wave * 1.10f + grain);
                     pixels[y * w + x] = col;
                 }
             }
@@ -354,8 +407,9 @@ public static class RoatanVisualAssets
         return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
     }
 
-    private static Sprite CreateWoodStripSprite(int w, int h)
+    private static Sprite CreateWoodStripSprite(int w, int h, RoatanThemeDefinition theme = null)
     {
+        RoatanThemeDefinition t = theme ?? RoatanThemeCatalog.ClassicRoatan;
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
         tex.filterMode = FilterMode.Bilinear;
         Color[] pixels = new Color[w * h];
@@ -365,8 +419,8 @@ public static class RoatanVisualAssets
             for (int x = 0; x < w; x++)
             {
                 float g = Mathf.PerlinNoise(x * 0.04f, y * 0.25f);
-                Color col = Color.Lerp(RichMahogany, WarmTeak, g);
-                if (y >= h - 4) col = IslandGold;
+                Color col = Color.Lerp(t.WoodInnerColor, t.WoodOuterColor, g);
+                if (y >= h - 4) col = t.AccentGoldColor;
                 pixels[y * w + x] = col;
             }
         }
@@ -376,12 +430,15 @@ public static class RoatanVisualAssets
         return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
     }
 
-    private static Sprite CreateDominoBackSprite(int w, int h)
+    private static Sprite CreateDominoBackSprite(int w, int h, RoatanThemeDefinition theme = null)
     {
+        RoatanThemeDefinition t = theme ?? RoatanThemeCatalog.ClassicRoatan;
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
         tex.filterMode = FilterMode.Bilinear;
         Color[] pixels = new Color[w * h];
         int radius = 18;
+        Color trimCol = t.AccentGoldColor;
+        Color fillCol = Color.Lerp(t.CardBgColor, t.TableEdgeColor, 0.35f);
 
         for (int y = 0; y < h; y++)
         {
@@ -389,8 +446,8 @@ public static class RoatanVisualAssets
             {
                 float a = RoundedRectAlpha(x, y, w, h, radius);
                 bool inBorder = x < 8 || x >= w - 8 || y < 8 || y >= h - 8;
-                Color c = inBorder ? new Color(0.84f, 0.67f, 0.28f, a) : new Color(0.08f, 0.23f, 0.32f, a);
-                pixels[y * w + x] = c;
+                Color baseCol = inBorder ? trimCol : fillCol;
+                pixels[y * w + x] = new Color(baseCol.r, baseCol.g, baseCol.b, a);
             }
         }
 
@@ -587,19 +644,32 @@ public static class RoatanVisualAssets
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
-    private static Sprite CreateDominoFaceSprite(int w, int h, int topPip, int bottomPip)
+    private static Sprite CreateDominoFaceSprite(int w, int h, int topPip, int bottomPip, RoatanThemeDefinition theme = null)
     {
+        RoatanThemeDefinition active = theme ?? RoatanThemeCatalog.ClassicRoatan;
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
         tex.filterMode = FilterMode.Bilinear;
         Color[] pixels = new Color[w * h];
 
         int radius = 18;
-        Color faceTop = new Color(0.99f, 0.98f, 0.94f, 1f);
-        Color faceBottom = new Color(0.92f, 0.89f, 0.82f, 1f);
-        Color borderCol = new Color(0.73f, 0.68f, 0.58f, 1f);
-        Color dividerCol = new Color(0.22f, 0.20f, 0.18f, 0.85f);
+        Color baseFace = active.TileFaceColor;
+        float luminance = baseFace.r * 0.299f + baseFace.g * 0.587f + baseFace.b * 0.114f;
+        bool isDarkBone = luminance < 0.38f;
 
-        // Fill ivory tile body with subtle bevel
+        Color faceTop = isDarkBone
+            ? Color.Lerp(baseFace, new Color(0.28f, 0.30f, 0.35f, 1f), 0.30f)
+            : Color.Lerp(baseFace, Color.white, 0.25f);
+        Color faceBottom = isDarkBone
+            ? Color.Lerp(baseFace, Color.black, 0.28f)
+            : Color.Lerp(baseFace, new Color(0.84f, 0.80f, 0.72f, 1f), 0.35f);
+        Color borderCol = isDarkBone
+            ? Color.Lerp(active.AccentGoldColor, new Color(0.68f, 0.54f, 0.22f, 1f), 0.35f)
+            : Color.Lerp(new Color(0.73f, 0.68f, 0.58f, 1f), active.AccentGoldColor, 0.22f);
+        Color dividerCol = isDarkBone
+            ? new Color(active.AccentGoldColor.r, active.AccentGoldColor.g, active.AccentGoldColor.b, 0.92f)
+            : new Color(0.22f, 0.20f, 0.18f, 0.85f);
+
+        // Fill tile body with subtle bevel
         for (int y = 0; y < h; y++)
         {
             float t = (float)y / (h - 1);
@@ -628,19 +698,19 @@ public static class RoatanVisualAssets
         }
 
         // Draw crisp pips (note: Texture2D y=0 is bottom, y=h-1 is top)
-        DrawPipsOnHalf(pixels, w, h, topPip, isTopHalf: true);
-        DrawPipsOnHalf(pixels, w, h, bottomPip, isTopHalf: false);
+        DrawPipsOnHalf(pixels, w, h, topPip, isTopHalf: true, isDarkBone: isDarkBone, accentGold: active.AccentGoldColor);
+        DrawPipsOnHalf(pixels, w, h, bottomPip, isTopHalf: false, isDarkBone: isDarkBone, accentGold: active.AccentGoldColor);
 
         tex.SetPixels(pixels);
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
     }
 
-    private static void DrawPipsOnHalf(Color[] pixels, int w, int h, int count, bool isTopHalf)
+    private static void DrawPipsOnHalf(Color[] pixels, int w, int h, int count, bool isTopHalf, bool isDarkBone, Color accentGold)
     {
         if (count <= 0) return;
 
-        Color pipColor = GetPipColor(count);
+        Color pipColor = GetPipColor(count, isDarkBone, accentGold);
         float halfH = h * 0.5f;
         float centerY = isTopHalf ? halfH * 1.5f : halfH * 0.5f;
         float centerX = w * 0.5f;
@@ -709,8 +779,23 @@ public static class RoatanVisualAssets
         }
     }
 
-    private static Color GetPipColor(int count)
+    private static Color GetPipColor(int count, bool isDarkBone = false, Color? accentGold = null)
     {
+        if (isDarkBone)
+        {
+            Color gold = accentGold ?? new Color(0.96f, 0.78f, 0.30f, 1f);
+            switch (count)
+            {
+                case 1: return new Color(0.36f, 0.84f, 1.00f, 1f); // Luminous cyan
+                case 2: return new Color(0.34f, 0.92f, 0.62f, 1f); // Emerald mint
+                case 3: return new Color(1.00f, 0.44f, 0.42f, 1f); // Coral ruby
+                case 4: return new Color(1.00f, 0.70f, 0.34f, 1f); // Amber gold
+                case 5: return new Color(0.96f, 0.94f, 0.88f, 1f); // Warm ivory
+                case 6: return gold;                               // Burnished gold
+                default: return gold;
+            }
+        }
+
         // Classic color-coded high-contrast pips (super easy to scan on phones like Jogatina!)
         switch (count)
         {
@@ -2279,9 +2364,70 @@ public static class RoatanThemeCatalog
         return null;
     }
 
+    public static bool IsThemeEnabled(string themeId)
+    {
+        return RoatanRemoteConfigManager.IsThemeEnabledStatic(themeId);
+    }
+
+    public static bool IsThemeUnlocked(string themeId)
+    {
+        return RoatanRemoteConfigManager.IsThemeUnlockedStatic(themeId, out _);
+    }
+
+    public static bool IsThemeUnlocked(string themeId, out ThemeCatalogItemDto liveItem)
+    {
+        return RoatanRemoteConfigManager.IsThemeUnlockedStatic(themeId, out liveItem);
+    }
+
+    public static string GetLiveDisplayName(RoatanThemeDefinition def)
+    {
+        if (def == null) return ClassicRoatan.DisplayName;
+        ThemeCatalogItemDto live = RoatanRemoteConfigManager.GetThemeCatalogItemStatic(def.Id);
+        return (live != null && !string.IsNullOrWhiteSpace(live.DisplayName))
+            ? live.DisplayName.Trim()
+            : def.DisplayName;
+    }
+
+    public static string GetLiveBadgeText(RoatanThemeDefinition def, string activeThemeId)
+    {
+        if (def == null) return "ACTIVE";
+        bool unlocked = IsThemeUnlocked(def.Id, out ThemeCatalogItemDto live);
+        if (live != null && !live.Enabled)
+        {
+            return "DISABLED";
+        }
+        if (unlocked && string.Equals(def.Id, activeThemeId, StringComparison.OrdinalIgnoreCase))
+        {
+            return "ACTIVE";
+        }
+        if (unlocked)
+        {
+            return "UNLOCKED";
+        }
+        return RoatanRemoteConfigManager.FormatThemeCompactBadgePrice(live);
+    }
+
     public static RoatanThemeDefinition GetUnlockedOrDefault(string themeId)
     {
         RoatanThemeDefinition found = FindById(themeId);
-        return (found != null && found.IsUnlocked) ? found : ClassicRoatan;
+        if (found != null && IsThemeUnlocked(found.Id))
+        {
+            return found;
+        }
+
+        if (IsThemeUnlocked(ClassicRoatanId))
+        {
+            return ClassicRoatan;
+        }
+
+        for (int i = 0; i < Themes.Length; i++)
+        {
+            if (IsThemeUnlocked(Themes[i].Id))
+            {
+                return Themes[i];
+            }
+        }
+
+        return ClassicRoatan;
     }
 }

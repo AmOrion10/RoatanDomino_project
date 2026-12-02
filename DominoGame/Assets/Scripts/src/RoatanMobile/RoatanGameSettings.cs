@@ -333,22 +333,43 @@ public static class RoatanGameSettings
     {
         EnsureInitialized();
         RoatanThemeDefinition def = RoatanThemeCatalog.FindById(themeId);
-        if (def == null || !def.IsUnlocked)
+        if (def == null || !RoatanThemeCatalog.IsThemeUnlocked(def.Id))
         {
             return false;
         }
 
-        if (string.Equals(selectedThemeId, def.Id, StringComparison.OrdinalIgnoreCase))
+        bool changed = !string.Equals(selectedThemeId, def.Id, StringComparison.OrdinalIgnoreCase);
+        selectedThemeId = def.Id;
+        if (changed)
         {
-            return true;
+            PlayerPrefs.SetString(PrefSelectedThemeKey, selectedThemeId);
+            PlayerPrefs.Save();
         }
 
-        selectedThemeId = def.Id;
-        PlayerPrefs.SetString(PrefSelectedThemeKey, selectedThemeId);
-        PlayerPrefs.Save();
         RoatanVisualAssets.ApplyTheme(selectedThemeId);
-        NotifyChanged();
+        if (changed)
+        {
+            NotifyChanged();
+        }
         return true;
+    }
+
+    public static void RevalidateSelectedTheme()
+    {
+        EnsureInitialized();
+        string desired = PlayerPrefs.GetString(PrefSelectedThemeKey, selectedThemeId);
+        RoatanThemeDefinition resolved = RoatanThemeCatalog.GetUnlockedOrDefault(desired);
+        bool changed = !string.Equals(selectedThemeId, resolved.Id, StringComparison.OrdinalIgnoreCase);
+        selectedThemeId = resolved.Id;
+        if (RoatanVisualAssets.ActiveTheme == null ||
+            !string.Equals(RoatanVisualAssets.ActiveTheme.Id, selectedThemeId, StringComparison.OrdinalIgnoreCase))
+        {
+            RoatanVisualAssets.ApplyTheme(selectedThemeId);
+        }
+        if (changed)
+        {
+            NotifyChanged();
+        }
     }
 
     /// <summary>
