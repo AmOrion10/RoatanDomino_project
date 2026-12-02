@@ -29,6 +29,10 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
         {
             throw new WrongPositionForDominoException("Current hand has ended; waiting for next round.");
         }
+        if (!game.IsLegacyDrawAdvance && game.Phase == MatchPhase.CHOOSE_POSER)
+        {
+            throw new WrongPositionForDominoException("Waiting for Call Your Padna poser choice.");
+        }
         GameAction gameAction = new(GameActionType.Default);
 
         if (request.ActionType == PlayActionType.PlaceDomino)
@@ -38,7 +42,23 @@ public class NextGameActionCommandHandler(IGameManager gameManager) : ICommandHa
                 throw new WrongPositionForDominoException("Missing domino placement payload.");
             }
 
-            if (game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0)
+            if (!game.IsLegacyDrawAdvance &&
+                game.Phase == MatchPhase.AWAITING_POSE &&
+                game.MoveHistory.MoveHistory.Count == 0)
+            {
+                bool isSlam = request.IsSlam || request.Move.IsSlam;
+                bool placedOpening = game.PlaceOpeningDomino(
+                    game.PlayerPlaying.Id,
+                    new Domino(request.Move.Domino.Side1, request.Move.Domino.Side2),
+                    isSlam: isSlam);
+                if (!placedOpening) throw new WrongPositionForDominoException("Wrong position for this domino");
+                gameAction.PlacedDomino = game.LastGameMove;
+                game.NextTurn();
+                gameAction.Type = game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0
+                    ? GameActionType.NextPlayerCanPlay
+                    : GameActionType.NextPlayerBlocked;
+            }
+            else if (game.GetPlayerPossibleMoves(game.PlayerPlaying).Count > 0)
             {
                 bool isSlam = request.IsSlam || request.Move.IsSlam;
                 GameMove move = new(

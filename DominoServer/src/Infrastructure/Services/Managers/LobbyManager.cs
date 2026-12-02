@@ -59,7 +59,7 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
         }
     }
 
-    public Lobby CreateLobby(IClient creator, int maxNumberOfPlayer, bool lobbyPublic, string name, bool ranked = false, string? code = null, TableStyle? tableStyle = null, MatchFormat? matchFormat = null, bool? oneOnePlayoff = null, int? turnTimerSeconds = null, int? autoSkipSeconds = null, BotSpeedMode? botSpeedMode = null)
+    public Lobby CreateLobby(IClient creator, int maxNumberOfPlayer, bool lobbyPublic, string name, bool ranked = false, string? code = null, TableStyle? tableStyle = null, MatchFormat? matchFormat = null, bool? oneOnePlayoff = null, int? turnTimerSeconds = null, int? autoSkipSeconds = null, BotSpeedMode? botSpeedMode = null, RoatanTableStyle? roatanTableStyle = null)
     {
         int effectiveMax = NormalizeMaxPlayers(maxNumberOfPlayer, matchFormat);
         code ??= codeGenerator.GenerateCodeForLobby();
@@ -67,7 +67,10 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
         BotSpeedMode? lockedOnlineBotSpeed = botSpeedMode.HasValue
             ? MatchTimingConfig.DefaultOnlineBotSpeedMode
             : null;
-        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff, isHouseTable: false, turnTimerSeconds: turnTimerSeconds, autoSkipSeconds: autoSkipSeconds, botSpeedMode: lockedOnlineBotSpeed)
+        RoatanTableStyle normalizedLayoutStyle = roatanTableStyle.HasValue && Enum.IsDefined(typeof(RoatanTableStyle), roatanTableStyle.Value)
+            ? roatanTableStyle.Value
+            : RoatanTableStyle.Horizontal;
+        Lobby lobby = new(lobbyIdCounter++, lobbyCreator, effectiveMax, lobbyPublic, name, ranked, code, tableStyle, matchFormat, oneOnePlayoff, isHouseTable: false, turnTimerSeconds: turnTimerSeconds, autoSkipSeconds: autoSkipSeconds, botSpeedMode: lockedOnlineBotSpeed, roatanTableStyle: normalizedLayoutStyle)
         {
             PlayersInLobby = [lobbyCreator],
             ChatId = chatManager.CreateChat("Table")
@@ -78,6 +81,53 @@ public class LobbyManager(ITimerManager timerManager, ICodeGenerator codeGenerat
         }
         chatManager.ClientJoinChat(creator, lobby.ChatId);
         return lobby;
+    }
+
+    public bool TryUpdateRoatanTableStyle(IClient requester, int lobbyId, RoatanTableStyle tableStyle, out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        if (!Enum.IsDefined(typeof(RoatanTableStyle), tableStyle))
+        {
+            errorMessage = "Invalid table style selection.";
+            return false;
+        }
+
+        lock (lobbies)
+        {
+            Lobby? lobby = lobbies.FirstOrDefault(l => l.Id == lobbyId);
+            if (lobby is null || requester.User is null)
+            {
+                errorMessage = "Table not found or match has already started.";
+                return false;
+            }
+
+            if (!lobby.IsHost(requester.User.Id))
+            {
+                errorMessage = "Only the table host can change Table Style.";
+                return false;
+            }
+
+            LobbyPlayer? hostSeat = lobby.PlayersInLobby.FirstOrDefault(p => !p.IsBot && p.Id == requester.User.Id);
+            if (hostSeat is not null && hostSeat.IsReady)
+            {
+                errorMessage = "Table Style can only be changed before hitting Ready.";
+                return false;
+            }
+
+            if (lobby.Timer.HasStarted)
+            {
+                errorMessage = "Table Style is locked once match launch countdown starts.";
+                return false;
+            }
+
+            if (lobby.RoatanTableStyle != tableStyle)
+            {
+                lobby.RoatanTableStyle = tableStyle;
+                lobby.BumpStateVersion();
+            }
+
+            return true;
+        }
     }
 
     public Lobby CreateTeamChallengeLobby(

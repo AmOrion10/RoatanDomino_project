@@ -18,6 +18,9 @@ public class SandboxLayoutSnapshot
     public float CameraZoom = 1f;
     public Vector2 CameraPan;
     public List<SandboxTileData> Tiles = new List<SandboxTileData>();
+    public List<SandboxTextBoxData> TextBoxes = new List<SandboxTextBoxData>();
+    public List<SandboxDrawStrokeData> DrawStrokes = new List<SandboxDrawStrokeData>();
+    public SandboxPocketRulerData PocketRuler = new SandboxPocketRulerData();
 
     public SandboxLayoutSnapshot()
     {
@@ -27,6 +30,9 @@ public class SandboxLayoutSnapshot
         CameraZoom = 1f;
         CameraPan = Vector2.zero;
         Tiles = new List<SandboxTileData>();
+        TextBoxes = new List<SandboxTextBoxData>();
+        DrawStrokes = new List<SandboxDrawStrokeData>();
+        PocketRuler = new SandboxPocketRulerData();
     }
 }
 
@@ -40,6 +46,8 @@ public struct SandboxSavedLayoutInfo
     public string LayoutName;
     public string SavedAtUtc;
     public int TileCount;
+    public int TextBoxCount;
+    public int DrawStrokeCount;
 }
 
 /// <summary>
@@ -55,13 +63,47 @@ public static class SandboxLayoutSerializer
     public static string ToJson(SandboxLayoutSnapshot snapshot, bool prettyPrint = true)
     {
         if (snapshot == null) return "{}";
+        EnsureSnapshotCollections(snapshot);
         return JsonUtility.ToJson(snapshot, prettyPrint);
     }
 
     public static SandboxLayoutSnapshot FromJson(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
-        return JsonUtility.FromJson<SandboxLayoutSnapshot>(json);
+        SandboxLayoutSnapshot snapshot = JsonUtility.FromJson<SandboxLayoutSnapshot>(json);
+        if (snapshot != null) EnsureSnapshotCollections(snapshot);
+        return snapshot;
+    }
+
+    private static void EnsureSnapshotCollections(SandboxLayoutSnapshot snapshot)
+    {
+        if (snapshot == null) return;
+        if (snapshot.TableConfig == null) snapshot.TableConfig = new SandboxTableConfig();
+        if (snapshot.Tiles == null) snapshot.Tiles = new List<SandboxTileData>();
+        if (snapshot.TextBoxes == null) snapshot.TextBoxes = new List<SandboxTextBoxData>();
+        if (snapshot.DrawStrokes == null) snapshot.DrawStrokes = new List<SandboxDrawStrokeData>();
+        if (snapshot.PocketRuler == null) snapshot.PocketRuler = new SandboxPocketRulerData();
+        snapshot.PocketRuler.Sanitize();
+
+        for (int i = 0; i < snapshot.TextBoxes.Count; i++)
+        {
+            SandboxTextBoxData tb = snapshot.TextBoxes[i];
+            if (tb == null) continue;
+            if (string.IsNullOrEmpty(tb.Id)) tb.Id = Guid.NewGuid().ToString("N");
+            if (tb.Text == null) tb.Text = string.Empty;
+            tb.FontSize = Mathf.Clamp(tb.FontSize > 1f ? tb.FontSize : SandboxTextBoxData.DefaultFontSize, SandboxTextBoxData.MinFontSize, SandboxTextBoxData.MaxFontSize);
+            tb.ColorHex = SandboxAnnotationPalette.NormalizeHex(tb.ColorHex, SandboxAnnotationPalette.GoldHex);
+        }
+
+        for (int i = 0; i < snapshot.DrawStrokes.Count; i++)
+        {
+            SandboxDrawStrokeData st = snapshot.DrawStrokes[i];
+            if (st == null) continue;
+            if (string.IsNullOrEmpty(st.Id)) st.Id = Guid.NewGuid().ToString("N");
+            if (st.Points == null) st.Points = new List<Vector2>();
+            st.Thickness = Mathf.Clamp(st.Thickness > 0.5f ? st.Thickness : SandboxDrawStrokeData.PresetMediumThickness, SandboxDrawStrokeData.MinThickness, SandboxDrawStrokeData.MaxThickness);
+            st.ColorHex = SandboxAnnotationPalette.NormalizeHex(st.ColorHex, SandboxAnnotationPalette.GoldHex);
+        }
     }
 
     /// <summary>
@@ -131,6 +173,8 @@ public static class SandboxLayoutSerializer
                 string layoutName = fileName;
                 string savedAt = File.GetLastWriteTimeUtc(path).ToString("yyyy-MM-dd HH:mm 'UTC'");
                 int tileCount = 0;
+                int textBoxCount = 0;
+                int drawStrokeCount = 0;
 
                 try
                 {
@@ -141,6 +185,8 @@ public static class SandboxLayoutSerializer
                         if (!string.IsNullOrWhiteSpace(parsed.LayoutName)) layoutName = parsed.LayoutName;
                         if (!string.IsNullOrWhiteSpace(parsed.SavedAtUtc)) savedAt = parsed.SavedAtUtc;
                         tileCount = parsed.Tiles != null ? parsed.Tiles.Count : 0;
+                        textBoxCount = parsed.TextBoxes != null ? parsed.TextBoxes.Count : 0;
+                        drawStrokeCount = parsed.DrawStrokes != null ? parsed.DrawStrokes.Count : 0;
                     }
                 }
                 catch
@@ -154,7 +200,9 @@ public static class SandboxLayoutSerializer
                     FilePath = path,
                     LayoutName = layoutName,
                     SavedAtUtc = savedAt,
-                    TileCount = tileCount
+                    TileCount = tileCount,
+                    TextBoxCount = textBoxCount,
+                    DrawStrokeCount = drawStrokeCount
                 });
             }
         }
@@ -186,8 +234,7 @@ public static class SandboxLayoutSerializer
                 error = "Failed to parse layout JSON.";
                 return false;
             }
-            if (snapshot.Tiles == null) snapshot.Tiles = new List<SandboxTileData>();
-            if (snapshot.TableConfig == null) snapshot.TableConfig = new SandboxTableConfig();
+            EnsureSnapshotCollections(snapshot);
             return true;
         }
         catch (Exception ex)

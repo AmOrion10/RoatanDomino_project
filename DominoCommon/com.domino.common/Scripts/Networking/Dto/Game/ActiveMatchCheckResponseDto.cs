@@ -29,5 +29,8 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Dto.Game
 
         [JsonProperty(PropertyName = "ttl")]
         public string MatchTitle { get; set; }
+
+        [JsonProperty(PropertyName = "rts", NullValueHandling = NullValueHandling.Ignore)]
+        public RoatanTableStyle RoatanTableStyle { get; set; } = RoatanTableStyle.Horizontal;
     }
 }

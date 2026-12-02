@@ -11,7 +11,7 @@ using UnityEngine.UI;
 /// <summary>
 /// Manages anti-cheating Caribbean Quick-Emote Wheel (Table Talk), floating avatar speech bubbles,
 /// major-event celebratory banners (Game Bruk, Six-Lov, Cut-Throat), and the "Call Your Padna"
-/// (CHOOSE_POSER) 8-second countdown prompt.
+/// (CHOOSE_POSER) 25-second countdown prompt with Hide / View Hand peek toggle.
 /// </summary>
 public class RoatanTableTalkUI : MonoBehaviour
 {
@@ -50,18 +50,26 @@ public class RoatanTableTalkUI : MonoBehaviour
     private float celebrationHideAtUnscaledTime;
     private int celebrationGeneration;
 
-    // "Call Your Padna" CHOOSE_POSER modal
+    // "Call Your Padna" CHOOSE_POSER modal + Hide / View Hand floating restore pill
     private GameObject choosePoserOverlay;
     private TMP_Text choosePoserTimerLabel;
     private Image choosePoserProgressFill;
     private Button poseMyselfBtn;
     private Button passPadnaBtn;
     private TMP_Text passPadnaBtnLabel;
+    private Button viewHandBtn;
+    private GameObject choosePoserRestoreObj;
+    private Button choosePoserRestoreBtn;
+    private TMP_Text choosePoserRestoreLabel;
     private Coroutine choosePoserRoutine;
     private Action<PoserChoice> activePoserCallback;
-    private bool poserChoiceResolved;
+    private Func<bool> activePoserPausePredicate;
+    private bool poserChoiceResolved = true;
+    private bool isChoosePoserMinimized;
 
     public bool IsEmoteWheelOpen => emoteWheelBackdrop != null && emoteWheelBackdrop.activeSelf;
+    public bool IsChoosePoserActive => !poserChoiceResolved && activePoserCallback != null;
+    public bool IsChoosePoserMinimized => IsChoosePoserActive && isChoosePoserMinimized;
 
     public void Initialize(Transform matchScreenRoot, TMP_FontAsset font, Action<string> onHumanEmoteSelected)
     {
@@ -164,12 +172,25 @@ public class RoatanTableTalkUI : MonoBehaviour
     {
         ClearAllBubbles();
         CloseEmoteWheel();
-        if (choosePoserOverlay != null) choosePoserOverlay.SetActive(false);
+        DismissChoosePoserPrompt();
+    }
+
+    /// <summary>
+    /// Cancels and hides the "Call Your Padna" modal and floating restore button without firing the confirmation callback.
+    /// </summary>
+    public void DismissChoosePoserPrompt()
+    {
+        poserChoiceResolved = true;
+        isChoosePoserMinimized = false;
+        activePoserCallback = null;
+        activePoserPausePredicate = null;
         if (choosePoserRoutine != null)
         {
             StopCoroutine(choosePoserRoutine);
             choosePoserRoutine = null;
         }
+        if (choosePoserOverlay != null) choosePoserOverlay.SetActive(false);
+        if (choosePoserRestoreObj != null) choosePoserRestoreObj.SetActive(false);
     }
 
     public void ShowSpeechBubble(string speakerName, string phrase, Vector2 anchoredPos)
@@ -226,7 +247,12 @@ public class RoatanTableTalkUI : MonoBehaviour
         celebrationRoutine = StartCoroutine(AnimateCelebrationBannerCoroutine(gen, title, subtitle, accentColor, clampedHold));
     }
 
-    public void ShowChoosePoserPrompt(string partnerName, float timeoutSeconds, Action<PoserChoice> onConfirmed)
+    public void ShowChoosePoserPrompt(
+        string partnerName,
+        float timeoutSeconds,
+        Action<PoserChoice> onConfirmed,
+        Func<bool> shouldPauseTimer = null,
+        float totalDurationSeconds = -1f)
     {
         if (choosePoserOverlay == null)
         {
@@ -234,21 +260,61 @@ public class RoatanTableTalkUI : MonoBehaviour
             return;
         }
 
-        if (choosePoserRoutine != null) StopCoroutine(choosePoserRoutine);
-        activePoserCallback = onConfirmed;
-        poserChoiceResolved = false;
+        if (choosePoserRoutine != null)
+        {
+            StopCoroutine(choosePoserRoutine);
+            choosePoserRoutine = null;
+        }
 
-        passPadnaBtnLabel.text = $"Pass Pose to Padna ({partnerName})";
+        float clampedRemaining = Mathf.Max(0.5f, timeoutSeconds);
+        float clampedTotal = totalDurationSeconds > 0f ? Mathf.Max(clampedRemaining, totalDurationSeconds) : clampedRemaining;
+
+        activePoserCallback = onConfirmed;
+        activePoserPausePredicate = shouldPauseTimer;
+        poserChoiceResolved = false;
+        isChoosePoserMinimized = false;
+
+        string safePartner = string.IsNullOrWhiteSpace(partnerName) ? "Padna" : partnerName;
+        passPadnaBtnLabel.text = $"Pass Pose to Padna ({safePartner})";
+        UpdateChoosePoserCountdownVisuals(clampedRemaining, clampedTotal);
+
+        if (choosePoserRestoreObj != null) choosePoserRestoreObj.SetActive(false);
         choosePoserOverlay.SetActive(true);
         choosePoserOverlay.transform.SetAsLastSibling();
 
-        choosePoserRoutine = StartCoroutine(RunChoosePoserCountdownCoroutine(timeoutSeconds));
+        choosePoserRoutine = StartCoroutine(RunChoosePoserCountdownCoroutine(clampedRemaining, clampedTotal));
+    }
+
+    public void SetChoosePoserMinimized(bool minimized)
+    {
+        if (poserChoiceResolved) return;
+        isChoosePoserMinimized = minimized;
+        RoatanSoundFX.Instance?.PlayTap();
+
+        if (choosePoserOverlay != null)
+        {
+            choosePoserOverlay.SetActive(!minimized);
+            if (!minimized)
+            {
+                choosePoserOverlay.transform.SetAsLastSibling();
+            }
+        }
+
+        if (choosePoserRestoreObj != null)
+        {
+            choosePoserRestoreObj.SetActive(minimized);
+            if (minimized)
+            {
+                choosePoserRestoreObj.transform.SetAsLastSibling();
+            }
+        }
     }
 
     private void ConfirmPoser(PoserChoice choice)
     {
         if (poserChoiceResolved) return;
         poserChoiceResolved = true;
+        isChoosePoserMinimized = false;
 
         if (choosePoserRoutine != null)
         {
@@ -257,27 +323,49 @@ public class RoatanTableTalkUI : MonoBehaviour
         }
 
         if (choosePoserOverlay != null) choosePoserOverlay.SetActive(false);
+        if (choosePoserRestoreObj != null) choosePoserRestoreObj.SetActive(false);
+
+        Action<PoserChoice> callback = activePoserCallback;
+        activePoserCallback = null;
+        activePoserPausePredicate = null;
+
         RoatanSoundFX.Instance?.PlayTap();
-        activePoserCallback?.Invoke(choice);
+        callback?.Invoke(choice);
     }
 
-    private IEnumerator RunChoosePoserCountdownCoroutine(float duration)
+    private void UpdateChoosePoserCountdownVisuals(float remaining, float totalDuration)
     {
-        float remaining = duration;
+        int secs = Mathf.Max(0, Mathf.CeilToInt(remaining));
+        if (choosePoserTimerLabel != null)
+        {
+            choosePoserTimerLabel.text = $"Auto-selecting \"Pose Myself\" in {secs}s...";
+        }
+        if (choosePoserProgressFill != null)
+        {
+            choosePoserProgressFill.fillAmount = totalDuration > 0f ? Mathf.Clamp01(remaining / totalDuration) : 0f;
+        }
+        if (choosePoserRestoreLabel != null)
+        {
+            choosePoserRestoreLabel.text = $"Show Pose Choice ({secs}s)";
+        }
+    }
+
+    private IEnumerator RunChoosePoserCountdownCoroutine(float remaining, float totalDuration)
+    {
         while (remaining > 0f && !poserChoiceResolved)
         {
-            int secs = Mathf.CeilToInt(remaining);
-            choosePoserTimerLabel.text = $"Auto-selecting \"Pose Myself\" in {secs}s...";
-            if (choosePoserProgressFill != null)
+            UpdateChoosePoserCountdownVisuals(remaining, totalDuration);
+
+            if (activePoserPausePredicate == null || !activePoserPausePredicate())
             {
-                choosePoserProgressFill.fillAmount = Mathf.Clamp01(remaining / duration);
+                remaining -= Time.deltaTime;
             }
-            remaining -= Time.deltaTime;
             yield return null;
         }
 
         if (!poserChoiceResolved)
         {
+            UpdateChoosePoserCountdownVisuals(0f, totalDuration);
             ConfirmPoser(PoserChoice.POSE_MYSELF);
         }
     }
@@ -430,12 +518,25 @@ public class RoatanTableTalkUI : MonoBehaviour
         Image dim = choosePoserOverlay.AddComponent<Image>();
         dim.color = new Color(0f, 0f, 0f, 0.72f);
 
-        GameObject card = CreateCard(choosePoserOverlay.transform, "PadnaCard", RoatanVisualAssets.DarkSlate, Vector2.zero, new Vector2(880f, 590f));
-        CreateText(card.transform, "Title", "CALL YOUR PADNA!", 46, FontStyles.Bold, RoatanVisualAssets.IslandGold, new Vector2(0f, 215f), new Vector2(820f, 64f));
-        CreateText(card.transform, "Desc", "Your pair won the hand! Choose who poses any tile to open the next hand (partner tiles stay hidden).", 27, FontStyles.Normal, new Color(0.88f, 0.94f, 0.95f, 1f), new Vector2(0f, 125f), new Vector2(800f, 92f));
+        GameObject card = CreateCard(choosePoserOverlay.transform, "PadnaCard", RoatanVisualAssets.DarkSlate, Vector2.zero, new Vector2(880f, 692f));
+        GameObject cardOutline = new GameObject("CardGoldOutline");
+        cardOutline.transform.SetParent(card.transform, false);
+        RectTransform cor = cardOutline.AddComponent<RectTransform>();
+        cor.anchorMin = Vector2.zero;
+        cor.anchorMax = Vector2.one;
+        cor.offsetMin = Vector2.zero;
+        cor.offsetMax = Vector2.zero;
+        Image corImg = cardOutline.AddComponent<Image>();
+        corImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
+        corImg.type = Image.Type.Sliced;
+        corImg.color = RoatanVisualAssets.OrientationGold;
+        corImg.raycastTarget = false;
+
+        CreateText(card.transform, "Title", "CALL YOUR PADNA!", 46, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(0f, 266f), new Vector2(820f, 64f));
+        CreateText(card.transform, "Desc", "Your pair won the hand! Inspect your new tiles and choose who poses first (partner tiles stay hidden).", 26, FontStyles.Normal, new Color(0.88f, 0.94f, 0.95f, 1f), new Vector2(0f, 178f), new Vector2(800f, 92f));
 
         // Countdown progress bar
-        GameObject barBg = CreateCard(card.transform, "TimerBarBg", new Color(0.14f, 0.22f, 0.28f, 1f), new Vector2(0f, 44f), new Vector2(720f, 22f));
+        GameObject barBg = CreateCard(card.transform, "TimerBarBg", new Color(0.14f, 0.22f, 0.28f, 1f), new Vector2(0f, 102f), new Vector2(720f, 22f));
         GameObject barFillObj = new GameObject("TimerBarFill");
         barFillObj.transform.SetParent(barBg.transform, false);
         RectTransform fillRect = barFillObj.AddComponent<RectTransform>();
@@ -447,15 +548,81 @@ public class RoatanTableTalkUI : MonoBehaviour
         choosePoserProgressFill.sprite = RoatanVisualAssets.RoundedCardSprite;
         choosePoserProgressFill.type = Image.Type.Filled;
         choosePoserProgressFill.fillMethod = Image.FillMethod.Horizontal;
-        choosePoserProgressFill.color = RoatanVisualAssets.IslandGold;
+        choosePoserProgressFill.color = RoatanVisualAssets.OrientationGold;
 
-        choosePoserTimerLabel = CreateText(card.transform, "TimerText", "Auto-selecting \"Pose Myself\" in 8s...", 24, FontStyles.Italic, new Color(0.95f, 0.85f, 0.55f, 1f), new Vector2(0f, 4f), new Vector2(760f, 38f));
+        choosePoserTimerLabel = CreateText(card.transform, "TimerText", "Auto-selecting \"Pose Myself\" in 25s...", 24, FontStyles.Italic, new Color(0.95f, 0.85f, 0.55f, 1f), new Vector2(0f, 60f), new Vector2(760f, 38f));
 
-        poseMyselfBtn = CreatePillButton(card.transform, "BtnPoseMyself", "Pose Myself  (Default)", RoatanVisualAssets.PalmGreen, new Vector2(0f, -92f), new Vector2(680f, 98f), 32, () => ConfirmPoser(PoserChoice.POSE_MYSELF));
-        passPadnaBtn = CreatePillButton(card.transform, "BtnPassPadna", "Pass Pose to Padna", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -214f), new Vector2(680f, 98f), 32, () => ConfirmPoser(PoserChoice.PASS_TO_PADNA));
+        poseMyselfBtn = CreatePillButton(card.transform, "BtnPoseMyself", "Pose Myself  (Default)", RoatanVisualAssets.PalmGreen, new Vector2(0f, -34f), new Vector2(680f, 94f), 32, () => ConfirmPoser(PoserChoice.POSE_MYSELF));
+        passPadnaBtn = CreatePillButton(card.transform, "BtnPassPadna", "Pass Pose to Padna", RoatanVisualAssets.BrightLagoon, new Vector2(0f, -148f), new Vector2(680f, 94f), 32, () => ConfirmPoser(PoserChoice.PASS_TO_PADNA));
         passPadnaBtnLabel = passPadnaBtn.GetComponentInChildren<TMP_Text>();
 
+        // Hide / View My Hand toggle button (Dark Navy #0D2238 + Gold #E8B931 + Eye icon)
+        GameObject viewHandObj = CreateCard(card.transform, "BtnViewHand", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -264f), new Vector2(440f, 76f));
+        GameObject vhOutline = new GameObject("Outline");
+        vhOutline.transform.SetParent(viewHandObj.transform, false);
+        RectTransform vhoRect = vhOutline.AddComponent<RectTransform>();
+        vhoRect.anchorMin = Vector2.zero;
+        vhoRect.anchorMax = Vector2.one;
+        vhoRect.offsetMin = Vector2.zero;
+        vhoRect.offsetMax = Vector2.zero;
+        Image vhoImg = vhOutline.AddComponent<Image>();
+        vhoImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
+        vhoImg.type = Image.Type.Sliced;
+        vhoImg.color = RoatanVisualAssets.OrientationGold;
+        vhoImg.raycastTarget = false;
+
+        GameObject vhIconObj = new GameObject("EyeIcon");
+        vhIconObj.transform.SetParent(viewHandObj.transform, false);
+        RectTransform vhiRect = vhIconObj.AddComponent<RectTransform>();
+        vhiRect.anchoredPosition = new Vector2(-108f, 0f);
+        vhiRect.sizeDelta = new Vector2(36f, 36f);
+        Image vhiImg = vhIconObj.AddComponent<Image>();
+        vhiImg.sprite = RoatanVisualAssets.IconEyeSprite;
+        vhiImg.preserveAspect = true;
+        vhiImg.color = RoatanVisualAssets.OrientationGold;
+        vhiImg.raycastTarget = false;
+
+        TMP_Text vhLabel = CreateText(viewHandObj.transform, "Label", "View Hand", 28, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(22f, 0f), new Vector2(280f, 54f));
+        vhLabel.enableWordWrapping = false;
+        viewHandBtn = viewHandObj.AddComponent<Button>();
+        viewHandBtn.targetGraphic = viewHandObj.GetComponent<Image>();
+        viewHandBtn.onClick.AddListener(() => SetChoosePoserMinimized(true));
+
         choosePoserOverlay.SetActive(false);
+
+        // Compact floating restore button on the table when modal is hidden (Dark Navy #0D2238 + Gold #E8B931)
+        choosePoserRestoreObj = CreateCard(parentRoot, "BtnRestoreChoosePoser", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -40f), new Vector2(540f, 88f));
+        GameObject restOutline = new GameObject("Outline");
+        restOutline.transform.SetParent(choosePoserRestoreObj.transform, false);
+        RectTransform roRect = restOutline.AddComponent<RectTransform>();
+        roRect.anchorMin = Vector2.zero;
+        roRect.anchorMax = Vector2.one;
+        roRect.offsetMin = Vector2.zero;
+        roRect.offsetMax = Vector2.zero;
+        Image roImg = restOutline.AddComponent<Image>();
+        roImg.sprite = RoatanVisualAssets.RoundedOutlineSprite;
+        roImg.type = Image.Type.Sliced;
+        roImg.color = RoatanVisualAssets.OrientationGold;
+        roImg.raycastTarget = false;
+
+        GameObject restIconObj = new GameObject("EyeIcon");
+        restIconObj.transform.SetParent(choosePoserRestoreObj.transform, false);
+        RectTransform riRect = restIconObj.AddComponent<RectTransform>();
+        riRect.anchoredPosition = new Vector2(-216f, 0f);
+        riRect.sizeDelta = new Vector2(36f, 36f);
+        Image riImg = restIconObj.AddComponent<Image>();
+        riImg.sprite = RoatanVisualAssets.IconEyeSprite;
+        riImg.preserveAspect = true;
+        riImg.color = RoatanVisualAssets.OrientationGold;
+        riImg.raycastTarget = false;
+
+        choosePoserRestoreLabel = CreateText(choosePoserRestoreObj.transform, "Label", "Show Pose Choice (25s)", 28, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(20f, 0f), new Vector2(440f, 58f));
+        choosePoserRestoreLabel.enableWordWrapping = false;
+        choosePoserRestoreBtn = choosePoserRestoreObj.AddComponent<Button>();
+        choosePoserRestoreBtn.targetGraphic = choosePoserRestoreObj.GetComponent<Image>();
+        choosePoserRestoreBtn.onClick.AddListener(() => SetChoosePoserMinimized(false));
+
+        choosePoserRestoreObj.SetActive(false);
     }
 
     private void EnsureSeatBubble(int seatIndex)

@@ -217,14 +217,57 @@ public class RoatanMatchFormatsTests
         Check.That(game.LastGameMove.Domino.Side1).IsEqualTo(1);
         Check.That(game.LastGameMove.Domino.Side2).IsEqualTo(2);
 
-        // Test 8-second countdown timeout defaults to POSE_MYSELF
+        // Test 25-second countdown timeout defaults to POSE_MYSELF
         HandResolution h2 = WinHandByDominoOut(game, 2, prepareNextFirst: true);
+        Check.That(Game.ChoosePoserTimeoutSeconds).IsEqualTo(25.0);
         Check.That(game.Phase).IsEqualTo(MatchPhase.CHOOSE_POSER);
-        Check.That(game.TickChoosePoserTimer(5.0)).IsFalse();
-        Check.That(game.ChoosePoserRemainingSeconds).IsEqualTo(3.0);
-        Check.That(game.TickChoosePoserTimer(3.0)).IsTrue(); // 8s elapsed -> auto-defaults to Seat 2 (Pose Myself)
+        Check.That(game.ChoosePoserRemainingSeconds).IsEqualTo(25.0);
+        Check.That(game.TickChoosePoserTimer(15.0)).IsFalse();
+        Check.That(game.ChoosePoserRemainingSeconds).IsEqualTo(10.0);
+        Check.That(game.TickChoosePoserTimer(10.0)).IsTrue(); // 25s elapsed -> auto-defaults to Seat 2 (Pose Myself)
         Check.That(game.Phase).IsEqualTo(MatchPhase.AWAITING_POSE);
         Check.That(game.ConfirmedPoserId).IsEqualTo(game.Players[2].Id);
+    }
+
+    [Fact]
+    public void CallYourPadna_PostDealPreserveChoosePoser_DealsFirstLocksBoardThenUnlocksPartnerTurn1()
+    {
+        Game game = new(1, CreatePlayers(4), GameMode.UnRanked, TableStyle.BLOCK, MatchFormat.SIX_LOV, seed: 42);
+
+        // Hand 1: Seat 0 wins -> awaits next round summary before dealing Hand 2
+        HandResolution h1 = WinHandByDominoOut(game, 0, prepareNextFirst: false);
+        Check.That(h1.RequiresChoosePoser).IsTrue();
+        Check.That(game.IsAwaitingNextRound).IsTrue();
+        Check.That(game.HasDealtForChoosePoser).IsFalse();
+
+        // Next round starts -> deal Hand 2 tiles FIRST while keeping CHOOSE_POSER active and board locked
+        game.PrepareNextHand(seed: 43, preserveChoosePoser: true);
+        Check.That(game.HandNumber).IsEqualTo(2);
+        Check.That(game.IsAwaitingNextRound).IsFalse();
+        Check.That(game.Phase).IsEqualTo(MatchPhase.CHOOSE_POSER);
+        Check.That(game.HasDealtForChoosePoser).IsTrue();
+        Check.That(game.ChoosePoserRemainingSeconds).IsEqualTo(25.0);
+        Check.That(game.MoveHistory.MoveHistory).IsEmpty();
+        foreach (GamePlayer p in game.Players)
+        {
+            Check.That(p.Hand.Count).IsEqualTo(7);
+            Check.That(game.GetPlayerPossibleMoves(p)).IsEmpty();
+        }
+        Check.That(game.PlaceOpeningDomino(game.Players[0].Id, game.Players[0].Hand[0])).IsFalse();
+
+        // Seat 0 inspects hand and chooses Pass Pose to Padna (Seat 2) -> unlocks Turn 1 for Seat 2 with any tile
+        long? confirmed = game.ConfirmPoserChoice(game.Players[0].Id, PoserChoice.PASS_TO_PADNA);
+        Check.That(confirmed).IsEqualTo(game.Players[2].Id);
+        Check.That(game.Phase).IsEqualTo(MatchPhase.AWAITING_POSE);
+        Check.That(game.HasDealtForChoosePoser).IsFalse();
+        Check.That(game.PlayerPlaying.Id).IsEqualTo(game.Players[2].Id);
+        Check.That(game.GetPlayerPossibleMoves(game.Players[2]).Count).IsEqualTo(7);
+        Check.That(game.GetPlayerPossibleMoves(game.Players[0])).IsEmpty();
+
+        Domino partnerChoice = game.Players[2].Hand[0];
+        Check.That(game.PlaceOpeningDomino(game.Players[2].Id, partnerChoice)).IsTrue();
+        Check.That(game.Phase).IsEqualTo(MatchPhase.PLAYING);
+        Check.That(game.MoveHistory.MoveHistory.Count).IsEqualTo(1);
     }
 
     // ==================== 2. TWO_BEST (1v1 or 2v2 Quick Match) ====================

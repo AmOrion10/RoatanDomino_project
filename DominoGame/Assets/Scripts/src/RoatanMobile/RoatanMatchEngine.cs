@@ -7,7 +7,7 @@ using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
 
 public class RoatanMatchEngine
 {
-    public const float ChoosePoserTimeoutSeconds = 8.0f;
+    public const float ChoosePoserTimeoutSeconds = 25.0f;
     public const float AutoPassTimeoutSeconds = 5.0f;
     public const float TurnTimeoutSeconds = 10.0f;
     public const int BotTakeoverStrikeLimit = 3;
@@ -43,7 +43,6 @@ public class RoatanMatchEngine
         public int OuterPip { get; set; }
         public BoardEnd EndPlaced { get; set; }
         public int PlayerId { get; set; }
-        public DominoPlacementOrientation ChosenOrientation { get; set; } = DominoPlacementOrientation.Auto;
         public bool IsDouble => Domino.Side1 == Domino.Side2;
     }
 
@@ -53,7 +52,6 @@ public class RoatanMatchEngine
         public BoardEnd End { get; set; }
         public int MatchedPip { get; set; }
         public int ExposedPip { get; set; }
-        public DominoPlacementOrientation PreferredOrientation { get; set; } = DominoPlacementOrientation.Auto;
     }
 
     public class RoundResult
@@ -80,6 +78,7 @@ public class RoatanMatchEngine
 
     public RoatanGameMode Mode { get; }
     public TableStyle TableStyle { get; }
+    public RoatanTableStyle LockedMatchTableStyle { get; }
     public MatchFormat MatchFormat { get; }
     public bool OneOnePlayoff { get; }
     public TurnDirection TurnDirection { get; set; }
@@ -113,6 +112,7 @@ public class RoatanMatchEngine
     public int ConfirmedPoserIndex { get; private set; } = -1;
     public float ChoosePoserRemainingSeconds { get; private set; }
     public bool CanPoserPlayAnyTile { get; private set; }
+    public bool HasDealtForChoosePoser { get; private set; }
     public bool PartnerHandsHiddenDuringChoosePoser => Phase == MatchPhase.CHOOSE_POSER;
 
     public bool HasBoardStarted => leftChain.Count > 0 || centerTile != null;
@@ -163,9 +163,13 @@ public class RoatanMatchEngine
         int? seed = null,
         bool isTeam2v2 = false,
         TurnDirection turnDirection = TurnDirection.CounterClockwise,
-        bool oneOnePlayoff = false)
+        bool oneOnePlayoff = false,
+        RoatanTableStyle lockedMatchTableStyle = RoatanTableStyle.Horizontal)
     {
         TableStyle = tableStyle;
+        LockedMatchTableStyle = lockedMatchTableStyle == RoatanTableStyle.Vertical
+            ? RoatanTableStyle.Vertical
+            : RoatanTableStyle.Horizontal;
         MatchFormat = matchFormat;
         OneOnePlayoff = oneOnePlayoff;
         Mode = tableStyle == TableStyle.BLOCK ? RoatanGameMode.BlockedCerrado : RoatanGameMode.ClassicDraw;
@@ -250,6 +254,10 @@ public class RoatanMatchEngine
     {
         IsBreakResetPending = true;
         ConfirmedPoserIndex = -1;
+        PoserChooserIndex = -1;
+        PartnerCandidateIndex = -1;
+        ChoosePoserRemainingSeconds = 0f;
+        HasDealtForChoosePoser = false;
         CanPoserPlayAnyTile = false;
     }
 
@@ -279,9 +287,14 @@ public class RoatanMatchEngine
         return StartNewRound();
     }
 
-    public void DealRoundWithoutOpeningPose()
+    public void DealRoundWithoutOpeningPose(bool preserveChoosePoser = false)
     {
-        if (Phase == MatchPhase.CHOOSE_POSER && PoserChooserIndex >= 0)
+        bool keepChoosePoser = preserveChoosePoser &&
+                               Phase == MatchPhase.CHOOSE_POSER &&
+                               PoserChooserIndex >= 0 &&
+                               PartnerCandidateIndex >= 0;
+
+        if (!keepChoosePoser && Phase == MatchPhase.CHOOSE_POSER && PoserChooserIndex >= 0)
         {
             ConfirmPoserChoice(Players[PoserChooserIndex].Id, PoserChoice.POSE_MYSELF);
         }
@@ -296,7 +309,6 @@ public class RoatanMatchEngine
         RightEndPip = -1;
         consecutivePasses = 0;
         lastDominoOutWasKey = false;
-        Phase = MatchPhase.AWAITING_POSE;
 
         bool excludeDoubleBlank = Players.Count == 3 && TableStyle == TableStyle.BLOCK;
         BuildAndShuffleDeck(excludeDoubleBlank);
@@ -320,6 +332,29 @@ public class RoatanMatchEngine
             lockedPile.AddRange(boneyard);
             boneyard.Clear();
         }
+
+        if (keepChoosePoser)
+        {
+            Phase = MatchPhase.CHOOSE_POSER;
+            HasDealtForChoosePoser = true;
+            CanPoserPlayAnyTile = true;
+            ConfirmedPoserIndex = -1;
+            ChoosePoserRemainingSeconds = ChoosePoserTimeoutSeconds;
+            currentPlayerIndex = PoserChooserIndex;
+            return;
+        }
+
+        HasDealtForChoosePoser = false;
+        Phase = MatchPhase.AWAITING_POSE;
+        SyncCurrentPlayerToOpeningPoser();
+    }
+
+    public void SyncCurrentPlayerToOpeningPoser()
+    {
+        if (Players.Count == 0 || !Players.Any(p => p.Hand.Count > 0)) return;
+        ResolveOpeningPose(out int starterIdx, out _);
+        currentPlayerIndex = starterIdx;
+        CurrentHandPoserIndex = starterIdx;
     }
 
     public PlacedTile StartNewRound()
@@ -399,6 +434,7 @@ public class RoatanMatchEngine
         LastHandPoserIndex = starterIdx;
         IsBreakResetPending = false;
         CanPoserPlayAnyTile = false;
+        HasDealtForChoosePoser = false;
         ConfirmedPoserIndex = -1;
         PoserChooserIndex = -1;
         PartnerCandidateIndex = -1;
@@ -424,8 +460,13 @@ public class RoatanMatchEngine
             : PoserChooserIndex;
 
         CanPoserPlayAnyTile = true;
+        HasDealtForChoosePoser = false;
         ChoosePoserRemainingSeconds = 0f;
         Phase = MatchPhase.AWAITING_POSE;
+        if (Players.Any(p => p.Hand.Count > 0))
+        {
+            SyncCurrentPlayerToOpeningPoser();
+        }
         return ConfirmedPoserIndex;
     }
 
@@ -449,6 +490,38 @@ public class RoatanMatchEngine
     public List<LegalMove> GetLegalMoves(MatchPlayer player)
     {
         List<LegalMove> moves = new List<LegalMove>();
+        if (player == null || Phase == MatchPhase.CHOOSE_POSER) return moves;
+
+        if (Phase == MatchPhase.AWAITING_POSE && !HasBoardStarted)
+        {
+            if (player.Hand.Count == 0) return moves;
+            ResolveOpeningPose(out int starterIdx, out DominoDto requiredTile);
+            if (starterIdx < 0 || starterIdx >= Players.Count || Players[starterIdx].Id != player.Id)
+            {
+                return moves;
+            }
+
+            bool mustPlayRequired = IsBreakResetPending || (RoundNumber <= 1 && !CanPoserPlayAnyTile);
+            foreach (DominoDto tile in player.Hand)
+            {
+                if (mustPlayRequired && requiredTile != null)
+                {
+                    bool matches = (tile.Side1 == requiredTile.Side1 && tile.Side2 == requiredTile.Side2) ||
+                                   (tile.Side1 == requiredTile.Side2 && tile.Side2 == requiredTile.Side1);
+                    if (!matches) continue;
+                }
+
+                moves.Add(new LegalMove
+                {
+                    Domino = Clone(tile),
+                    End = BoardEnd.Center,
+                    MatchedPip = tile.Side1,
+                    ExposedPip = tile.Side2
+                });
+            }
+            return moves;
+        }
+
         if (!HasBoardStarted) return moves;
 
         bool endsEqual = LeftEndPip == RightEndPip;
@@ -488,7 +561,11 @@ public class RoatanMatchEngine
 
     public PlacedTile PlayMove(LegalMove move)
     {
-        if (move == null || move.Domino == null) return null;
+        if (move == null || move.Domino == null || Phase == MatchPhase.CHOOSE_POSER) return null;
+        if (Phase == MatchPhase.AWAITING_POSE && !HasBoardStarted && move.End == BoardEnd.Center)
+        {
+            return PlayOpeningPose(CurrentPlayer.Id, move.Domino);
+        }
         MatchPlayer player = CurrentPlayer;
         DominoDto inHand = FindInHand(player, move.Domino);
         if (inHand == null) return null;
@@ -509,8 +586,7 @@ public class RoatanMatchEngine
             InnerPip = targetPip,
             OuterPip = exposedPip,
             EndPlaced = move.End,
-            PlayerId = player.Id,
-            ChosenOrientation = move.PreferredOrientation
+            PlayerId = player.Id
         };
 
         if (move.End == BoardEnd.Left)
@@ -604,6 +680,10 @@ public class RoatanMatchEngine
 
     public bool CanCurrentPlayerDraw()
     {
+        if (Phase == MatchPhase.CHOOSE_POSER || (Phase == MatchPhase.AWAITING_POSE && !HasBoardStarted))
+        {
+            return false;
+        }
         return TableStyle == TableStyle.DRAW &&
                boneyard.Count > 0 &&
                GetLegalMoves(CurrentPlayer).Count == 0;
@@ -611,6 +691,10 @@ public class RoatanMatchEngine
 
     public bool CanCurrentPlayerPass()
     {
+        if (Phase == MatchPhase.CHOOSE_POSER || (Phase == MatchPhase.AWAITING_POSE && !HasBoardStarted))
+        {
+            return false;
+        }
         return GetLegalMoves(CurrentPlayer).Count == 0 && !CanCurrentPlayerDraw();
     }
 
@@ -1054,6 +1138,7 @@ public class RoatanMatchEngine
         PoserChooserIndex = winnerIdx;
         PartnerCandidateIndex = (winnerIdx + 2) % Players.Count;
         ConfirmedPoserIndex = -1;
+        HasDealtForChoosePoser = false;
         CanPoserPlayAnyTile = true;
         ChoosePoserRemainingSeconds = ChoosePoserTimeoutSeconds;
         Phase = MatchPhase.CHOOSE_POSER;

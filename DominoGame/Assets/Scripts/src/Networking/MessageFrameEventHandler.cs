@@ -49,6 +49,7 @@ public class MessageFrameEventHandler
     public event Action<ResponseObjectDto<LobbyDto>> SwitchTableSeatResponseEvent;
     public event Action<ResponseObjectDto<LobbyDto>> AddTableBotResponseEvent;
     public event Action<ResponseObjectDto<LobbyDto>> RemoveTableBotResponseEvent;
+    public event Action<ResponseObjectDto<LobbyDto>> UpdateLobbySettingsResponseEvent;
     public event Action<ResponseDto> StartTableMatchResponseEvent;
     public event Action<ResponseDto> SendTableInviteResponseEvent;
     public event Action<ResponseObjectDto<UserDto>> UpdateProfileAvatarResponseEvent;
@@ -80,6 +81,7 @@ public class MessageFrameEventHandler
     public event Action<ResponseObjectDto<TeamChallengeDto>> RequestAcceptTeamChallengeResponseEvent;
     public event Action<ResponseObjectDto<TeamChallengeActionResponseDto>> AcceptOpenTeamChallengeResponseEvent;
     public event Action<ResponseObjectDto<RejoinMatchSnapshotDto>> SyncMatchStateResponseEvent;
+    public event Action<ResponseDto> ConfirmPoserChoiceResponseEvent;
 
     public event Action<PlayerDto> PlayerJoinedLobbyEvent;
     public event Action<PlayerDto> PlayerLeftLobbyEvent;
@@ -202,6 +204,9 @@ public class MessageFrameEventHandler
             case FrameCommandType.RemoveTableBot:
                 RemoveTableBotResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<LobbyDto>>());
                 break;
+            case FrameCommandType.UpdateLobbySettings:
+                UpdateLobbySettingsResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<LobbyDto>>());
+                break;
             case FrameCommandType.StartTableMatch:
                 StartTableMatchResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseDto>());
                 break;
@@ -294,6 +299,9 @@ public class MessageFrameEventHandler
                 break;
             case FrameCommandType.SyncMatchState:
                 SyncMatchStateResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseObjectDto<RejoinMatchSnapshotDto>>());
+                break;
+            case FrameCommandType.ConfirmPoserChoice:
+                ConfirmPoserChoiceResponseEvent?.Invoke(frame.GetObjectFromMessage<ResponseDto>());
                 break;
         }
 

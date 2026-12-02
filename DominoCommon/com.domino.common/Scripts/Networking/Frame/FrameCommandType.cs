@@ -133,5 +133,11 @@ namespace DominoCommon.com.domino.common.Scripts.Networking.Frame
 
         // Stateless Guest Authentication
         GuestLogin,
+
+        // Pre-Match Table Setup Settings (Host TableStyle Horizontal/Vertical)
+        UpdateLobbySettings,
+
+        // Call Your Padna (Keep Pose vs. Pass Pose to Partner) after next-round deal
+        ConfirmPoserChoice,
     }
 }

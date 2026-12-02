@@ -78,6 +78,10 @@ public class RoatanMobileApp : MonoBehaviour
     private TMP_Text settingsGlowStatusLabel;
     private Image settingsOneTapSwitchImg;
     private TMP_Text settingsOneTapStatusLabel;
+    private TMP_Text settingsTableStyleStatusLabel;
+    private readonly Dictionary<RoatanTableStyle, Button> settingsTableStyleBtnRefs = new Dictionary<RoatanTableStyle, Button>();
+    private readonly Dictionary<RoatanTableStyle, Image> settingsTableStyleBtns = new Dictionary<RoatanTableStyle, Image>();
+    private RoatanTableStyle lockedOfflineMatchTableStyle = RoatanTableStyle.Horizontal;
     private Image settingsMuteTalkSwitchImg;
     private TMP_Text settingsMuteTalkStatusLabel;
     private Image settingsDmTeamSwitchImg;
@@ -366,6 +370,17 @@ public class RoatanMobileApp : MonoBehaviour
         SceneManager.activeSceneChanged -= OnSceneChanged;
     }
 
+    private bool IsOfflineMatchInProgress()
+    {
+        return matchScreen != null && matchScreen.activeSelf && engine != null && !engine.IsMatchOver;
+    }
+
+    private bool IsTableStyleLockedForActiveMatch()
+    {
+        if (IsOfflineMatchInProgress()) return true;
+        return onlineController != null && onlineController.IsInAnyOnlineMatchView;
+    }
+
     public void OpenSettingsModal()
     {
         RoatanSoundFX.Instance?.PlayTap();
@@ -518,13 +533,15 @@ public class RoatanMobileApp : MonoBehaviour
         int bots = selectedFormat == MatchFormat.SIX_LOV ? 3 : selectedBotCount;
         if (selectedFormat == MatchFormat.TWO_BEST && bots == 2) bots = 1; // Two-Best supports 1v1 or 2v2
         bool isTeam2v2 = selectedFormat == MatchFormat.SIX_LOV || (selectedFormat == MatchFormat.TWO_BEST && bots == 3);
+        lockedOfflineMatchTableStyle = RoatanGameSettings.TableStyle;
         engine = new RoatanMatchEngine(
             tableStyle,
             selectedFormat,
             selectedDifficulty,
             bots,
             isTeam2v2: isTeam2v2,
-            oneOnePlayoff: selectedFormat == MatchFormat.SIX_LOV && selectedOneOnePlayoff);
+            oneOnePlayoff: selectedFormat == MatchFormat.SIX_LOV && selectedOneOnePlayoff,
+            lockedMatchTableStyle: lockedOfflineMatchTableStyle);
         engine.ConfiguredTurnTimeoutSeconds = RoatanGameSettings.TurnTimerSeconds;
         engine.ConfiguredAutoPassTimeoutSeconds = RoatanGameSettings.AutoSkipSeconds;
         engine.ConfiguredBotSpeedMode = RoatanGameSettings.BotSpeedMode;
@@ -600,6 +617,68 @@ public class RoatanMobileApp : MonoBehaviour
         while (offlineMatchPaused)
         {
             yield return null;
+        }
+
+        // Post-deal "Call Your Padna!" (CHOOSE_POSER) flow:
+        // Deal the new round's tiles first, display the player's newly dealt hand (locked),
+        // let the round winner choose Pose Myself vs Pass Pose to Padna (25s timer + View Hand peek),
+        // then unlock Turn 1 for the chosen poser (winner or partner).
+        if (!rematchAfterBreak &&
+            engine.Phase == MatchPhase.CHOOSE_POSER &&
+            engine.PoserChooserIndex >= 0 &&
+            engine.PartnerCandidateIndex >= 0 &&
+            engine.PoserChooserIndex < engine.Players.Count &&
+            engine.PartnerCandidateIndex < engine.Players.Count)
+        {
+            engine.DealRoundWithoutOpeningPose(preserveChoosePoser: true);
+            waitingForHumanInput = false;
+            currentHumanMoves.Clear();
+            selectedHandDomino = null;
+            boardView.ClearSlots();
+            RefreshMatchHeader();
+            RefreshOpponentSeats();
+            RefreshHumanPassedPips();
+            RefreshHumanTakeoverIndicators();
+            RebuildHumanHand();
+
+            if (engine.PoserChooserIndex == 0 && tableTalkUI != null)
+            {
+                bool choiceDone = false;
+                PoserChoice chosenPose = PoserChoice.POSE_MYSELF;
+                string partnerName = engine.Players[engine.PartnerCandidateIndex].Name;
+                UpdateStatusBanner("Call Your Padna! Inspect your hand and choose who poses first.");
+
+                tableTalkUI.ShowChoosePoserPrompt(
+                    partnerName,
+                    RoatanMatchEngine.ChoosePoserTimeoutSeconds,
+                    choice =>
+                    {
+                        chosenPose = choice;
+                        engine.ConfirmPoserChoice(0, choice);
+                        choiceDone = true;
+                    },
+                    shouldPauseTimer: () => offlineMatchPaused);
+
+                while (!choiceDone)
+                {
+                    yield return null;
+                }
+
+                UpdateStatusBanner(chosenPose == PoserChoice.PASS_TO_PADNA
+                    ? $"Passed pose to {partnerName}! {partnerName} opens Round {engine.RoundNumber}..."
+                    : $"You're posing! Tap any domino to open Round {engine.RoundNumber}.");
+            }
+            else
+            {
+                engine.ConfirmPoserChoice(engine.Players[engine.PoserChooserIndex].Id, PoserChoice.POSE_MYSELF);
+                UpdateStatusBanner($"{engine.CurrentPlayer.Name} is posing to open Round {engine.RoundNumber}...");
+            }
+
+            RefreshMatchHeader();
+            RefreshOpponentSeats();
+            RebuildHumanHand();
+            turnRoutine = StartCoroutine(DriveTurnsCoroutine());
+            yield break;
         }
 
         RoatanMatchEngine.PlacedTile opener = rematchAfterBreak
@@ -786,9 +865,19 @@ public class RoatanMobileApp : MonoBehaviour
                 if (moves.Count > 0)
                 {
                     actionButton.gameObject.SetActive(false);
-                    UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
-                        ? $"Your turn! Tap a domino ({moves.Count} playable • One-Tap ON)"
-                        : $"Your turn! Tap a glowing domino ({moves.Count} playable)");
+                    bool isOpeningFreePose = engine.Phase == MatchPhase.AWAITING_POSE && !engine.HasBoardStarted;
+                    if (isOpeningFreePose)
+                    {
+                        UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                            ? "You're posing! Tap any domino to open the round."
+                            : "You're posing! Tap any domino twice (or tap SLAM!) to open.");
+                    }
+                    else
+                    {
+                        UpdateStatusBanner(RoatanGameSettings.OneTapAutoPlaySingleEnd
+                            ? $"Your turn! Tap a domino ({moves.Count} playable • One-Tap ON)"
+                            : $"Your turn! Tap a glowing domino ({moves.Count} playable)");
+                    }
                     StartHumanTurnTimer(isAutoPass: false);
                 }
                 else if (engine.CanCurrentPlayerDraw())
@@ -850,7 +939,9 @@ public class RoatanMobileApp : MonoBehaviour
                     else
                     {
                         RoatanSoundFX.Instance?.PlayPlace();
-                        UpdateStatusBanner($"{active.Name} played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
+                        UpdateStatusBanner(placed.EndPlaced == BoardEnd.Center
+                            ? $"{active.Name} opened with [{placed.Domino.Side1}|{placed.Domino.Side2}]"
+                            : $"{active.Name} played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
                     }
                 }
             }
@@ -892,7 +983,7 @@ public class RoatanMobileApp : MonoBehaviour
 
     private void OnHumanHandTileClicked(DominoDto domino)
     {
-        if (engine == null || offlineMatchPaused) return;
+        if (engine == null || offlineMatchPaused || engine.Phase == MatchPhase.CHOOSE_POSER) return;
 
         // Instant Manual Reclaim: tapping ANY tile in hand while Bot Auto-Playing immediately reclaims control
         if (engine.Players.Count > 0 && engine.Players[0].IsBotControlled)
@@ -910,7 +1001,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         if (tileMoves.Count == 0)
         {
-            if (selectedHandDomino != null || (boardView != null && boardView.IsOrientationPickerOpen))
+            if (selectedHandDomino != null)
             {
                 selectedHandDomino = null;
                 slamArmed = false;
@@ -929,19 +1020,10 @@ public class RoatanMobileApp : MonoBehaviour
                                selectedHandDomino.Side1 == domino.Side1 &&
                                selectedHandDomino.Side2 == domino.Side2;
 
-        if (tileMoves.Count == 1)
+        if (tileMoves.Count == 1 && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
         {
-            boardView.TryGetOfflineOrientationAvailability(tileMoves[0].End, domino, out bool canHoriz, out bool canVert);
-            bool onlyOneOrientation = !(canHoriz && canVert);
-
-            if (onlyOneOrientation && (alreadySelected || RoatanGameSettings.OneTapAutoPlaySingleEnd))
-            {
-                tileMoves[0].PreferredOrientation = canHoriz
-                    ? DominoPlacementOrientation.Horizontal
-                    : (canVert ? DominoPlacementOrientation.Vertical : DominoPlacementOrientation.Auto);
-                ExecuteHumanMove(tileMoves[0], isSlam: slamArmed);
-                return;
-            }
+            ExecuteHumanMove(tileMoves[0], isSlam: slamArmed);
+            return;
         }
 
         selectedHandDomino = domino;
@@ -949,23 +1031,26 @@ public class RoatanMobileApp : MonoBehaviour
         if (slamButton != null) slamButton.gameObject.SetActive(true);
         RebuildHumanHand();
 
+        bool isOpeningPose = tileMoves.Count == 1 && tileMoves[0].End == BoardEnd.Center;
+        if (isOpeningPose)
+        {
+            boardView.ClearSlots();
+            UpdateStatusBanner($"Tap [{domino.Side1}|{domino.Side2}] again (or tap SLAM!) to open the round!");
+            return;
+        }
+
         bool canLeft = tileMoves.Any(m => m.End == BoardEnd.Left);
         bool canRight = tileMoves.Any(m => m.End == BoardEnd.Right);
-        boardView.ShowOfflinePlacementChoices(domino, engine.LeftEndPip, engine.RightEndPip, canLeft, canRight);
+        boardView.ShowEndSlots(canLeft, canRight, selectedIsDouble: domino.Side1 == domino.Side2);
 
-        if (boardView.IsOrientationPickerOpen)
-        {
-            UpdateStatusBanner(boardView.FormatOrientationPickerPrompt(slamArmed, " — or tap SLAM!"));
-        }
-        else
-        {
-            UpdateStatusBanner("Tap an open chain end to choose orientation (or tap SLAM!)");
-        }
+        UpdateStatusBanner(tileMoves.Count == 1
+            ? "Tap the glowing end to place (or tap SLAM!)"
+            : "Tap either glowing end to place (or tap SLAM!)");
     }
 
     private void OnHumanTileSlamFlicked(DominoDto domino)
     {
-        if (offlineMatchPaused || !waitingForHumanInput || engine == null || domino == null) return;
+        if (offlineMatchPaused || !waitingForHumanInput || engine == null || domino == null || engine.Phase == MatchPhase.CHOOSE_POSER) return;
 
         List<RoatanMatchEngine.LegalMove> tileMoves = currentHumanMoves
             .Where(m => (m.Domino.Side1 == domino.Side1 && m.Domino.Side2 == domino.Side2) ||
@@ -980,13 +1065,13 @@ public class RoatanMobileApp : MonoBehaviour
             return;
         }
 
-        // Matches both ends: arm slam and highlight open-end beacons so user picks end & orientation to slam onto
+        // Matches both ends: arm slam and highlight glowing end beacons so user taps target end to slam immediately
         selectedHandDomino = domino;
         slamArmed = true;
         if (slamButton != null) slamButton.gameObject.SetActive(true);
         RebuildHumanHand();
-        boardView.ShowOfflinePlacementChoices(domino, engine.LeftEndPip, engine.RightEndPip, true, true);
-        UpdateStatusBanner("SLAM ARMED! Tap either open end to choose orientation and SLAM!");
+        boardView.ShowEndSlots(true, true, selectedIsDouble: domino.Side1 == domino.Side2);
+        UpdateStatusBanner("SLAM ARMED! Tap either glowing end to SLAM!");
     }
 
     private void OnSlamButtonClicked()
@@ -1014,20 +1099,6 @@ public class RoatanMobileApp : MonoBehaviour
 
     private void OnBoardEndSlotClicked(BoardEnd end)
     {
-        OnBoardEndOrientationSelected(end, DominoPlacementOrientation.Auto);
-    }
-
-    private void OnOfflineOrientationPickerOpened()
-    {
-        if (offlineMatchPaused || !waitingForHumanInput || boardView == null || !boardView.IsOrientationPickerOpen)
-        {
-            return;
-        }
-        UpdateStatusBanner(boardView.FormatOrientationPickerPrompt(slamArmed, " — or tap SLAM!"));
-    }
-
-    private void OnBoardEndOrientationSelected(BoardEnd end, DominoPlacementOrientation orientation)
-    {
         if (offlineMatchPaused || !waitingForHumanInput || selectedHandDomino == null) return;
 
         RoatanMatchEngine.LegalMove chosen = currentHumanMoves.FirstOrDefault(m =>
@@ -1037,7 +1108,6 @@ public class RoatanMobileApp : MonoBehaviour
 
         if (chosen != null)
         {
-            chosen.PreferredOrientation = orientation;
             ExecuteHumanMove(chosen, isSlam: slamArmed);
         }
     }
@@ -1045,7 +1115,7 @@ public class RoatanMobileApp : MonoBehaviour
     private void OnOfflineEmptyFeltTapped()
     {
         if (!waitingForHumanInput || engine == null) return;
-        if (selectedHandDomino == null && !(boardView != null && boardView.IsOrientationPickerOpen)) return;
+        if (selectedHandDomino == null) return;
 
         selectedHandDomino = null;
         slamArmed = false;
@@ -1097,7 +1167,9 @@ public class RoatanMobileApp : MonoBehaviour
             else
             {
                 RoatanSoundFX.Instance?.PlayPlace();
-                UpdateStatusBanner($"You played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
+                UpdateStatusBanner(placed.EndPlaced == BoardEnd.Center
+                    ? $"You opened with [{placed.Domino.Side1}|{placed.Domino.Side2}]"
+                    : $"You played [{placed.Domino.Side1}|{placed.Domino.Side2}]");
             }
         }
 
@@ -1249,29 +1321,8 @@ public class RoatanMobileApp : MonoBehaviour
             yield return new WaitForSeconds(1.8f);
         }
 
-        // 3. "Call Your Padna" (CHOOSE_POSER) state handoff before summary/next hand
-        if (result.RequiresChoosePoser && tableTalkUI != null)
-        {
-            if (result.PoserChooserIndex == 0 && result.PartnerCandidateIndex >= 0 && result.PartnerCandidateIndex < engine.Players.Count)
-            {
-                bool choiceDone = false;
-                string partnerName = engine.Players[result.PartnerCandidateIndex].Name;
-                tableTalkUI.ShowChoosePoserPrompt(partnerName, RoatanMatchEngine.ChoosePoserTimeoutSeconds, choice =>
-                {
-                    engine.ConfirmPoserChoice(0, choice);
-                    choiceDone = true;
-                });
-                while (!choiceDone)
-                {
-                    yield return null;
-                }
-            }
-            else if (result.PoserChooserIndex >= 0 && result.PoserChooserIndex < engine.Players.Count)
-            {
-                engine.ConfirmPoserChoice(engine.Players[result.PoserChooserIndex].Id, PoserChoice.POSE_MYSELF);
-            }
-        }
-
+        // 3. Show Round Won / Round Summary modal FIRST; "Call Your Padna!" (CHOOSE_POSER)
+        // triggers in BeginRoundWithShuffleCoroutine immediately AFTER next-round tiles are dealt.
         ShowRoundSummaryCard(result);
     }
 
@@ -3039,8 +3090,6 @@ public class RoatanMobileApp : MonoBehaviour
         boardView.Initialize(vpRect, uiFont);
         boardView.SetSafeMargins(left: 44f, right: 44f, top: 230f, bottom: 136f);
         boardView.EndSlotClicked += OnBoardEndSlotClicked;
-        boardView.EndOrientationSelected += OnBoardEndOrientationSelected;
-        boardView.OrientationPickerOpened += OnOfflineOrientationPickerOpened;
         boardView.EmptyFeltTapped += OnOfflineEmptyFeltTapped;
 
         // Compact Upper-Flank Opponent Nameplates (clear of central domino snake, raycastTarget = false on labels)
@@ -3306,7 +3355,7 @@ public class RoatanMobileApp : MonoBehaviour
                 rulesBodyLabel.text =
                     "<b>SIX-LOV (2v2 PARTNERS)</b>\n\n" +
                     "• <b>Goal:</b> First partnership to win <b>6 consecutive hands (6–0)</b> wins the match.\n\n" +
-                    "• <b>Call Your Padna:</b> After winning a hand, choose <b>Pose Myself</b> or <b>Pass Pose to Padna</b> within 8 seconds. The chosen poser opens the next hand with any tile.\n\n" +
+                    "• <b>Call Your Padna:</b> After winning a hand and dealing the next round's tiles, choose <b>Pose Myself</b> or <b>Pass Pose to Padna</b> within 25 seconds. Tap <b>View Hand</b> to inspect your tiles first; the chosen poser opens Turn 1 with any tile.\n\n" +
                     "• <b>1-1 Playoff Toggle:</b> Optional table rule where a trailing win at 1–0 moves to 1–1; the winner of 1–1 jumps straight to 2–0.\n\n" +
                     "• <b>Controls:</b> Tap a glowing tile to place, flick down or tap <b>SLAM</b> for a heavy table impact, and drag/pinch to pan or zoom.";
                 break;
@@ -3768,15 +3817,15 @@ public class RoatanMobileApp : MonoBehaviour
             out settingsHapticsSwitchImg,
             out settingsHapticsStatusLabel);
 
-        // ==================== 3. GAMEPLAY AIDS ====================
-        GameObject aidsCard = CreateSettingsSectionCard(contentRect, "CardGameplayAids", "GAMEPLAY AIDS", RoatanVisualAssets.IconDominoMiniSprite, 256f);
+        // ==================== 3. GAMEPLAY AIDS & TABLE STYLE ====================
+        GameObject aidsCard = CreateSettingsSectionCard(contentRect, "CardGameplayAids", "GAMEPLAY AIDS & TABLE STYLE", RoatanVisualAssets.IconDominoMiniSprite, 412f);
 
         CreateSettingsToggleRow(
             aidsCard.transform,
             "RowPlayableGlow",
             "Playable Tile Glow",
             "Gold highlight ring on legal tiles in your hand",
-            44f,
+            118f,
             () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -3790,7 +3839,7 @@ public class RoatanMobileApp : MonoBehaviour
             "RowOneTapPlay",
             "One-Tap Single-End Play",
             "Play immediately when tile fits only one board end",
-            -58f,
+            16f,
             () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
@@ -3798,6 +3847,31 @@ public class RoatanMobileApp : MonoBehaviour
             },
             out settingsOneTapSwitchImg,
             out settingsOneTapStatusLabel);
+
+        // Table Style Selector (Horizontal [Default] | Vertical) — locked during active matches
+        TMP_Text tsHdr = CreateText(aidsCard.transform, "TableStyleHdr", "Table Style", 26, FontStyles.Bold, Color.white, new Vector2(-246f, -64f), new Vector2(340f, 36f));
+        tsHdr.alignment = TextAlignmentOptions.MidlineLeft;
+        settingsTableStyleStatusLabel = CreateText(aidsCard.transform, "TableStyleStatus", "Default: Horizontal • Locks on Round 1", 20, FontStyles.Italic, new Color(0.76f, 0.92f, 0.96f), new Vector2(150f, -64f), new Vector2(540f, 34f));
+        settingsTableStyleStatusLabel.alignment = TextAlignmentOptions.MidlineRight;
+
+        settingsTableStyleBtnRefs.Clear();
+        settingsTableStyleBtns.Clear();
+        RoatanTableStyle[] layoutStyles = { RoatanTableStyle.Horizontal, RoatanTableStyle.Vertical };
+        string[] layoutLabels = { "Horizontal (Default)", "Vertical" };
+        float[] layoutXs = { -216f, 216f };
+        for (int i = 0; i < layoutStyles.Length; i++)
+        {
+            RoatanTableStyle capturedStyle = layoutStyles[i];
+            Button tb = CreatePillButton(aidsCard.transform, $"BtnTableStyle_{capturedStyle}", layoutLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(layoutXs[i], -138f), new Vector2(416f, 76f), 26, () =>
+            {
+                if (IsTableStyleLockedForActiveMatch()) return;
+                RoatanSoundFX.Instance?.PlayTap();
+                RoatanGameSettings.SetTableStyle(capturedStyle);
+            });
+            CreateOutline(tb.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
+            settingsTableStyleBtnRefs[capturedStyle] = tb;
+            settingsTableStyleBtns[capturedStyle] = tb.GetComponent<Image>();
+        }
 
         // ==================== 4. SOCIAL & PRIVACY ====================
         GameObject socialCard = CreateSettingsSectionCard(contentRect, "CardSocialPrivacy", "SOCIAL & PRIVACY", RoatanVisualAssets.IconShieldSprite, 256f);
@@ -4370,6 +4444,59 @@ public class RoatanMobileApp : MonoBehaviour
         ApplySettingsToggleVisual(settingsHapticsSwitchImg, settingsHapticsStatusLabel, RoatanGameSettings.HapticsEnabled, "ON", "OFF");
         ApplySettingsToggleVisual(settingsGlowSwitchImg, settingsGlowStatusLabel, RoatanGameSettings.PlayableGlowEnabled, "ON", "OFF");
         ApplySettingsToggleVisual(settingsOneTapSwitchImg, settingsOneTapStatusLabel, RoatanGameSettings.OneTapAutoPlaySingleEnd, "ON", "OFF");
+
+        bool isOfflineLocked = IsOfflineMatchInProgress();
+        bool isOnlineLocked = onlineController != null && onlineController.IsInAnyOnlineMatchView;
+        bool isTableStyleLocked = isOfflineLocked || isOnlineLocked;
+        RoatanTableStyle displayedTableStyle = isOfflineLocked
+            ? engine.LockedMatchTableStyle
+            : (isOnlineLocked ? onlineController.ActiveOnlineBoardTableStyle : RoatanGameSettings.TableStyle);
+
+        if (settingsTableStyleStatusLabel != null)
+        {
+            if (isTableStyleLocked)
+            {
+                settingsTableStyleStatusLabel.text = $"Locked for active match ({RoatanGameSettings.FormatTableStyleLabel(displayedTableStyle)})";
+                settingsTableStyleStatusLabel.color = RoatanVisualAssets.BrightGold;
+            }
+            else
+            {
+                settingsTableStyleStatusLabel.text = "Default: Horizontal • Locks on Round 1";
+                settingsTableStyleStatusLabel.color = new Color(0.76f, 0.92f, 0.96f);
+            }
+        }
+
+        foreach (KeyValuePair<RoatanTableStyle, Image> kv in settingsTableStyleBtns)
+        {
+            if (kv.Value == null) continue;
+            bool active = kv.Key == displayedTableStyle;
+            if (settingsTableStyleBtnRefs.TryGetValue(kv.Key, out Button btnRef) && btnRef != null)
+            {
+                btnRef.interactable = !isTableStyleLocked;
+            }
+
+            if (isTableStyleLocked)
+            {
+                kv.Value.color = active
+                    ? new Color(0.56f, 0.45f, 0.18f, 0.92f)
+                    : new Color(0.11f, 0.16f, 0.22f, 0.72f);
+                TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+                if (lbl != null)
+                {
+                    lbl.color = active ? new Color(1f, 0.94f, 0.72f, 0.95f) : new Color(0.56f, 0.64f, 0.70f, 0.75f);
+                }
+            }
+            else
+            {
+                kv.Value.color = active ? RoatanVisualAssets.BrightGold : RoatanVisualAssets.InactiveSlate;
+                TMP_Text lbl = kv.Value.GetComponentInChildren<TMP_Text>();
+                if (lbl != null)
+                {
+                    lbl.color = active ? new Color(0.06f, 0.09f, 0.13f, 1f) : Color.white;
+                }
+            }
+        }
+
         ApplySettingsToggleVisual(settingsMuteTalkSwitchImg, settingsMuteTalkStatusLabel, !RoatanGameSettings.MuteOpponentTableTalk, "Allowed", "Muted");
         ApplySettingsToggleVisual(settingsDmTeamSwitchImg, settingsDmTeamStatusLabel, RoatanGameSettings.DirectMessagesTeammatesOnly, "Teammates Only", "Everyone");
 
