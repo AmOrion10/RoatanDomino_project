@@ -15,6 +15,8 @@ services:
       # Leave empty for instant zero-config InMemory DB (great for local Cloudflare Tunnel friend testing).
       # Set MYSQL_CONNECTION_STRING in .env on your VPS to persist accounts/history in MySQL.
       MysqlConnectionString: ${MYSQL_CONNECTION_STRING:-}
+      # LiveOps Admin Control Panel key (required to authenticate /admin and /api/admin/* endpoints)
+      LIVEOPS_ADMIN_KEY: ${LIVEOPS_ADMIN_KEY:-}
       # App Version & Store Redirect Manifest (served by GET /api/app-version; override via .env or shell without rebuilding)
       APP_LATEST_VERSION: "${APP_LATEST_VERSION:-1.2.0}"
       APP_LATEST_VERSION_CODE: "${APP_LATEST_VERSION_CODE:-3}"

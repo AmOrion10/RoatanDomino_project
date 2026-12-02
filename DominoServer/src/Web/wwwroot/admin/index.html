@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roatán Domino — LiveOps Control Panel</title>
+  <link rel="stylesheet" href="/admin/styles.css" />
+</head>
+<body>
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Admin Key Login Gate -->
+  <main id="login-gate" class="login-gate">
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="brand-emblem" aria-hidden="true">
+        <span class="domino-pip"></span>
+        <span class="domino-divider"></span>
+        <span class="domino-pip"></span>
+      </div>
+      <p class="eyebrow">ROATÁN DOMINO</p>
+      <h1 id="login-title">LiveOps Control Panel</h1>
+      <p class="login-subtitle">
+        Enter your server Admin Key (<code>LIVEOPS_ADMIN_KEY</code>) to manage feature flags, themes, gameplay tuning, and player moderation.
+      </p>
+
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label class="field-label" for="admin-key-input">Admin Key</label>
+        <div class="secret-input-row">
+          <input
+            id="admin-key-input"
+            type="password"
+            class="text-input"
+            placeholder="Enter X-Admin-Key..."
+            required
+            autocomplete="current-password"
+          />
+          <button
+            id="toggle-key-visibility"
+            type="button"
+            class="btn btn-ghost btn-icon"
+            aria-label="Toggle key visibility"
+            title="Show or hide key"
+          >Show</button>
+        </div>
+
+        <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+
+        <button id="login-submit-btn" type="submit" class="btn btn-gold btn-full">
+          Unlock Control Panel
+        </button>
+      </form>
+
+      <p class="login-hint">
+        Key is stored only in this browser tab's <code>sessionStorage</code> and cleared when you lock or close the tab.
+      </p>
+    </section>
+  </main>
+
+  <!-- Main Dashboard -->
+  <div id="dashboard-shell" class="dashboard-shell hidden">
+    <!-- Top Status Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-mini" aria-hidden="true">
+          <span class="domino-pip"></span>
+          <span class="domino-divider"></span>
+          <span class="domino-pip"></span>
+        </div>
+        <div class="brand-text">
+          <h1>Roatán Domino</h1>
+          <span class="brand-tag">LIVEOPS CONTROL PANEL</span>
+        </div>
+      </div>
+
+      <div class="topbar-meta">
+        <div class="status-pill" id="health-pill" title="Live server /health status">
+          <span class="status-dot" id="health-dot"></span>
+          <span id="health-label">Checking server...</span>
+        </div>
+
+        <div class="meta-pill" title="Active LiveOps ConfigVersion">
+          <span class="meta-key">Config</span>
+          <strong id="config-version-badge" class="mono">v—</strong>
+        </div>
+
+        <div class="meta-pill" id="updated-at-pill" title="Last updated UTC">
+          <span class="meta-key">Updated</span>
+          <strong id="updated-at-badge" class="mono">—</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="reload-btn" type="button" class="btn btn-outline">
+          Reload
+        </button>
+        <button id="lock-btn" type="button" class="btn btn-danger-outline">
+          Lock / Sign Out
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tab-bar" role="tablist" aria-label="LiveOps Sections">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="features">
+        Features &amp; Premium
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="themes">
+        Themes &amp; Catalog
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="menus">
+        Menus &amp; Settings
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="system">
+        System &amp; Tuning
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="players">
+        Players &amp; Moderation
+      </button>
+    </nav>
+
+    <!-- Tab Panels -->
+    <main class="content-area">
+      <!-- Tab 1: Features & Premium -->
+      <section id="tab-features" class="tab-panel active" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Features &amp; Premium Gates</h2>
+            <p class="panel-subtitle">Enable or disable gameplay modules and configure premium entitlement requirements in real time.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Feature Key</th>
+                  <th>Display Label</th>
+                  <th class="col-center">Enabled</th>
+                  <th class="col-center">Requires Premium</th>
+                  <th class="col-right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="features-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card add-flag-card">
+          <h3>+ Add Feature Flag</h3>
+          <form id="add-flag-form" class="inline-form">
+            <div class="form-group">
+              <label class="field-label" for="new-flag-key">Key (snake_case)</label>
+              <input id="new-flag-key" type="text" class="text-input mono" placeholder="e.g. weekend_tournaments" required />
+            </div>
+            <div class="form-group">
+              <label class="field-label" for="new-flag-label">Display Label</label>
+              <input id="new-flag-label" type="text" class="text-input" placeholder="e.g. Weekend Tournaments" required />
+            </div>
+            <div class="form-group form-group-toggle">
+              <span class="field-label">Enabled</span>
+              <label class="switch">
+                <input id="new-flag-enabled" type="checkbox" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-group form-group-toggle">
+              <span class="field-label">Requires Premium</span>
+              <label class="switch">
+                <input id="new-flag-premium" type="checkbox" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-group form-group-btn">
+              <button type="submit" class="btn btn-gold">+ Add Flag</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Tab 2: Themes & Catalog -->
+      <section id="tab-themes" class="tab-panel" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Themes &amp; Catalog</h2>
+            <p class="panel-subtitle">Control table &amp; bone themes, default unlocks, premium locks, and store pricing.</p>
+          </div>
+        </div>
+
+        <div id="themes-grid" class="themes-grid"></div>
+      </section>
+
+      <!-- Tab 3: Menus & Settings -->
+      <section id="tab-menus" class="tab-panel" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Menus &amp; Settings Visibility</h2>
+            <p class="panel-subtitle">Toggle client menu entries and settings panels without shipping a new build.</p>
+          </div>
+        </div>
+
+        <div id="menus-grid" class="menus-grid"></div>
+
+        <div class="card add-flag-card">
+          <h3>+ Add Menu Visibility Key</h3>
+          <form id="add-menu-form" class="inline-form">
+            <div class="form-group">
+              <label class="field-label" for="new-menu-key">Visibility Key (snake_case)</label>
+              <input id="new-menu-key" type="text" class="text-input mono" placeholder="e.g. show_events_banner" required />
+            </div>
+            <div class="form-group form-group-toggle">
+              <span class="field-label">Visible</span>
+              <label class="switch">
+                <input id="new-menu-visible" type="checkbox" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-group form-group-btn">
+              <button type="submit" class="btn btn-gold">+ Add Key</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Tab 4: System & Tuning -->
+      <section id="tab-system" class="tab-panel" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>System &amp; Gameplay Tuning</h2>
+            <p class="panel-subtitle">Manage emergency maintenance mode, optional app version overrides, and core Roatán match timers.</p>
+          </div>
+        </div>
+
+        <div class="system-grid">
+          <!-- Maintenance Mode -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3>Maintenance Mode</h3>
+              <span id="maintenance-badge" class="badge badge-neutral">Inactive</span>
+            </div>
+            <div class="form-stack">
+              <div class="toggle-row">
+                <div>
+                  <strong>Enable Maintenance Mode</strong>
+                  <p class="muted-small">Displays maintenance notice to players on startup.</p>
+                </div>
+                <label class="switch switch-danger">
+                  <input id="maint-enabled" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="maint-message">Maintenance Message</label>
+                <input id="maint-message" type="text" class="text-input" placeholder="Roatán Domino is undergoing scheduled maintenance..." />
+              </div>
+
+              <div class="toggle-row">
+                <div>
+                  <strong>Allow Admins During Maintenance</strong>
+                  <p class="muted-small">Permit internal QA/admin accounts to bypass maintenance lock.</p>
+                </div>
+                <label class="switch">
+                  <input id="maint-allow-admins" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Gameplay Tuning -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3>Gameplay Tuning</h3>
+              <span class="badge badge-gold">Match Rules</span>
+            </div>
+            <div class="tuning-grid">
+              <div class="form-group">
+                <label class="field-label" for="tuning-turn-timer">Default Turn Timer (sec)</label>
+                <input id="tuning-turn-timer" type="number" min="3" max="120" step="1" class="text-input mono" />
+                <span class="field-hint">Range: 3–120s (default 10)</span>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="tuning-auto-skip">Default Auto-Skip (sec)</label>
+                <input id="tuning-auto-skip" type="number" min="1" max="60" step="1" class="text-input mono" />
+                <span class="field-hint">Range: 1–60s (default 5)</span>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="tuning-padna-pose">Padna Pose Timer (sec)</label>
+                <input id="tuning-padna-pose" type="number" min="5" max="120" step="1" class="text-input mono" />
+                <span class="field-hint">Range: 5–120s (default 25)</span>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="tuning-abandon-penalty">Abandonment Elo Penalty</label>
+                <input id="tuning-abandon-penalty" type="number" min="0" max="200" step="1" class="text-input mono" />
+                <span class="field-hint">Range: 0–200 Elo (default 15)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- App Version Override -->
+          <div class="card card-span-2">
+            <div class="card-title-row">
+              <h3>App Version Override</h3>
+              <span class="badge badge-neutral">Optional Override Layer</span>
+            </div>
+            <p class="muted-small section-note">
+              Leave fields blank to use the default <code>AppVersion</code> values configured on the server.
+            </p>
+            <div class="version-grid">
+              <div class="form-group">
+                <label class="field-label" for="ver-min-required">Min Required Version</label>
+                <input id="ver-min-required" type="text" class="text-input mono" placeholder="e.g. 1.2.0 or version code" />
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="ver-latest">Latest Version</label>
+                <input id="ver-latest" type="text" class="text-input mono" placeholder="e.g. 1.2.0" />
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="ver-store-url">Store URL Override</label>
+                <input id="ver-store-url" type="url" class="text-input" placeholder="https://..." />
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="ver-force-message">Force Update / Release Message</label>
+                <input id="ver-force-message" type="text" class="text-input" placeholder="Please update to continue playing..." />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: Players & Moderation -->
+      <section id="tab-players" class="tab-panel" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Players &amp; Moderation</h2>
+            <p class="panel-subtitle">Search player accounts, toggle Premium status, grant unlocked themes, and issue or revoke bans.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <form id="player-search-form" class="search-bar">
+            <input
+              id="player-search-input"
+              type="search"
+              class="text-input search-input"
+              placeholder="Search by username (login) or email..."
+            />
+            <select id="player-search-limit" class="text-input select-compact" aria-label="Result limit">
+              <option value="25">25 results</option>
+              <option value="50" selected>50 results</option>
+              <option value="100">100 results</option>
+              <option value="200">200 results</option>
+            </select>
+            <button id="player-search-btn" type="submit" class="btn btn-gold">Search</button>
+          </form>
+
+          <div class="table-scroll">
+            <table class="data-table players-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Login</th>
+                  <th>Email</th>
+                  <th>Elo</th>
+                  <th>W / L</th>
+                  <th class="col-center">Premium</th>
+                  <th>Unlocked Themes</th>
+                  <th class="col-right">Moderation</th>
+                </tr>
+              </thead>
+              <tbody id="players-tbody">
+                <tr>
+                  <td colspan="8" class="empty-cell">Click Search to load players.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Save Bar -->
+    <footer class="sticky-save-bar">
+      <div class="save-bar-status">
+        <span id="dirty-indicator" class="dirty-pill clean">All changes saved</span>
+        <span class="save-bar-note">Player entitlements &amp; bans save immediately; config tabs apply on Save Live Config.</span>
+      </div>
+      <div class="save-bar-actions">
+        <button id="discard-btn" type="button" class="btn btn-ghost" disabled>Discard</button>
+        <button id="save-config-btn" type="button" class="btn btn-gold btn-save">Save Live Config</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Ban Player Modal -->
+  <div id="ban-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ban-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="ban-modal-title">Ban Player</h3>
+        <button id="ban-modal-close" type="button" class="btn btn-ghost btn-icon" aria-label="Close">✕</button>
+      </div>
+      <p id="ban-modal-target" class="muted-small"></p>
+
+      <form id="ban-form" class="form-stack">
+        <input id="ban-user-id" type="hidden" />
+        <div class="form-group">
+          <label class="field-label" for="ban-reason-input">Ban Reason</label>
+          <input
+            id="ban-reason-input"
+            type="text"
+            class="text-input"
+            placeholder="e.g. Collusion, abusive chat, or match manipulation"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="ban-duration-input">Duration (Hours) — leave blank for Permanent</label>
+          <input
+            id="ban-duration-input"
+            type="number"
+            min="1"
+            step="1"
+            class="text-input mono"
+            placeholder="Permanent (blank) or e.g. 24"
+          />
+        </div>
+
+        <div class="modal-actions">
+          <button id="ban-cancel-btn" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="ban-confirm-btn" type="submit" class="btn btn-danger">Confirm Ban</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

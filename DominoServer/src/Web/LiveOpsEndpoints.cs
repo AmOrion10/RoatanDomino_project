@@ -11,13 +11,31 @@ namespace Web;
 public static class LiveOpsEndpoints
 {
     public const string PublicConfigRoute = "/api/config";
+    public const string AdminPanelRoute = "/admin";
     public const string AdminGroupPrefix = "/api/admin";
     public const string AdminKeyHeaderName = "X-Admin-Key";
     public const string AdminKeyEnvVar = "LIVEOPS_ADMIN_KEY";
     public const string AdminKeyConfigPath = "LiveOps:AdminKey";
 
+    public static void UseAdminControlPanelStaticFiles(WebApplication app)
+    {
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+    }
+
     public static void MapLiveOpsEndpoints(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet(AdminPanelRoute, (IWebHostEnvironment env) =>
+        {
+            Microsoft.Extensions.FileProviders.IFileInfo file = env.WebRootFileProvider.GetFileInfo("admin/index.html");
+            if (!file.Exists || string.IsNullOrWhiteSpace(file.PhysicalPath))
+            {
+                return Results.NotFound(new { ok = false, error = "Admin control panel assets not found." });
+            }
+
+            return Results.File(file.PhysicalPath, "text/html; charset=utf-8");
+        });
+
         endpoints.MapGet(PublicConfigRoute, async (
             HttpContext context,
             ILiveOpsConfigService liveOpsService,

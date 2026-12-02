@@ -224,3 +224,8 @@ AppPackages/
 #####
 # End of core ignore list, below put you custom 'per project' settings (patterns or path)
 #####
+
+# Track LiveOps Admin Control Panel static assets
+!src/Web/wwwroot/
+!src/Web/wwwroot/admin/
+!src/Web/wwwroot/admin/**

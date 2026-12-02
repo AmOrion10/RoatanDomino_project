@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -401,11 +402,71 @@ public class LiveOpsConfigTests
         }
     }
 
+    [Fact]
+    public async Task AdminControlPanelStaticAssets_ExistAndAreServedAtAdminRouteWithoutBreakingRoot()
+    {
+        string adminRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "admin");
+        Check.That(File.Exists(Path.Combine(adminRoot, "index.html"))).IsTrue();
+        Check.That(File.Exists(Path.Combine(adminRoot, "styles.css"))).IsTrue();
+        Check.That(File.Exists(Path.Combine(adminRoot, "app.js"))).IsTrue();
+
+        string dbName = $"LiveOpsAdminStatic_{Guid.NewGuid():N}";
+        await using WebApplication app = BuildTestHost(dbName, TestAdminKey);
+        await app.StartAsync();
+
+        using HttpClient client = CreateHttpClient(app);
+
+        // GET /admin redirects cleanly to /admin/ and returns index.html
+        using (HttpResponseMessage adminResp = await client.GetAsync("/admin"))
+        {
+            Check.That(adminResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            Check.That(adminResp.Content.Headers.ContentType?.MediaType).IsEqualTo("text/html");
+            string html = await adminResp.Content.ReadAsStringAsync();
+            Check.That(html).Contains("LiveOps Control Panel");
+            Check.That(html).Contains("/admin/styles.css");
+            Check.That(html).Contains("/admin/app.js");
+        }
+
+        // GET /admin/ serves index.html directly via UseDefaultFiles + UseStaticFiles
+        using (HttpResponseMessage adminSlashResp = await client.GetAsync("/admin/"))
+        {
+            Check.That(adminSlashResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            Check.That(adminSlashResp.Content.Headers.ContentType?.MediaType).IsEqualTo("text/html");
+        }
+
+        // CSS & JS static assets are served with 200 OK
+        using (HttpResponseMessage cssResp = await client.GetAsync("/admin/styles.css"))
+        {
+            Check.That(cssResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string css = await cssResp.Content.ReadAsStringAsync();
+            Check.That(css).Contains("#0D2238");
+            Check.That(css).Contains("#E8B931");
+        }
+
+        using (HttpResponseMessage jsResp = await client.GetAsync("/admin/app.js"))
+        {
+            Check.That(jsResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string js = await jsResp.Content.ReadAsStringAsync();
+            Check.That(js).Contains("/api/admin/config");
+            Check.That(js).Contains("X-Admin-Key");
+        }
+
+        // GET / still resolves to the root status JSON endpoint
+        using (HttpResponseMessage rootResp = await client.GetAsync("/"))
+        {
+            Check.That(rootResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string rootBody = await rootResp.Content.ReadAsStringAsync();
+            Check.That(rootBody).Contains("DominoServer");
+        }
+    }
+
     private static WebApplication BuildTestHost(string dbName, string? adminKey, string environmentName = "Development")
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            EnvironmentName = environmentName
+            EnvironmentName = environmentName,
+            ContentRootPath = AppContext.BaseDirectory,
+            WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
         });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
 
@@ -430,9 +491,11 @@ public class LiveOpsConfigTests
         builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseInMemoryDatabase(dbName));
 
         WebApplication app = builder.Build();
+        LiveOpsEndpoints.UseAdminControlPanelStaticFiles(app);
         Program.MapDeleteAccountEndpoint(app);
         AppVersionEndpoint.MapAppVersionEndpoint(app);
         LiveOpsEndpoints.MapLiveOpsEndpoints(app);
+        app.Map("/", () => Results.Ok(new { service = "DominoServer", status = "running" }));
         return app;
     }
 

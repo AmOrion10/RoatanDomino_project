@@ -95,6 +95,8 @@ public class Program
         await SeedReferenceDataIfNeededAsync(app.Services, app.Logger);
 
         app.UseForwardedHeaders();
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
         app.UseWebSockets(new WebSocketOptions
         {
             KeepAliveInterval = TimeSpan.FromSeconds(20)
