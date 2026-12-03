@@ -1217,6 +1217,7 @@ public class RoatanOnlineController : MonoBehaviour
             }
 
             SetFeedback(RoatanLocalization.T("server_connected"), RoatanVisualAssets.PalmGreen);
+            RoatanRemoteConfigManager.Instance?.RefreshConfig(force: true);
             if (waitingForConnectToCheckRejoin && pendingSavedSession != null)
             {
                 waitingForConnectToCheckRejoin = false;
@@ -1522,7 +1523,10 @@ public class RoatanOnlineController : MonoBehaviour
 
     public static string GetActiveOrSavedServerEndpoint()
     {
-        if (Networking.Instance != null && !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl))
+        if (Networking.Instance != null &&
+            !Networking.Instance.IsOfflineMode &&
+            Networking.Instance.IsConnected &&
+            !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl))
         {
             return Networking.Instance.CurrentServerUrl;
         }
@@ -11888,6 +11892,10 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         PlayerPrefs.Save();
+        if (Networking.Instance != null && !string.IsNullOrWhiteSpace(displayUrl))
+        {
+            Networking.Instance.SetConfiguredServerUrl(displayUrl);
+        }
         ServerEndpointChanged?.Invoke();
     }
 

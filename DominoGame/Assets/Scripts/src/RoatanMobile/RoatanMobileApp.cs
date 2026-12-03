@@ -462,9 +462,10 @@ public class RoatanMobileApp : MonoBehaviour
             dr.anchoredPosition = showRecenter ? new Vector2(180f, -748f) : new Vector2(0f, -748f);
             dr.sizeDelta = showRecenter ? new Vector2(520f, 88f) : new Vector2(880f, 88f);
         }
-        RefreshSettingsModalUI();
+        RefreshLiveOpsUI();
         settingsModal.transform.SetAsLastSibling();
         settingsModal.SetActive(true);
+        remoteConfigManager?.RefreshConfigIfStale();
     }
 
     public void CloseSettingsModal()

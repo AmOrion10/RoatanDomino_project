@@ -92,6 +92,13 @@ public class RoatanDeepLinkManifestPostprocessor : IPostGenerateGradleAndroidPro
                 Debug.Log($"[RoatanDeepLink] Added android:exported=\"true\" to {exportedFixes} manifest component(s) with <intent-filter> in '{manifestPath}'.");
             }
 
+            // Ensure cleartext HTTP (http://192.168.x.x:5000/api/config) is permitted for LAN dev testing
+            if (EnsureCleartextTrafficAllowed(doc, androidNs))
+            {
+                modified = true;
+                Debug.Log($"[RoatanDeepLink] Enabled android:usesCleartextTraffic=\"true\" in '{manifestPath}'.");
+            }
+
             if (modified)
             {
                 doc.Save(manifestPath);
@@ -103,11 +110,21 @@ public class RoatanDeepLinkManifestPostprocessor : IPostGenerateGradleAndroidPro
             {
                 XmlDocument launcherDoc = new XmlDocument();
                 launcherDoc.Load(launcherManifestPath);
+                bool launcherModified = false;
                 int launcherExportedFixes = EnsureExportedOnIntentFilterComponents(launcherDoc, androidNs);
                 if (launcherExportedFixes > 0)
                 {
-                    launcherDoc.Save(launcherManifestPath);
+                    launcherModified = true;
                     Debug.Log($"[RoatanDeepLink] Added android:exported=\"true\" to {launcherExportedFixes} manifest component(s) with <intent-filter> in '{launcherManifestPath}'.");
+                }
+                if (EnsureCleartextTrafficAllowed(launcherDoc, androidNs))
+                {
+                    launcherModified = true;
+                    Debug.Log($"[RoatanDeepLink] Enabled android:usesCleartextTraffic=\"true\" in '{launcherManifestPath}'.");
+                }
+                if (launcherModified)
+                {
+                    launcherDoc.Save(launcherManifestPath);
                 }
             }
         }
@@ -144,6 +161,29 @@ public class RoatanDeepLinkManifestPostprocessor : IPostGenerateGradleAndroidPro
         }
 
         return updatedCount;
+    }
+
+    private static bool EnsureCleartextTrafficAllowed(XmlDocument doc, string androidNs)
+    {
+        if (doc == null)
+        {
+            return false;
+        }
+
+        XmlNodeList apps = doc.GetElementsByTagName("application");
+        if (apps.Count == 0 || !(apps[0] is XmlElement appEl))
+        {
+            return false;
+        }
+
+        string existing = appEl.GetAttribute("usesCleartextTraffic", androidNs);
+        if (string.Equals(existing, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        appEl.SetAttribute("usesCleartextTraffic", androidNs, "true");
+        return true;
     }
 
     private static bool HasIntentFilter(XmlElement component)

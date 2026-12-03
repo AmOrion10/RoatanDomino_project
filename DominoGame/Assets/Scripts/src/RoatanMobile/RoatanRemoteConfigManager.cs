@@ -6,9 +6,11 @@ using System.Globalization;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
 
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.Scripting;
 
 /// <summary>
 /// Singleton LiveOps Remote Config & Entitlements client for Roatan Domino.
@@ -97,7 +99,7 @@ public class RoatanRemoteConfigManager : MonoBehaviour
             string rawJson = PlayerPrefs.GetString(PrefCacheKey, string.Empty);
             if (!string.IsNullOrWhiteSpace(rawJson))
             {
-                loaded = JsonConvert.DeserializeObject<PlayerConfigResponseDto>(rawJson);
+                loaded = ParseConfigResponseJson(rawJson);
             }
         }
         catch (Exception ex)
@@ -212,7 +214,7 @@ public class RoatanRemoteConfigManager : MonoBehaviour
 
             if (req.result != UnityWebRequest.Result.Success)
             {
-                Debug.LogWarning($"[RoatanRemoteConfigManager] GET {ConfigEndpointPath} failed ({req.responseCode}): {req.error}");
+                Debug.LogWarning($"[RoatanRemoteConfigManager] GET {requestUrl} failed (result={req.result}, code={req.responseCode}): {req.error}");
                 CompleteRefresh(success: false);
                 yield break;
             }
@@ -221,11 +223,11 @@ public class RoatanRemoteConfigManager : MonoBehaviour
             PlayerConfigResponseDto parsed = null;
             try
             {
-                parsed = JsonConvert.DeserializeObject<PlayerConfigResponseDto>(json);
+                parsed = ParseConfigResponseJson(json);
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[RoatanRemoteConfigManager] Failed to parse {ConfigEndpointPath} JSON: {ex.Message}");
+                Debug.LogWarning($"[RoatanRemoteConfigManager] Failed to parse {requestUrl} JSON: {ex.Message}");
             }
 
             if (parsed == null || parsed.Config == null)
@@ -239,6 +241,13 @@ public class RoatanRemoteConfigManager : MonoBehaviour
             cachedStaticResponse = normalized;
             HasLoadedFromServer = true;
             PersistCache(normalized);
+
+            FeatureFlagDto sbFlag = FindFeature(normalized.Config, FeatureSandboxStudio);
+            FeatureFlagDto vtFlag = FindFeature(normalized.Config, FeatureVerticalTableStyle);
+            Debug.Log(
+                $"[RoatanRemoteConfigManager] Loaded LiveOps config v{normalized.Config.ConfigVersion} from {requestUrl} " +
+                $"(isPremium={normalized.Entitlements.IsPremium}, sandbox=[enabled={sbFlag?.Enabled}, pro={sbFlag?.RequiresPremium}], " +
+                $"vertical=[enabled={vtFlag?.Enabled}, pro={vtFlag?.RequiresPremium}]).");
 
             RoatanGameSettings.RevalidateSelectedTheme();
             NotifyConfigUpdated();
@@ -582,6 +591,229 @@ public class RoatanRemoteConfigManager : MonoBehaviour
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Deserializes GET /api/config JSON using Newtonsoft.Json with case-insensitive property matching
+    /// plus an IL2CPP AOT-safe JObject verification pass so ASP.NET Core camelCase payloads always
+    /// populate Features, Themes, MenuVisibility, Maintenance, GameplayTuning, and Entitlements.
+    /// </summary>
+    [Preserve]
+    public static PlayerConfigResponseDto ParseConfigResponseJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        PlayerConfigResponseDto deserialized = null;
+        try
+        {
+            deserialized = JsonConvert.DeserializeObject<PlayerConfigResponseDto>(json);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[RoatanRemoteConfigManager] JsonConvert fallback to JObject parser: {ex.Message}");
+        }
+
+        JObject root = null;
+        try
+        {
+            root = JObject.Parse(json);
+        }
+        catch
+        {
+            return deserialized;
+        }
+
+        if (root == null)
+        {
+            return deserialized;
+        }
+
+        JObject cfgObj = GetObjectProperty(root, "config");
+        JObject entObj = GetObjectProperty(root, "entitlements");
+        if (cfgObj == null && GetObjectProperty(root, "features") != null)
+        {
+            cfgObj = root;
+        }
+
+        if (cfgObj == null)
+        {
+            return deserialized;
+        }
+
+        PlayerConfigResponseDto result = deserialized ?? new PlayerConfigResponseDto();
+        LiveOpsConfigDto cfg = result.Config ?? new LiveOpsConfigDto();
+        result.Config = cfg;
+
+        cfg.ConfigVersion = ReadInt(cfgObj, "configVersion", cfg.ConfigVersion > 0 ? cfg.ConfigVersion : 1);
+        cfg.UpdatedAtUtc = ReadString(cfgObj, "updatedAtUtc", cfg.UpdatedAtUtc ?? string.Empty);
+
+        JObject maintObj = GetObjectProperty(cfgObj, "maintenance");
+        if (maintObj != null)
+        {
+            cfg.Maintenance = cfg.Maintenance ?? new MaintenanceConfigDto();
+            cfg.Maintenance.IsEnabled = ReadBool(maintObj, "isEnabled", cfg.Maintenance.IsEnabled);
+            cfg.Maintenance.Message = ReadString(maintObj, "message", cfg.Maintenance.Message ?? string.Empty);
+            cfg.Maintenance.AllowAdmins = ReadBool(maintObj, "allowAdmins", cfg.Maintenance.AllowAdmins);
+        }
+
+        JObject appVerObj = GetObjectProperty(cfgObj, "appVersion");
+        if (appVerObj != null)
+        {
+            cfg.AppVersion = cfg.AppVersion ?? new AppVersionOverrideDto();
+            cfg.AppVersion.MinRequiredVersion = ReadString(appVerObj, "minRequiredVersion", cfg.AppVersion.MinRequiredVersion ?? string.Empty);
+            cfg.AppVersion.LatestVersion = ReadString(appVerObj, "latestVersion", cfg.AppVersion.LatestVersion ?? string.Empty);
+            cfg.AppVersion.StoreUrl = ReadString(appVerObj, "storeUrl", cfg.AppVersion.StoreUrl ?? string.Empty);
+            cfg.AppVersion.ForceUpdateMessage = ReadString(appVerObj, "forceUpdateMessage", cfg.AppVersion.ForceUpdateMessage ?? string.Empty);
+        }
+
+        JObject featuresObj = GetObjectProperty(cfgObj, "features");
+        if (featuresObj != null)
+        {
+            Dictionary<string, FeatureFlagDto> parsedFeatures = new Dictionary<string, FeatureFlagDto>(StringComparer.OrdinalIgnoreCase);
+            foreach (JProperty prop in featuresObj.Properties())
+            {
+                if (prop.Value is JObject flagObj)
+                {
+                    parsedFeatures[prop.Name] = new FeatureFlagDto
+                    {
+                        Enabled = ReadBool(flagObj, "enabled", true),
+                        RequiresPremium = ReadBool(flagObj, "requiresPremium", false),
+                        Label = ReadString(flagObj, "label", prop.Name)
+                    };
+                }
+            }
+            cfg.Features = parsedFeatures;
+        }
+
+        JArray themesArr = GetArrayProperty(cfgObj, "themes");
+        if (themesArr != null)
+        {
+            List<ThemeCatalogItemDto> parsedThemes = new List<ThemeCatalogItemDto>();
+            for (int i = 0; i < themesArr.Count; i++)
+            {
+                if (themesArr[i] is JObject tObj)
+                {
+                    string themeId = ReadString(tObj, "themeId", string.Empty);
+                    if (string.IsNullOrWhiteSpace(themeId)) continue;
+                    parsedThemes.Add(new ThemeCatalogItemDto
+                    {
+                        ThemeId = themeId,
+                        DisplayName = ReadString(tObj, "displayName", themeId),
+                        Enabled = ReadBool(tObj, "enabled", true),
+                        RequiresPremium = ReadBool(tObj, "requiresPremium", false),
+                        UnlockedByDefault = ReadBool(tObj, "unlockedByDefault", false),
+                        PriceCoins = ReadInt(tObj, "priceCoins", 0),
+                        PriceUsd = ReadDecimal(tObj, "priceUsd", 0m)
+                    });
+                }
+            }
+            cfg.Themes = parsedThemes;
+        }
+
+        JObject menuObj = GetObjectProperty(cfgObj, "menuVisibility");
+        if (menuObj != null)
+        {
+            Dictionary<string, bool> parsedMenu = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (JProperty prop in menuObj.Properties())
+            {
+                if (prop.Value != null && prop.Value.Type == JTokenType.Boolean)
+                {
+                    parsedMenu[prop.Name] = prop.Value.Value<bool>();
+                }
+            }
+            cfg.MenuVisibility = parsedMenu;
+        }
+
+        JObject tuningObj = GetObjectProperty(cfgObj, "gameplayTuning");
+        if (tuningObj != null)
+        {
+            cfg.GameplayTuning = cfg.GameplayTuning ?? new GameplayTuningDto();
+            cfg.GameplayTuning.DefaultTurnTimerSeconds = ReadInt(tuningObj, "defaultTurnTimerSeconds", cfg.GameplayTuning.DefaultTurnTimerSeconds);
+            cfg.GameplayTuning.DefaultAutoSkipSeconds = ReadInt(tuningObj, "defaultAutoSkipSeconds", cfg.GameplayTuning.DefaultAutoSkipSeconds);
+            cfg.GameplayTuning.PadnaPoseTimerSeconds = ReadInt(tuningObj, "padnaPoseTimerSeconds", cfg.GameplayTuning.PadnaPoseTimerSeconds);
+            cfg.GameplayTuning.AbandonmentEloPenalty = ReadInt(tuningObj, "abandonmentEloPenalty", cfg.GameplayTuning.AbandonmentEloPenalty);
+        }
+
+        if (entObj != null)
+        {
+            PlayerEntitlementsDto ent = result.Entitlements ?? new PlayerEntitlementsDto();
+            result.Entitlements = ent;
+            ent.UserId = ReadLong(entObj, "userId", ent.UserId);
+            ent.IsPremium = ReadBool(entObj, "isPremium", ent.IsPremium);
+            ent.IsBanned = ReadBool(entObj, "isBanned", ent.IsBanned);
+            ent.BanReason = ReadString(entObj, "banReason", ent.BanReason);
+
+            JArray unlockedArr = GetArrayProperty(entObj, "unlockedThemes");
+            if (unlockedArr != null)
+            {
+                List<string> unlockedList = new List<string>();
+                for (int i = 0; i < unlockedArr.Count; i++)
+                {
+                    string val = unlockedArr[i]?.Value<string>();
+                    if (!string.IsNullOrWhiteSpace(val))
+                    {
+                        unlockedList.Add(val.Trim());
+                    }
+                }
+                ent.UnlockedThemes = unlockedList;
+            }
+        }
+
+        return result;
+    }
+
+    private static JToken GetPropertyIgnoreCase(JObject obj, string propertyName)
+    {
+        if (obj == null || string.IsNullOrEmpty(propertyName)) return null;
+        return obj.GetValue(propertyName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static JObject GetObjectProperty(JObject obj, string propertyName)
+    {
+        return GetPropertyIgnoreCase(obj, propertyName) as JObject;
+    }
+
+    private static JArray GetArrayProperty(JObject obj, string propertyName)
+    {
+        return GetPropertyIgnoreCase(obj, propertyName) as JArray;
+    }
+
+    private static bool ReadBool(JObject obj, string propertyName, bool fallback)
+    {
+        JToken tok = GetPropertyIgnoreCase(obj, propertyName);
+        if (tok == null || tok.Type == JTokenType.Null) return fallback;
+        try { return tok.Value<bool>(); } catch { return fallback; }
+    }
+
+    private static int ReadInt(JObject obj, string propertyName, int fallback)
+    {
+        JToken tok = GetPropertyIgnoreCase(obj, propertyName);
+        if (tok == null || tok.Type == JTokenType.Null) return fallback;
+        try { return tok.Value<int>(); } catch { return fallback; }
+    }
+
+    private static long ReadLong(JObject obj, string propertyName, long fallback)
+    {
+        JToken tok = GetPropertyIgnoreCase(obj, propertyName);
+        if (tok == null || tok.Type == JTokenType.Null) return fallback;
+        try { return tok.Value<long>(); } catch { return fallback; }
+    }
+
+    private static decimal ReadDecimal(JObject obj, string propertyName, decimal fallback)
+    {
+        JToken tok = GetPropertyIgnoreCase(obj, propertyName);
+        if (tok == null || tok.Type == JTokenType.Null) return fallback;
+        try { return tok.Value<decimal>(); } catch { return fallback; }
+    }
+
+    private static string ReadString(JObject obj, string propertyName, string fallback)
+    {
+        JToken tok = GetPropertyIgnoreCase(obj, propertyName);
+        if (tok == null || tok.Type == JTokenType.Null) return fallback;
+        try { return tok.Value<string>() ?? fallback; } catch { return fallback; }
     }
 
     private static PlayerConfigResponseDto NormalizeResponse(PlayerConfigResponseDto source)

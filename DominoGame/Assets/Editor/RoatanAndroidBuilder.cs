@@ -196,7 +196,7 @@ public static class RoatanAndroidBuilder
         PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel24;
         ConfigureHighestInstalledTargetSdkVersion();
         PlayerSettings.Android.forceInternetPermission = true;
-        PlayerSettings.insecureHttpOption = InsecureHttpOption.NotAllowed;
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
     }
