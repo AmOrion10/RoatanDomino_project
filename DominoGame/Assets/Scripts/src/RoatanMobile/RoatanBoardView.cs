@@ -185,7 +185,16 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     private RectTransform tilesLayer;
     private RectTransform slotsLayer;
 
+    private struct SpawnedBoardTileRef
+    {
+        public int TopPip;
+        public int BottomPip;
+        public Image ShadowImg;
+        public Image FaceImg;
+    }
+
     private readonly List<GameObject> spawnedTiles = new List<GameObject>();
+    private readonly List<SpawnedBoardTileRef> spawnedTileRefs = new List<SpawnedBoardTileRef>();
     private readonly List<GameObject> spawnedSlots = new List<GameObject>();
     private readonly List<GameObject> shuffleTiles = new List<GameObject>();
     public bool IsShuffling { get; private set; }
@@ -236,6 +245,8 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         viewportRect = parentViewport;
         _ = font;
         RoatanVisualAssets.EnsureInitialized();
+        RoatanVisualAssets.ThemeApplied -= OnThemeApplied;
+        RoatanVisualAssets.ThemeApplied += OnThemeApplied;
 
         // Add transparent raycast surface on viewport so 1-finger pan / pinch / double-tap / felt-dismiss works anywhere on the felt
         Image hitArea = viewportRect.GetComponent<Image>();
@@ -284,6 +295,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         CancelShuffle();
         foreach (GameObject go in spawnedTiles) Destroy(go);
         spawnedTiles.Clear();
+        spawnedTileRefs.Clear();
         ClearSlotsInternal(recomputeCamera: false);
 
         hasTileBounds = false;
@@ -691,6 +703,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
     {
         foreach (GameObject go in spawnedTiles) Destroy(go);
         spawnedTiles.Clear();
+        spawnedTileRefs.Clear();
         ClearSlotsInternal(recomputeCamera: false);
         hasTileBounds = false;
         hasTargetBounds = false;
@@ -716,7 +729,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
         bool animateCenter = animateLastTile && engine.LeftChain.Count == 0 && engine.RightChain.Count == 0;
         if (animateCenter) LastPlacedTilePos = Vector2.zero;
-        SpawnBoardTile(centerSprite, Vector2.zero, centerRot, animateCenter, slammedLastTile && animateCenter);
+        SpawnBoardTile(centerSprite, center.Domino.Side2, center.Domino.Side1, Vector2.zero, centerRot, animateCenter, slammedLastTile && animateCenter);
 
         bool centerVisualHorizontal = Mathf.Abs(Mathf.DeltaAngle(centerRot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(centerRot, -90f)) < 5f;
         float centerHalfX = centerVisualHorizontal ? TileH * 0.5f : TileW * 0.5f;
@@ -893,7 +906,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         if (animate) LastPlacedTilePos = pos;
 
         Sprite sprite = RoatanVisualAssets.GetDominoSprite(outerPip, innerPip);
-        SpawnBoardTile(sprite, pos, rotZ, animate, slammed: slammed);
+        SpawnBoardTile(sprite, outerPip, innerPip, pos, rotZ, animate, slammed: slammed);
         ExpandBounds(pos, halfW, halfH);
 
         if (recenterOnPlace)
@@ -1334,7 +1347,7 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
 
         // Top half of sprite is OuterPip (faces +dir), bottom half is InnerPip (faces -dir)
         Sprite sprite = RoatanVisualAssets.GetDominoSprite(tile.OuterPip, tile.InnerPip);
-        SpawnBoardTile(sprite, nextPos, rot, animate, slammed);
+        SpawnBoardTile(sprite, tile.OuterPip, tile.InnerPip, nextPos, rot, animate, slammed);
 
         bool horizontalVisual = Mathf.Abs(Mathf.DeltaAngle(rot, 90f)) < 5f || Mathf.Abs(Mathf.DeltaAngle(rot, -90f)) < 5f;
         ExpandBounds(nextPos, horizontalVisual ? TileH * 0.5f : TileW * 0.5f, horizontalVisual ? TileW * 0.5f : TileH * 0.5f);
@@ -1915,7 +1928,29 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         }
     }
 
-    private void SpawnBoardTile(Sprite sprite, Vector2 pos, float rotZ, bool animate, bool slammed)
+    private void OnDestroy()
+    {
+        RoatanVisualAssets.ThemeApplied -= OnThemeApplied;
+    }
+
+    private void OnThemeApplied(RoatanThemeDefinition theme)
+    {
+        RefreshThemeVisuals();
+    }
+
+    public void RefreshThemeVisuals()
+    {
+        for (int i = 0; i < spawnedTileRefs.Count; i++)
+        {
+            SpawnedBoardTileRef tileRef = spawnedTileRefs[i];
+            if (tileRef.FaceImg == null && tileRef.ShadowImg == null) continue;
+            Sprite updated = RoatanVisualAssets.GetDominoSprite(tileRef.TopPip, tileRef.BottomPip);
+            if (tileRef.FaceImg != null) tileRef.FaceImg.sprite = updated;
+            if (tileRef.ShadowImg != null) tileRef.ShadowImg.sprite = updated;
+        }
+    }
+
+    private void SpawnBoardTile(Sprite sprite, int topPip, int bottomPip, Vector2 pos, float rotZ, bool animate, bool slammed)
     {
         GameObject tileObj = new GameObject("BoardTile");
         tileObj.transform.SetParent(tilesLayer, false);
@@ -1948,6 +1983,13 @@ public class RoatanBoardView : MonoBehaviour, IPointerDownHandler, IPointerUpHan
         faceImg.raycastTarget = false;
 
         spawnedTiles.Add(tileObj);
+        spawnedTileRefs.Add(new SpawnedBoardTileRef
+        {
+            TopPip = topPip,
+            BottomPip = bottomPip,
+            ShadowImg = shadowImg,
+            FaceImg = faceImg
+        });
 
         if (animate)
         {

@@ -236,6 +236,14 @@ public class Networking : MonoBehaviour
     public int CurrentPort => port;
     public string CurrentServerUrl => string.IsNullOrWhiteSpace(currentServerUrl) ? $"{host}:{port}" : currentServerUrl;
 
+    public void SetConfiguredServerUrl(string normalizedUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(normalizedUrl))
+        {
+            currentServerUrl = normalizedUrl.Trim();
+        }
+    }
+
     private void OnDisable()
     {
         if (!isActive || !IsConnected || client == null)

@@ -7,6 +7,7 @@ using DominoCommon.com.domino.common.Scripts;
 using DominoCommon.com.domino.common.Scripts.Enums;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
 
 using TMPro;
 
@@ -61,6 +62,42 @@ public class RoatanMobileApp : MonoBehaviour
     private RoatanOnlineController onlineController;
     private RoatanSandboxController sandboxController;
     private RoatanAppUpdateService appUpdateService;
+    private RoatanRemoteConfigManager remoteConfigManager;
+
+    // LiveOps Modals, Gates & Theme Surface Refs
+    private Image rootTableBgImg;
+    private Image offlineHandDockImg;
+    private Image homeLogoDomLeftImg;
+    private Image homeLogoDomRightImg;
+    private Image homeHeaderOutlineImg;
+    private GameObject homePlayOnlineMaintBadgeObj;
+    private GameObject homeSandboxBtnObj;
+    private GameObject homeSandboxProBadgeObj;
+    private GameObject drawerSandboxBtnObj;
+    private GameObject drawerSandboxProBadgeObj;
+    private GameObject diffProBtnObj;
+    private GameObject diffProBadgeObj;
+    private GameObject settingsGameplayAidsCard;
+    private LayoutElement settingsGameplayAidsLayout;
+    private GameObject settingsTableStyleHeaderObj;
+    private GameObject settingsTableStyleVerticalProBadgeObj;
+    private GameObject settingsSocialPrivacyCard;
+    private GameObject settingsThemesCard;
+    private readonly Dictionary<string, GameObject> settingsThemeCardObjs = new Dictionary<string, GameObject>();
+    private readonly Dictionary<string, Image> settingsThemeBadgeBgs = new Dictionary<string, Image>();
+    private readonly Dictionary<string, GameObject> settingsThemeLockIcons = new Dictionary<string, GameObject>();
+    private readonly Dictionary<string, TMP_Text> settingsThemeNameLabels = new Dictionary<string, TMP_Text>();
+
+    private GameObject maintenanceModal;
+    private TMP_Text maintenanceMessageLabel;
+    private TMP_Text maintenanceStatusLabel;
+    private Button maintenanceRefreshBtn;
+
+    private GameObject goPremiumModal;
+    private TMP_Text goPremiumFeatureTitleLabel;
+    private TMP_Text goPremiumBodyLabel;
+    private TMP_Text goPremiumStatusLabel;
+    private Button goPremiumRefreshBtn;
 
     // Settings Modal UI refs
     private TMP_Text settingsTurnTimerValueLabel;
@@ -269,6 +306,7 @@ public class RoatanMobileApp : MonoBehaviour
         }
 
         RoatanLocalization.Initialize();
+        remoteConfigManager = gameObject.AddComponent<RoatanRemoteConfigManager>();
         RoatanGameSettings.Initialize();
         LoadSavedMatchPreset();
         RoatanVisualAssets.EnsureInitialized();
@@ -288,6 +326,7 @@ public class RoatanMobileApp : MonoBehaviour
         BuildAppUpdateModal();
         BuildSettingsModal();
         BuildOfflineMatchMenuOverlay();
+        BuildLiveOpsModals();
 
         lastAppliedTurnTimerSeconds = RoatanGameSettings.TurnTimerSeconds;
         lastAppliedAutoSkipSeconds = RoatanGameSettings.AutoSkipSeconds;
@@ -300,14 +339,21 @@ public class RoatanMobileApp : MonoBehaviour
 
         RoatanLocalization.LanguageChanged += OnLanguageChanged;
         RoatanGameSettings.SettingsChanged += OnGameSettingsChanged;
+        RoatanVisualAssets.ThemeApplied += OnThemeApplied;
+        if (remoteConfigManager != null)
+        {
+            remoteConfigManager.OnConfigUpdated += OnRemoteConfigUpdated;
+        }
         SceneManager.activeSceneChanged += OnSceneChanged;
     }
 
     private void Start()
     {
+        RefreshLiveOpsUI();
         ShowHomeScreen();
         onlineController?.CheckPendingRejoinOnStartup();
         appUpdateService?.CheckForUpdates(isManual: false, OnAppUpdateCheckCompleted);
+        remoteConfigManager?.RefreshConfig(force: true);
     }
 
     public bool EnsureMultiplayerAllowedOrShowMandatoryUpdate()
@@ -366,6 +412,11 @@ public class RoatanMobileApp : MonoBehaviour
     {
         RoatanLocalization.LanguageChanged -= OnLanguageChanged;
         RoatanGameSettings.SettingsChanged -= OnGameSettingsChanged;
+        RoatanVisualAssets.ThemeApplied -= OnThemeApplied;
+        if (remoteConfigManager != null)
+        {
+            remoteConfigManager.OnConfigUpdated -= OnRemoteConfigUpdated;
+        }
         RoatanOnlineController.ServerEndpointChanged -= SyncDrawerServerEndpointFromPrefs;
         SceneManager.activeSceneChanged -= OnSceneChanged;
     }
@@ -388,7 +439,9 @@ public class RoatanMobileApp : MonoBehaviour
         if (settingsModal == null) return;
         if (settingsThemeFeedbackLabel != null)
         {
-            settingsThemeFeedbackLabel.text = "Classic Roatan is active. Premium VIP themes are coming soon!";
+            RoatanThemeDefinition activeDef = RoatanThemeCatalog.GetUnlockedOrDefault(RoatanGameSettings.SelectedThemeId);
+            string activeName = RoatanThemeCatalog.GetLiveDisplayName(activeDef);
+            settingsThemeFeedbackLabel.text = $"{activeName} is active. Tap any unlocked theme to apply immediately.";
             settingsThemeFeedbackLabel.color = new Color(0.76f, 0.90f, 0.94f);
         }
         bool inOfflineMatch = matchScreen != null && matchScreen.activeSelf;
@@ -409,9 +462,10 @@ public class RoatanMobileApp : MonoBehaviour
             dr.anchoredPosition = showRecenter ? new Vector2(180f, -748f) : new Vector2(0f, -748f);
             dr.sizeDelta = showRecenter ? new Vector2(520f, 88f) : new Vector2(880f, 88f);
         }
-        RefreshSettingsModalUI();
+        RefreshLiveOpsUI();
         settingsModal.transform.SetAsLastSibling();
         settingsModal.SetActive(true);
+        remoteConfigManager?.RefreshConfigIfStale();
     }
 
     public void CloseSettingsModal()
@@ -513,13 +567,27 @@ public class RoatanMobileApp : MonoBehaviour
         howToPlayModal.SetActive(false);
         roundSummaryOverlay.SetActive(false);
         RefreshStaticLabels();
+        RefreshLiveOpsUI();
         RefreshHomeSelections();
         RefreshSoundLabels();
+        remoteConfigManager?.RefreshConfigIfStale();
     }
 
     private void StartNewMatch()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (selectedDifficulty == BotDifficulty.Pro &&
+            remoteConfigManager != null &&
+            !remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureProBotDifficulty, out _))
+        {
+            selectedDifficulty = BotDifficulty.Novice;
+        }
+        if (RoatanGameSettings.TableStyle == RoatanTableStyle.Vertical &&
+            remoteConfigManager != null &&
+            !remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureVerticalTableStyle, out _))
+        {
+            RoatanGameSettings.SetTableStyle(RoatanTableStyle.Horizontal);
+        }
         SaveMatchPreset();
         SetOfflineMatchPaused(false);
         CloseOfflineMatchMenu();
@@ -704,6 +772,11 @@ public class RoatanMobileApp : MonoBehaviour
     private void OpenOnlineScreen()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (remoteConfigManager != null && remoteConfigManager.IsMaintenanceActive(out string maintenanceMessage))
+        {
+            ShowMaintenanceModal(maintenanceMessage);
+            return;
+        }
         if (!EnsureMultiplayerAllowedOrShowMandatoryUpdate())
         {
             return;
@@ -726,6 +799,16 @@ public class RoatanMobileApp : MonoBehaviour
     private void OpenSandboxStudio()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (remoteConfigManager != null &&
+            !remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureSandboxStudio, out bool requiresPremium))
+        {
+            if (requiresPremium)
+            {
+                string label = remoteConfigManager.GetFeatureLabel(RoatanRemoteConfigManager.FeatureSandboxStudio, "Domino Sandbox Studio");
+                ShowGoPremiumModal(label, $"{label} requires Roatán Domino Premium to unlock unlimited custom domino layouts and experiments.");
+            }
+            return;
+        }
         if (sandboxController == null) return;
         // Isolated navigation: never touches RoatanMatchEngine, offline save slots, or online WebSocket sessions.
         if (matchSetupSheet != null) matchSetupSheet.SetActive(false);
@@ -2381,6 +2464,7 @@ public class RoatanMobileApp : MonoBehaviour
         bg.sprite = RoatanVisualAssets.TableSurfaceSprite;
         bg.type = Image.Type.Simple;
         bg.preserveAspect = false;
+        rootTableBgImg = bg;
 
         GameObject safeObj = new GameObject("SafeAreaRoot");
         safeObj.transform.SetParent(canvasObj.transform, false);
@@ -2433,7 +2517,7 @@ public class RoatanMobileApp : MonoBehaviour
         // Enlarged Central ROATAN DOMINO Hero Card (Caribbean Edition • Play Offline or Online)
         GameObject headerCard = CreateCard(homeScreen.transform, "HeaderBanner", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, 445f), new Vector2(980f, 406f));
         headerCard.AddComponent<RectMask2D>();
-        CreateOutline(headerCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.90f));
+        homeHeaderOutlineImg = CreateOutline(headerCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.90f));
 
         // Layer 1: Tropical Sunset & Caribbean Reef Radial Glow Backdrop
         GameObject glowObj = new GameObject("TropicalSunsetReefGlow");
@@ -2484,6 +2568,7 @@ public class RoatanMobileApp : MonoBehaviour
         Image lImg = leftDom.AddComponent<Image>();
         lImg.sprite = RoatanVisualAssets.GetDominoSprite(6, 6);
         lImg.raycastTarget = false;
+        homeLogoDomLeftImg = lImg;
 
         GameObject rightDom = new GameObject("LogoDomRight");
         rightDom.transform.SetParent(headerCard.transform, false);
@@ -2494,6 +2579,7 @@ public class RoatanMobileApp : MonoBehaviour
         Image rImg = rightDom.AddComponent<Image>();
         rImg.sprite = RoatanVisualAssets.GetDominoSprite(5, 3);
         rImg.raycastTarget = false;
+        homeLogoDomRightImg = rImg;
 
         // Crisp dark drop-shadow behind "ROATAN DOMINO" for high contrast over the island map
         TMP_Text titleShadow = CreateText(headerCard.transform, "TitleShadow", "ROATAN DOMINO", 68, FontStyles.Bold, new Color(0.02f, 0.06f, 0.08f, 0.94f), new Vector2(4f, 66f), new Vector2(690f, 88f));
@@ -2549,12 +2635,21 @@ public class RoatanMobileApp : MonoBehaviour
         CreateIcon(playOnlineBtn.transform, "GlobeOnlineIcon", RoatanVisualAssets.IconGlobeSprite, new Color(0.06f, 0.10f, 0.15f, 1f), new Vector2(-334f, 0f), new Vector2(56f, 56f));
         onlineModeBtnLabel = CreateText(playOnlineBtn.transform, "OnlineLabel", "PLAY ONLINE", 44, FontStyles.Bold, new Color(0.06f, 0.10f, 0.15f, 1f), new Vector2(24f, 0f), new Vector2(680f, 86f));
         onlineModeBtnLabel.raycastTarget = false;
+        homePlayOnlineMaintBadgeObj = CreateCard(playOnlineBtn.transform, "MaintPill", new Color(0.66f, 0.16f, 0.18f, 0.98f), new Vector2(310f, 44f), new Vector2(216f, 38f));
+        homePlayOnlineMaintBadgeObj.GetComponent<Image>().raycastTarget = false;
+        CreateOutline(homePlayOnlineMaintBadgeObj.transform, RoatanVisualAssets.OrientationGold);
+        TMP_Text maintPillTxt = CreateText(homePlayOnlineMaintBadgeObj.transform, "MaintTxt", "MAINTENANCE", 18, FontStyles.Bold, Color.white, Vector2.zero, new Vector2(204f, 32f));
+        maintPillTxt.raycastTarget = false;
+        homePlayOnlineMaintBadgeObj.SetActive(false);
 
         Button sandboxHomeBtn = CreatePillButton(homeScreen.transform, "BtnSandboxStudio", "", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -502f), new Vector2(880f, 114f), 36, OpenSandboxStudio);
+        homeSandboxBtnObj = sandboxHomeBtn.gameObject;
         CreateOutline(sandboxHomeBtn.transform, RoatanVisualAssets.OrientationGold);
         CreateIcon(sandboxHomeBtn.transform, "SandboxDominoIcon", RoatanVisualAssets.IconDominoMiniSprite, RoatanVisualAssets.OrientationGold, new Vector2(-334f, 0f), new Vector2(48f, 48f));
         TMP_Text sandboxHomeLbl = CreateText(sandboxHomeBtn.transform, "SandboxLabel", "SANDBOX STUDIO", 38, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(24f, 0f), new Vector2(680f, 72f));
         sandboxHomeLbl.raycastTarget = false;
+        homeSandboxProBadgeObj = CreateGoldProBadge(sandboxHomeBtn.transform, new Vector2(356f, 0f));
+        homeSandboxProBadgeObj.SetActive(false);
 
         CreateText(homeScreen.transform, "HomeFooterTip", "Tap CUSTOM MATCH to switch Six-Lov, Two-Best, Cut-Throat, or 1-1 Playoff", 24, FontStyles.Italic, new Color(0.84f, 0.94f, 0.96f, 0.90f), new Vector2(0f, -616f), new Vector2(920f, 54f));
     }
@@ -2681,6 +2776,17 @@ public class RoatanMobileApp : MonoBehaviour
             Button b = CreatePillButton(sheet.transform, $"BtnDiff_{d}", RoatanLocalization.DifficultyLabel(d), RoatanVisualAssets.InactiveSlate, new Vector2(triXs[i], -96f), new Vector2(294f, 92f), 31, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
+                if (d == BotDifficulty.Pro &&
+                    remoteConfigManager != null &&
+                    !remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureProBotDifficulty, out bool reqPrem))
+                {
+                    if (reqPrem)
+                    {
+                        string label = remoteConfigManager.GetFeatureLabel(RoatanRemoteConfigManager.FeatureProBotDifficulty, "Pro Bot Difficulty");
+                        ShowGoPremiumModal(label, $"{label} requires Roatán Domino Premium to face expert card-counting Roatán bots.");
+                    }
+                    return;
+                }
                 selectedDifficulty = d;
                 SaveMatchPreset();
                 RefreshHomeSelections();
@@ -2688,6 +2794,12 @@ public class RoatanMobileApp : MonoBehaviour
             diffBtnOutlines[d] = CreateOutline(b.transform, new Color(0.32f, 0.44f, 0.56f, 0.45f));
             diffBtnImages[d] = b.GetComponent<Image>();
             diffBtnLabels[d] = b.GetComponentInChildren<TMP_Text>();
+            if (d == BotDifficulty.Pro)
+            {
+                diffProBtnObj = b.gameObject;
+                diffProBadgeObj = CreateGoldProBadge(b.transform, new Vector2(102f, 30f), compact: true);
+                diffProBadgeObj.SetActive(false);
+            }
         }
 
         diffDescLabel = CreateText(sheet.transform, "DiffDesc", "", 22, FontStyles.Italic, new Color(0.86f, 0.95f, 0.97f), new Vector2(0f, -174f), new Vector2(900f, 50f));
@@ -2888,10 +3000,13 @@ public class RoatanMobileApp : MonoBehaviour
 
         // 8. Isolated Sandbox Studio entry inside ROATAN MENU drawer
         Button drawerSandboxBtn = CreatePillButton(drawer.transform, "BtnDrawerSandboxStudio", "", RoatanVisualAssets.OrientationCardNavy, new Vector2(0f, -606f), new Vector2(624f, 92f), 31, OpenSandboxStudio);
+        drawerSandboxBtnObj = drawerSandboxBtn.gameObject;
         CreateOutline(drawerSandboxBtn.transform, RoatanVisualAssets.OrientationGold);
         CreateIcon(drawerSandboxBtn.transform, "DrawerSandboxIcon", RoatanVisualAssets.IconDominoMiniSprite, RoatanVisualAssets.OrientationGold, new Vector2(-246f, 0f), new Vector2(44f, 44f));
         TMP_Text drawerSandboxTxt = CreateText(drawerSandboxBtn.transform, "SandboxDrawerLabel", "SANDBOX STUDIO", 31, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(24f, 0f), new Vector2(470f, 56f));
         drawerSandboxTxt.raycastTarget = false;
+        drawerSandboxProBadgeObj = CreateGoldProBadge(drawerSandboxBtn.transform, new Vector2(244f, 0f), compact: true);
+        drawerSandboxProBadgeObj.SetActive(false);
 
         utilityDrawerOverlay.SetActive(false);
     }
@@ -3221,6 +3336,7 @@ public class RoatanMobileApp : MonoBehaviour
 
         Image dockImg = handDock.AddComponent<Image>();
         dockImg.sprite = RoatanVisualAssets.WoodFrameSprite;
+        offlineHandDockImg = dockImg;
 
         GameObject scrollObj = new GameObject("HandScroll");
         scrollObj.transform.SetParent(handDock.transform, false);
@@ -3819,6 +3935,8 @@ public class RoatanMobileApp : MonoBehaviour
 
         // ==================== 3. GAMEPLAY AIDS & TABLE STYLE ====================
         GameObject aidsCard = CreateSettingsSectionCard(contentRect, "CardGameplayAids", "GAMEPLAY AIDS & TABLE STYLE", RoatanVisualAssets.IconDominoMiniSprite, 412f);
+        settingsGameplayAidsCard = aidsCard;
+        settingsGameplayAidsLayout = aidsCard.GetComponent<LayoutElement>();
 
         CreateSettingsToggleRow(
             aidsCard.transform,
@@ -3851,6 +3969,7 @@ public class RoatanMobileApp : MonoBehaviour
         // Table Style Selector (Horizontal [Default] | Vertical) — locked during active matches
         TMP_Text tsHdr = CreateText(aidsCard.transform, "TableStyleHdr", "Table Style", 26, FontStyles.Bold, Color.white, new Vector2(-246f, -64f), new Vector2(340f, 36f));
         tsHdr.alignment = TextAlignmentOptions.MidlineLeft;
+        settingsTableStyleHeaderObj = tsHdr.gameObject;
         settingsTableStyleStatusLabel = CreateText(aidsCard.transform, "TableStyleStatus", "Default: Horizontal • Locks on Round 1", 20, FontStyles.Italic, new Color(0.76f, 0.92f, 0.96f), new Vector2(150f, -64f), new Vector2(540f, 34f));
         settingsTableStyleStatusLabel.alignment = TextAlignmentOptions.MidlineRight;
 
@@ -3866,15 +3985,32 @@ public class RoatanMobileApp : MonoBehaviour
             {
                 if (IsTableStyleLockedForActiveMatch()) return;
                 RoatanSoundFX.Instance?.PlayTap();
+                if (capturedStyle == RoatanTableStyle.Vertical &&
+                    remoteConfigManager != null &&
+                    !remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureVerticalTableStyle, out bool reqPrem))
+                {
+                    if (reqPrem)
+                    {
+                        string label = remoteConfigManager.GetFeatureLabel(RoatanRemoteConfigManager.FeatureVerticalTableStyle, "Vertical Table Style");
+                        ShowGoPremiumModal(label, $"{label} requires Roatán Domino Premium to switch between Horizontal and Vertical table layouts.");
+                    }
+                    return;
+                }
                 RoatanGameSettings.SetTableStyle(capturedStyle);
             });
             CreateOutline(tb.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
             settingsTableStyleBtnRefs[capturedStyle] = tb;
             settingsTableStyleBtns[capturedStyle] = tb.GetComponent<Image>();
+            if (capturedStyle == RoatanTableStyle.Vertical)
+            {
+                settingsTableStyleVerticalProBadgeObj = CreateGoldProBadge(tb.transform, new Vector2(154f, 24f), compact: true);
+                settingsTableStyleVerticalProBadgeObj.SetActive(false);
+            }
         }
 
         // ==================== 4. SOCIAL & PRIVACY ====================
         GameObject socialCard = CreateSettingsSectionCard(contentRect, "CardSocialPrivacy", "SOCIAL & PRIVACY", RoatanVisualAssets.IconShieldSprite, 256f);
+        settingsSocialPrivacyCard = socialCard;
 
         CreateSettingsToggleRow(
             socialCard.transform,
@@ -3904,8 +4040,9 @@ public class RoatanMobileApp : MonoBehaviour
             out settingsDmTeamSwitchImg,
             out settingsDmTeamStatusLabel);
 
-        // ==================== 5. TABLE & TILE THEMES (PREVIEW) ====================
-        GameObject themesCard = CreateSettingsSectionCard(contentRect, "CardThemesPreview", "TABLE & TILE THEMES (PREVIEW)", RoatanVisualAssets.IconTrophySprite, 412f);
+        // ==================== 5. TABLE & TILE THEMES ====================
+        GameObject themesCard = CreateSettingsSectionCard(contentRect, "CardThemesPreview", "TABLE & TILE THEMES", RoatanVisualAssets.IconTrophySprite, 412f);
+        settingsThemesCard = themesCard;
 
         Vector2[] swatchPositions =
         {
@@ -3915,15 +4052,21 @@ public class RoatanMobileApp : MonoBehaviour
             new Vector2(214f, -72f)
         };
 
+        settingsThemeCardObjs.Clear();
         settingsThemeCardOutlines.Clear();
         settingsThemeBadgeLabels.Clear();
+        settingsThemeBadgeBgs.Clear();
+        settingsThemeLockIcons.Clear();
+        settingsThemeNameLabels.Clear();
         for (int i = 0; i < RoatanThemeCatalog.Themes.Length && i < swatchPositions.Length; i++)
         {
             RoatanThemeDefinition theme = RoatanThemeCatalog.Themes[i];
             RoatanThemeDefinition capturedTheme = theme;
+            bool unlockedNow = RoatanThemeCatalog.IsThemeUnlocked(theme.Id);
 
             GameObject swObj = CreateCard(themesCard.transform, $"ThemeSwatch_{theme.Id}", theme.CardBgColor, swatchPositions[i], new Vector2(412f, 120f));
-            Image swOutline = CreateOutline(swObj.transform, theme.IsUnlocked ? RoatanVisualAssets.BrightGold : new Color(0.42f, 0.52f, 0.62f, 0.55f));
+            settingsThemeCardObjs[theme.Id] = swObj;
+            Image swOutline = CreateOutline(swObj.transform, unlockedNow ? RoatanVisualAssets.BrightGold : new Color(0.42f, 0.52f, 0.62f, 0.55f));
             settingsThemeCardOutlines[theme.Id] = swOutline;
 
             // Mini visual swatch (felt circle + wood/gold rim + mini domino tile tint)
@@ -3934,14 +4077,14 @@ public class RoatanMobileApp : MonoBehaviour
             miniTile.GetComponent<Image>().raycastTarget = false;
             miniTile.GetComponent<RectTransform>().localRotation = Quaternion.Euler(0f, 0f, -14f);
 
-            if (!theme.IsUnlocked)
-            {
-                CreateIcon(swObj.transform, "LockIcon", RoatanVisualAssets.IconLockSprite, RoatanVisualAssets.BrightGold, new Vector2(174f, 34f), new Vector2(28f, 28f));
-            }
+            Image lockIcon = CreateIcon(swObj.transform, "LockIcon", RoatanVisualAssets.IconLockSprite, RoatanVisualAssets.BrightGold, new Vector2(174f, 34f), new Vector2(28f, 28f));
+            settingsThemeLockIcons[theme.Id] = lockIcon.gameObject;
+            lockIcon.gameObject.SetActive(!unlockedNow);
 
-            TMP_Text tName = CreateText(swObj.transform, "ThemeName", theme.DisplayName, 24, FontStyles.Bold, Color.white, new Vector2(36f, 24f), new Vector2(270f, 34f));
+            TMP_Text tName = CreateText(swObj.transform, "ThemeName", RoatanThemeCatalog.GetLiveDisplayName(theme), 24, FontStyles.Bold, Color.white, new Vector2(36f, 24f), new Vector2(270f, 34f));
             tName.alignment = TextAlignmentOptions.MidlineLeft;
             tName.raycastTarget = false;
+            settingsThemeNameLabels[theme.Id] = tName;
 
             TMP_Text tSub = CreateText(swObj.transform, "ThemeSub", theme.Subtitle, 17, FontStyles.Normal, new Color(0.80f, 0.90f, 0.94f), new Vector2(36f, -4f), new Vector2(270f, 26f));
             tSub.alignment = TextAlignmentOptions.MidlineLeft;
@@ -3954,17 +4097,19 @@ public class RoatanMobileApp : MonoBehaviour
             GameObject badgePill = CreateCard(
                 swObj.transform,
                 "ThemeBadge",
-                theme.IsUnlocked ? RoatanVisualAssets.VibrantGreen : new Color(0.40f, 0.27f, 0.06f, 0.98f),
+                unlockedNow ? RoatanVisualAssets.VibrantGreen : new Color(0.40f, 0.27f, 0.06f, 0.98f),
                 new Vector2(22f, -36f),
                 new Vector2(240f, 30f));
-            badgePill.GetComponent<Image>().raycastTarget = false;
+            Image badgeBg = badgePill.GetComponent<Image>();
+            badgeBg.raycastTarget = false;
+            settingsThemeBadgeBgs[theme.Id] = badgeBg;
             TMP_Text badgeLbl = CreateText(
                 badgePill.transform,
                 "BadgeTxt",
-                theme.BadgeText,
+                RoatanThemeCatalog.GetLiveBadgeText(theme, RoatanGameSettings.SelectedThemeId),
                 16,
                 FontStyles.Bold,
-                theme.IsUnlocked ? Color.white : RoatanVisualAssets.BrightGold,
+                unlockedNow ? Color.white : RoatanVisualAssets.BrightGold,
                 Vector2.zero,
                 new Vector2(228f, 26f));
             badgeLbl.raycastTarget = false;
@@ -3975,21 +4120,28 @@ public class RoatanMobileApp : MonoBehaviour
             swBtn.onClick.AddListener(() =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
+                string liveName = RoatanThemeCatalog.GetLiveDisplayName(capturedTheme);
                 if (RoatanGameSettings.TrySelectTheme(capturedTheme.Id))
                 {
                     if (settingsThemeFeedbackLabel != null)
                     {
-                        settingsThemeFeedbackLabel.text = $"{capturedTheme.DisplayName} theme is active!";
+                        settingsThemeFeedbackLabel.text = $"{liveName} theme is now active!";
                         settingsThemeFeedbackLabel.color = new Color(0.45f, 0.95f, 0.65f);
                     }
+                    RefreshSettingsModalUI();
                 }
                 else
                 {
+                    RoatanThemeCatalog.IsThemeUnlocked(capturedTheme.Id, out ThemeCatalogItemDto liveItem);
+                    string priceLine = RoatanRemoteConfigManager.FormatThemePriceSummary(liveItem);
                     if (settingsThemeFeedbackLabel != null)
                     {
-                        settingsThemeFeedbackLabel.text = $"{capturedTheme.DisplayName} — VIP Premium Theme (Coming Soon!)";
+                        settingsThemeFeedbackLabel.text = $"{liveName} is locked ({priceLine}).";
                         settingsThemeFeedbackLabel.color = RoatanVisualAssets.BrightGold;
                     }
+                    ShowGoPremiumModal(
+                        $"{liveName} Theme",
+                        $"Unlock {liveName} ({capturedTheme.Subtitle}) with Roatán Domino Premium or individual theme access.\n\nCatalog Price: {priceLine}");
                 }
             });
         }
@@ -3997,7 +4149,7 @@ public class RoatanMobileApp : MonoBehaviour
         settingsThemeFeedbackLabel = CreateText(
             themesCard.transform,
             "ThemeFeedback",
-            "Classic Roatan is active. Premium VIP themes are coming soon!",
+            "Classic Roatan is active. Tap any unlocked theme to apply immediately.",
             20,
             FontStyles.Italic,
             new Color(0.76f, 0.90f, 0.94f),
@@ -4445,6 +4597,31 @@ public class RoatanMobileApp : MonoBehaviour
         ApplySettingsToggleVisual(settingsGlowSwitchImg, settingsGlowStatusLabel, RoatanGameSettings.PlayableGlowEnabled, "ON", "OFF");
         ApplySettingsToggleVisual(settingsOneTapSwitchImg, settingsOneTapStatusLabel, RoatanGameSettings.OneTapAutoPlaySingleEnd, "ON", "OFF");
 
+        bool showTableStyleSetting = remoteConfigManager == null || remoteConfigManager.IsMenuVisible(RoatanRemoteConfigManager.MenuShowTableStyleSetting);
+        bool verticalEnabled = remoteConfigManager == null || remoteConfigManager.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureVerticalTableStyle);
+        bool verticalRequiresPremium = false;
+        bool verticalAccessible = remoteConfigManager == null || remoteConfigManager.CanAccessFeature(RoatanRemoteConfigManager.FeatureVerticalTableStyle, out verticalRequiresPremium);
+        if (!verticalEnabled && RoatanGameSettings.TableStyle == RoatanTableStyle.Vertical && !IsTableStyleLockedForActiveMatch())
+        {
+            RoatanGameSettings.SetTableStyle(RoatanTableStyle.Horizontal);
+        }
+
+        if (settingsTableStyleHeaderObj != null) settingsTableStyleHeaderObj.SetActive(showTableStyleSetting);
+        if (settingsTableStyleStatusLabel != null) settingsTableStyleStatusLabel.gameObject.SetActive(showTableStyleSetting);
+        if (settingsGameplayAidsLayout != null)
+        {
+            settingsGameplayAidsLayout.preferredHeight = showTableStyleSetting ? 412f : 262f;
+        }
+        if (settingsGameplayAidsCard != null)
+        {
+            RectTransform aidsRt = settingsGameplayAidsCard.GetComponent<RectTransform>();
+            if (aidsRt != null) aidsRt.sizeDelta = new Vector2(aidsRt.sizeDelta.x, showTableStyleSetting ? 412f : 262f);
+        }
+        if (settingsTableStyleVerticalProBadgeObj != null)
+        {
+            settingsTableStyleVerticalProBadgeObj.SetActive(showTableStyleSetting && verticalEnabled && !verticalAccessible && verticalRequiresPremium);
+        }
+
         bool isOfflineLocked = IsOfflineMatchInProgress();
         bool isOnlineLocked = onlineController != null && onlineController.IsInAnyOnlineMatchView;
         bool isTableStyleLocked = isOfflineLocked || isOnlineLocked;
@@ -4469,6 +4646,10 @@ public class RoatanMobileApp : MonoBehaviour
         foreach (KeyValuePair<RoatanTableStyle, Image> kv in settingsTableStyleBtns)
         {
             if (kv.Value == null) continue;
+            bool visible = showTableStyleSetting && (kv.Key == RoatanTableStyle.Horizontal || verticalEnabled);
+            kv.Value.gameObject.SetActive(visible);
+            if (!visible) continue;
+
             bool active = kv.Key == displayedTableStyle;
             if (settingsTableStyleBtnRefs.TryGetValue(kv.Key, out Button btnRef) && btnRef != null)
             {
@@ -4497,20 +4678,54 @@ public class RoatanMobileApp : MonoBehaviour
             }
         }
 
+        bool showSocialPrivacy = remoteConfigManager == null || remoteConfigManager.IsMenuVisible(RoatanRemoteConfigManager.MenuShowSocialPrivacySettings);
+        if (settingsSocialPrivacyCard != null)
+        {
+            settingsSocialPrivacyCard.SetActive(showSocialPrivacy);
+        }
+
         ApplySettingsToggleVisual(settingsMuteTalkSwitchImg, settingsMuteTalkStatusLabel, !RoatanGameSettings.MuteOpponentTableTalk, "Allowed", "Muted");
         ApplySettingsToggleVisual(settingsDmTeamSwitchImg, settingsDmTeamStatusLabel, RoatanGameSettings.DirectMessagesTeammatesOnly, "Teammates Only", "Everyone");
+
+        bool showThemesSettings = remoteConfigManager == null || remoteConfigManager.IsMenuVisible(RoatanRemoteConfigManager.MenuShowThemesSettings);
+        if (settingsThemesCard != null)
+        {
+            settingsThemesCard.SetActive(showThemesSettings);
+        }
 
         string activeThemeId = RoatanGameSettings.SelectedThemeId;
         foreach (RoatanThemeDefinition t in RoatanThemeCatalog.Themes)
         {
-            bool isSelected = t.IsUnlocked && string.Equals(t.Id, activeThemeId, StringComparison.OrdinalIgnoreCase);
+            bool enabled = RoatanThemeCatalog.IsThemeEnabled(t.Id);
+            bool unlocked = RoatanThemeCatalog.IsThemeUnlocked(t.Id);
+            bool isSelected = unlocked && string.Equals(t.Id, activeThemeId, StringComparison.OrdinalIgnoreCase);
+
+            if (settingsThemeCardObjs.TryGetValue(t.Id, out GameObject cardObj) && cardObj != null)
+            {
+                cardObj.SetActive(enabled);
+            }
+            if (settingsThemeNameLabels.TryGetValue(t.Id, out TMP_Text nameLbl) && nameLbl != null)
+            {
+                nameLbl.text = RoatanThemeCatalog.GetLiveDisplayName(t);
+            }
+            if (settingsThemeLockIcons.TryGetValue(t.Id, out GameObject lockObj) && lockObj != null)
+            {
+                lockObj.SetActive(!unlocked);
+            }
             if (settingsThemeCardOutlines.TryGetValue(t.Id, out Image outline) && outline != null)
             {
-                outline.color = isSelected ? RoatanVisualAssets.BrightGold : new Color(0.42f, 0.52f, 0.62f, 0.55f);
+                outline.color = isSelected ? RoatanVisualAssets.BrightGold : (unlocked ? new Color(0.28f, 0.78f, 0.56f, 0.75f) : new Color(0.42f, 0.52f, 0.62f, 0.55f));
+            }
+            if (settingsThemeBadgeBgs.TryGetValue(t.Id, out Image badgeBg) && badgeBg != null)
+            {
+                badgeBg.color = isSelected
+                    ? RoatanVisualAssets.VibrantGreen
+                    : (unlocked ? RoatanVisualAssets.DarkTealButton : new Color(0.40f, 0.27f, 0.06f, 0.98f));
             }
             if (settingsThemeBadgeLabels.TryGetValue(t.Id, out TMP_Text badge) && badge != null)
             {
-                badge.text = isSelected ? "ACTIVE" : (t.IsUnlocked ? "UNLOCKED" : "VIP / COMING SOON");
+                badge.text = RoatanThemeCatalog.GetLiveBadgeText(t, activeThemeId);
+                badge.color = unlocked ? Color.white : RoatanVisualAssets.BrightGold;
             }
         }
     }
@@ -4526,6 +4741,318 @@ public class RoatanMobileApp : MonoBehaviour
             statusLabel.text = isPositiveOn ? onText : offText;
             statusLabel.color = isPositiveOn ? new Color(0.32f, 0.92f, 0.58f) : new Color(0.74f, 0.82f, 0.88f);
         }
+    }
+
+    // ==================== LIVEOPS GATES, MODALS & THEME APPLICATION ====================
+
+    private void OnRemoteConfigUpdated(PlayerConfigResponseDto response)
+    {
+        _ = response;
+        RefreshLiveOpsUI();
+    }
+
+    private void OnThemeApplied(RoatanThemeDefinition theme)
+    {
+        if (rootTableBgImg != null)
+        {
+            rootTableBgImg.sprite = RoatanVisualAssets.TableSurfaceSprite;
+        }
+        if (offlineHandDockImg != null)
+        {
+            offlineHandDockImg.sprite = RoatanVisualAssets.WoodFrameSprite;
+        }
+        if (homeLogoDomLeftImg != null)
+        {
+            homeLogoDomLeftImg.sprite = RoatanVisualAssets.GetDominoSprite(6, 6);
+        }
+        if (homeLogoDomRightImg != null)
+        {
+            homeLogoDomRightImg.sprite = RoatanVisualAssets.GetDominoSprite(5, 3);
+        }
+        if (homeHeaderOutlineImg != null && theme != null)
+        {
+            homeHeaderOutlineImg.color = new Color(theme.AccentGoldColor.r, theme.AccentGoldColor.g, theme.AccentGoldColor.b, 0.90f);
+        }
+        if (matchScreen != null && matchScreen.activeSelf && engine != null)
+        {
+            boardView?.RefreshThemeVisuals();
+            RebuildHumanHand();
+        }
+        RefreshSettingsModalUI();
+    }
+
+    private void RefreshLiveOpsUI()
+    {
+        RoatanRemoteConfigManager cfg = remoteConfigManager;
+
+        // 1. Maintenance badge on PLAY ONLINE
+        bool maintenanceOn = cfg != null && cfg.IsMaintenanceActive(out _);
+        if (homePlayOnlineMaintBadgeObj != null)
+        {
+            homePlayOnlineMaintBadgeObj.SetActive(maintenanceOn);
+        }
+
+        // 2. Sandbox Studio visibility + PRO badge (Home & Utility Drawer)
+        bool sandboxFeatureEnabled = cfg == null || cfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureSandboxStudio);
+        bool sandboxMenuVisible = cfg == null || cfg.IsMenuVisible(RoatanRemoteConfigManager.MenuShowSandbox);
+        bool showSandbox = sandboxFeatureEnabled && sandboxMenuVisible;
+        bool sandboxRequiresPremium = false;
+        bool sandboxAccessible = cfg == null || cfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureSandboxStudio, out sandboxRequiresPremium);
+
+        if (homeSandboxBtnObj != null) homeSandboxBtnObj.SetActive(showSandbox);
+        if (homeSandboxProBadgeObj != null) homeSandboxProBadgeObj.SetActive(showSandbox && !sandboxAccessible && sandboxRequiresPremium);
+        if (drawerSandboxBtnObj != null) drawerSandboxBtnObj.SetActive(showSandbox);
+        if (drawerSandboxProBadgeObj != null) drawerSandboxProBadgeObj.SetActive(showSandbox && !sandboxAccessible && sandboxRequiresPremium);
+
+        // 3. Pro Bot Difficulty gate
+        bool proBotEnabled = cfg == null || cfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureProBotDifficulty);
+        bool proBotRequiresPremium = false;
+        bool proBotAccessible = cfg == null || cfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureProBotDifficulty, out proBotRequiresPremium);
+
+        if (diffProBtnObj != null) diffProBtnObj.SetActive(proBotEnabled);
+        if (diffProBadgeObj != null) diffProBadgeObj.SetActive(proBotEnabled && !proBotAccessible && proBotRequiresPremium);
+        if ((!proBotEnabled || !proBotAccessible) && selectedDifficulty == BotDifficulty.Pro)
+        {
+            selectedDifficulty = BotDifficulty.Novice;
+            SaveMatchPreset();
+            RefreshHomeSelections();
+        }
+
+        // 4. Settings visibility + themes + vertical table style
+        RefreshSettingsModalUI();
+    }
+
+    private void BuildLiveOpsModals()
+    {
+        // 1. Maintenance Mode Modal (dark-navy #0D2238 & gold #E8B931)
+        maintenanceModal = CreateStretchPanel(safeAreaRoot, "LiveOpsMaintenanceModal", new Color(0f, 0f, 0f, 0.84f));
+        GameObject maintCard = CreateCard(maintenanceModal.transform, "MaintenanceCard", RoatanVisualAssets.OrientationCardNavy, Vector2.zero, new Vector2(880f, 680f));
+        CreateOutline(maintCard.transform, RoatanVisualAssets.OrientationGold);
+
+        GameObject maintDisc = CreateCard(maintCard.transform, "MaintBadgeDisc", new Color(0.58f, 0.18f, 0.14f, 0.98f), new Vector2(0f, 232f), new Vector2(114f, 114f));
+        maintDisc.GetComponent<Image>().sprite = RoatanVisualAssets.CircleSprite;
+        CreateIcon(maintDisc.transform, "MaintIco", RoatanVisualAssets.IconShieldSprite, RoatanVisualAssets.OrientationGold, Vector2.zero, new Vector2(58f, 58f));
+
+        CreateText(maintCard.transform, "MaintTitle", "SERVER MAINTENANCE", 40, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(0f, 126f), new Vector2(800f, 58f));
+        maintenanceMessageLabel = CreateText(
+            maintCard.transform,
+            "MaintMessage",
+            "Roatán Domino is undergoing scheduled maintenance. Offline play remains available!",
+            26,
+            FontStyles.Normal,
+            Color.white,
+            new Vector2(0f, 18f),
+            new Vector2(780f, 140f));
+        maintenanceStatusLabel = CreateText(
+            maintCard.transform,
+            "MaintStatus",
+            "Offline matches and Sandbox remain available while servers update.",
+            22,
+            FontStyles.Italic,
+            new Color(0.76f, 0.90f, 0.96f),
+            new Vector2(0f, -86f),
+            new Vector2(780f, 52f));
+
+        maintenanceRefreshBtn = CreatePillButton(maintCard.transform, "BtnMaintRefresh", "Refresh Status", RoatanVisualAssets.OrientationGold, new Vector2(0f, -172f), new Vector2(760f, 82f), 30, OnMaintenanceRefreshClicked);
+        TMP_Text mrLbl = maintenanceRefreshBtn.GetComponentInChildren<TMP_Text>();
+        if (mrLbl != null) mrLbl.color = new Color(0.05f, 0.09f, 0.14f, 1f);
+
+        Button maintCloseBtn = CreatePillButton(maintCard.transform, "BtnMaintOffline", "Play Offline Instead", RoatanVisualAssets.DarkTealButton, new Vector2(0f, -268f), new Vector2(760f, 76f), 28, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            maintenanceModal.SetActive(false);
+        });
+        CreateOutline(maintCloseBtn.transform, new Color(0.91f, 0.73f, 0.19f, 0.65f));
+        maintenanceModal.SetActive(false);
+
+        // 2. Reusable "Go Premium" Modal (dark-navy #0D2238 & gold #E8B931)
+        goPremiumModal = CreateStretchPanel(safeAreaRoot, "LiveOpsGoPremiumModal", new Color(0f, 0f, 0f, 0.84f));
+        Button premScrim = goPremiumModal.AddComponent<Button>();
+        premScrim.transition = Selectable.Transition.None;
+        premScrim.onClick.AddListener(() =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            goPremiumModal.SetActive(false);
+        });
+
+        GameObject premCard = CreateCard(goPremiumModal.transform, "GoPremiumCard", RoatanVisualAssets.OrientationCardNavy, Vector2.zero, new Vector2(880f, 740f));
+        CreateOutline(premCard.transform, RoatanVisualAssets.OrientationGold);
+
+        GameObject premDisc = CreateCard(premCard.transform, "PremBadgeDisc", new Color(0.24f, 0.18f, 0.04f, 0.98f), new Vector2(0f, 266f), new Vector2(114f, 114f));
+        premDisc.GetComponent<Image>().sprite = RoatanVisualAssets.CircleSprite;
+        CreateIcon(premDisc.transform, "PremLockIco", RoatanVisualAssets.IconLockSprite, RoatanVisualAssets.OrientationGold, Vector2.zero, new Vector2(56f, 56f));
+
+        CreateText(premCard.transform, "PremEyebrow", "ROATÁN DOMINO PREMIUM", 22, FontStyles.Bold, RoatanVisualAssets.OrientationGold, new Vector2(0f, 178f), new Vector2(780f, 36f));
+        goPremiumFeatureTitleLabel = CreateText(premCard.transform, "PremFeatureTitle", "Go Premium", 40, FontStyles.Bold, Color.white, new Vector2(0f, 126f), new Vector2(780f, 56f));
+        goPremiumBodyLabel = CreateText(
+            premCard.transform,
+            "PremBody",
+            "This feature requires Roatán Domino Premium.",
+            25,
+            FontStyles.Normal,
+            new Color(0.86f, 0.93f, 0.97f),
+            new Vector2(0f, 4f),
+            new Vector2(770f, 170f));
+        goPremiumStatusLabel = CreateText(
+            premCard.transform,
+            "PremStatus",
+            "Already upgraded? Tap Refresh Status to sync your entitlements.",
+            21,
+            FontStyles.Italic,
+            RoatanVisualAssets.OrientationGold,
+            new Vector2(0f, -112f),
+            new Vector2(770f, 52f));
+
+        goPremiumRefreshBtn = CreatePillButton(premCard.transform, "BtnPremRefresh", "Refresh Status", RoatanVisualAssets.OrientationGold, new Vector2(0f, -204f), new Vector2(760f, 84f), 30, OnGoPremiumRefreshClicked);
+        TMP_Text prLbl = goPremiumRefreshBtn.GetComponentInChildren<TMP_Text>();
+        if (prLbl != null) prLbl.color = new Color(0.05f, 0.09f, 0.14f, 1f);
+
+        Button premCloseBtn = CreatePillButton(premCard.transform, "BtnPremClose", "Close", RoatanVisualAssets.InactiveSlate, new Vector2(0f, -300f), new Vector2(760f, 74f), 28, () =>
+        {
+            RoatanSoundFX.Instance?.PlayTap();
+            goPremiumModal.SetActive(false);
+        });
+        CreateOutline(premCloseBtn.transform, new Color(0.91f, 0.73f, 0.19f, 0.50f));
+        goPremiumModal.SetActive(false);
+    }
+
+    public void ShowMaintenanceModal(string message)
+    {
+        if (maintenanceModal == null) return;
+        if (maintenanceMessageLabel != null)
+        {
+            maintenanceMessageLabel.text = !string.IsNullOrWhiteSpace(message)
+                ? message
+                : "Roatán Domino is undergoing scheduled maintenance. Please check back shortly.";
+        }
+        if (maintenanceStatusLabel != null)
+        {
+            maintenanceStatusLabel.text = "Offline play remains available while online servers update.";
+            maintenanceStatusLabel.color = new Color(0.76f, 0.90f, 0.96f);
+        }
+        maintenanceModal.transform.SetAsLastSibling();
+        maintenanceModal.SetActive(true);
+    }
+
+    public void ShowGoPremiumModal(string featureTitle, string detailMessage)
+    {
+        if (goPremiumModal == null) return;
+        if (goPremiumFeatureTitleLabel != null)
+        {
+            goPremiumFeatureTitleLabel.text = string.IsNullOrWhiteSpace(featureTitle) ? "Roatán Domino Premium" : featureTitle;
+        }
+        if (goPremiumBodyLabel != null)
+        {
+            goPremiumBodyLabel.text = string.IsNullOrWhiteSpace(detailMessage)
+                ? "This feature requires Roatán Domino Premium."
+                : detailMessage;
+        }
+        if (goPremiumStatusLabel != null)
+        {
+            goPremiumStatusLabel.text = "Already upgraded or granted access? Tap Refresh Status below.";
+            goPremiumStatusLabel.color = RoatanVisualAssets.OrientationGold;
+        }
+        goPremiumModal.transform.SetAsLastSibling();
+        goPremiumModal.SetActive(true);
+    }
+
+    private void OnMaintenanceRefreshClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (remoteConfigManager == null) return;
+        if (maintenanceRefreshBtn != null) maintenanceRefreshBtn.interactable = false;
+        if (maintenanceStatusLabel != null)
+        {
+            maintenanceStatusLabel.text = "Checking live server status...";
+            maintenanceStatusLabel.color = RoatanVisualAssets.OrientationGold;
+        }
+
+        remoteConfigManager.RefreshConfig(force: true, ok =>
+        {
+            if (maintenanceRefreshBtn != null) maintenanceRefreshBtn.interactable = true;
+            if (!ok)
+            {
+                if (maintenanceStatusLabel != null)
+                {
+                    maintenanceStatusLabel.text = "Unable to reach server. Offline play is still ready.";
+                    maintenanceStatusLabel.color = RoatanVisualAssets.SunsetCoral;
+                }
+                return;
+            }
+
+            if (remoteConfigManager.IsMaintenanceActive(out string latestMsg))
+            {
+                if (maintenanceMessageLabel != null) maintenanceMessageLabel.text = latestMsg;
+                if (maintenanceStatusLabel != null)
+                {
+                    maintenanceStatusLabel.text = "Maintenance is still active. Please check back soon.";
+                    maintenanceStatusLabel.color = RoatanVisualAssets.OrientationGold;
+                }
+            }
+            else
+            {
+                maintenanceModal.SetActive(false);
+                OpenOnlineScreen();
+            }
+        });
+    }
+
+    private void OnGoPremiumRefreshClicked()
+    {
+        RoatanSoundFX.Instance?.PlayTap();
+        if (remoteConfigManager == null) return;
+        if (goPremiumRefreshBtn != null) goPremiumRefreshBtn.interactable = false;
+        if (goPremiumStatusLabel != null)
+        {
+            goPremiumStatusLabel.text = "Refreshing LiveOps entitlements from server...";
+            goPremiumStatusLabel.color = RoatanVisualAssets.OrientationGold;
+        }
+
+        remoteConfigManager.RefreshConfig(force: true, ok =>
+        {
+            if (goPremiumRefreshBtn != null) goPremiumRefreshBtn.interactable = true;
+            if (!ok)
+            {
+                if (goPremiumStatusLabel != null)
+                {
+                    goPremiumStatusLabel.text = "Could not reach server. Check connection and try again.";
+                    goPremiumStatusLabel.color = RoatanVisualAssets.SunsetCoral;
+                }
+                return;
+            }
+
+            RefreshLiveOpsUI();
+            if (remoteConfigManager.IsPremium)
+            {
+                if (goPremiumStatusLabel != null)
+                {
+                    goPremiumStatusLabel.text = "Roatán Domino Premium is active! All PRO features unlocked.";
+                    goPremiumStatusLabel.color = new Color(0.40f, 0.95f, 0.65f);
+                }
+                goPremiumModal.SetActive(false);
+            }
+            else
+            {
+                if (goPremiumStatusLabel != null)
+                {
+                    goPremiumStatusLabel.text = "Status synced: Standard account (sign in online to sync account entitlements).";
+                    goPremiumStatusLabel.color = new Color(0.76f, 0.90f, 0.96f);
+                }
+            }
+        });
+    }
+
+    private GameObject CreateGoldProBadge(Transform parent, Vector2 anchoredPos, bool compact = false)
+    {
+        Vector2 size = compact ? new Vector2(90f, 34f) : new Vector2(112f, 40f);
+        GameObject pill = CreateCard(parent, "ProBadge", RoatanVisualAssets.OrientationGold, anchoredPos, size);
+        Image pillImg = pill.GetComponent<Image>();
+        pillImg.raycastTarget = false;
+        CreateOutline(pill.transform, new Color(0.05f, 0.13f, 0.22f, 0.95f));
+        CreateIcon(pill.transform, "ProLock", RoatanVisualAssets.IconLockSprite, new Color(0.05f, 0.13f, 0.22f, 1f), new Vector2(compact ? -24f : -30f, 0f), compact ? new Vector2(18f, 18f) : new Vector2(22f, 22f));
+        TMP_Text txt = CreateText(pill.transform, "ProTxt", "PRO", compact ? 16 : 19, FontStyles.Bold, new Color(0.05f, 0.13f, 0.22f, 1f), new Vector2(compact ? 11f : 13f, 0f), new Vector2(size.x - 24f, size.y - 4f));
+        txt.raycastTarget = false;
+        return pill;
     }
 
     private void OnManualCheckForUpdatesClicked()

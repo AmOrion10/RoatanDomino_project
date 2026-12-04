@@ -81,6 +81,40 @@ public class RoatanAppUpdateService : MonoBehaviour
     public static string DeriveHttpBaseUrlFromServerEndpoint(string rawEndpoint)
     {
         string normalized = RoatanOnlineController.NormalizeDisplayUrl(rawEndpoint);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return string.Empty;
+        }
+
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out Uri parsed))
+        {
+            string lowerScheme = parsed.Scheme.ToLowerInvariant();
+            if (lowerScheme == "ws" || lowerScheme == "wss" || lowerScheme == "http" || lowerScheme == "https")
+            {
+                string httpScheme = (lowerScheme == "wss" || lowerScheme == "https") ? "https" : "http";
+                UriBuilder ub = new UriBuilder(parsed)
+                {
+                    Scheme = httpScheme,
+                    Query = string.Empty,
+                    Fragment = string.Empty
+                };
+
+                if ((httpScheme == "https" && ub.Port == 443) || (httpScheme == "http" && ub.Port == 80))
+                {
+                    ub.Port = -1;
+                }
+
+                string cleanPath = (ub.Path ?? string.Empty).TrimEnd('/');
+                if (cleanPath.EndsWith("/ws", StringComparison.OrdinalIgnoreCase))
+                {
+                    cleanPath = cleanPath.Substring(0, cleanPath.Length - 3).TrimEnd('/');
+                }
+                ub.Path = cleanPath;
+
+                return ub.Uri.ToString().TrimEnd('/');
+            }
+        }
+
         if (normalized.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
         {
             normalized = "https://" + normalized.Substring(6);

@@ -7,6 +7,7 @@ using Application.Interfaces;
 using Application.Interfaces.Managers;
 using Application.Interfaces.Repositories;
 
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.User;
 
 using Infrastructure;
@@ -94,6 +95,8 @@ public class Program
         await SeedReferenceDataIfNeededAsync(app.Services, app.Logger);
 
         app.UseForwardedHeaders();
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
         app.UseWebSockets(new WebSocketOptions
         {
             KeepAliveInterval = TimeSpan.FromSeconds(20)
@@ -305,69 +308,10 @@ public class Program
             }
         });
 
-        app.MapDelete("/auth/account", async (
-            HttpContext context,
-            IUserRepository userRepo,
-            IClientManager cm,
-            ILobbyManager lm,
-            ITokenManager tm,
-            PresenceService presence) =>
-        {
-            long userId = 0;
-            string? userIdParam = context.Request.Query["userId"].FirstOrDefault();
-            string? emailParam = context.Request.Query["email"].FirstOrDefault();
-            string? authHeader = context.Request.Headers.Authorization.FirstOrDefault();
-            string? tokenParam = !string.IsNullOrWhiteSpace(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-                ? authHeader["Bearer ".Length..].Trim()
-                : context.Request.Query["token"].FirstOrDefault();
-
-            if (long.TryParse(userIdParam, out long parsedId) && parsedId > 0)
-            {
-                userId = parsedId;
-            }
-            else if (!string.IsNullOrWhiteSpace(emailParam))
-            {
-                Domain.User? byEmail = await userRepo.GetByEmail(emailParam);
-                if (byEmail is not null) userId = byEmail.Id;
-            }
-
-            if (userId <= 0)
-            {
-                return Results.BadRequest(new { ok = false, error = "Missing valid userId or email." });
-            }
-
-            // If user is currently connected, remove them from any active table and log them out cleanly
-            IClient? activeClient = cm.GetAllLoggedInClients().FirstOrDefault(c => c.User is not null && c.User.Id == userId);
-            if (activeClient is not null)
-            {
-                if (!string.IsNullOrWhiteSpace(tokenParam) &&
-                    Guid.TryParse(tokenParam, out Guid providedToken) &&
-                    tm.GetTokenForClient(activeClient) != providedToken)
-                {
-                    return Results.Unauthorized();
-                }
-
-                Domain.Lobby? activeTable = lm.GetLobbyForClient(activeClient);
-                if (activeTable is not null)
-                {
-                    lm.RemovePlayerFromLobby(activeClient, activeTable.Id);
-                }
-                tm.RemoveTokenForClientIfPresent(activeClient);
-                activeClient.IsLoggedIn = false;
-                activeClient.User = null;
-            }
-
-            bool deleted = await userRepo.DeleteUser(userId);
-            if (!deleted)
-            {
-                return Results.NotFound(new { ok = false, error = "Account not found." });
-            }
-
-            await presence.BroadcastRosterAsync();
-            return Results.Ok(new { ok = true, deletedUserId = userId });
-        });
+        MapDeleteAccountEndpoint(app);
 
         AppVersionEndpoint.MapAppVersionEndpoint(app);
+        LiveOpsEndpoints.MapLiveOpsEndpoints(app);
 
         app.MapGet("/api/leaderboard", async (HttpContext context, LeaderboardService leaderboardService) =>
         {
@@ -405,12 +349,86 @@ public class Program
                 status = "running",
                 ws = "/ws",
                 health = "/health",
+                config = LiveOpsEndpoints.PublicConfigRoute,
                 appVersion = AppVersionEndpoint.Route
             });
         });
 
         app.Logger.LogInformation("DominoServer WebSocket + HTTP host listening on {urls} (maxClients={maxClients})", listenUrls, maxClients);
         await app.RunAsync();
+    }
+
+    public static void MapDeleteAccountEndpoint(IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapDelete("/auth/account", async (
+            HttpContext context,
+            IUserRepository userRepo,
+            IClientManager cm,
+            ILobbyManager lm,
+            ITokenManager tm,
+            PresenceService presence) =>
+        {
+            string? authHeader = context.Request.Headers.Authorization.FirstOrDefault();
+            string? tokenParam = !string.IsNullOrWhiteSpace(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                ? authHeader["Bearer ".Length..].Trim()
+                : context.Request.Query["token"].FirstOrDefault();
+
+            if (string.IsNullOrWhiteSpace(tokenParam) ||
+                !Guid.TryParse(tokenParam, out Guid providedToken) ||
+                providedToken == Guid.Empty)
+            {
+                return Results.Unauthorized();
+            }
+
+            IClient? activeClient = cm.GetAllLoggedInClients()
+                .FirstOrDefault(c => c.User is not null && tm.GetTokenForClient(c) == providedToken);
+
+            if (activeClient?.User is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            string? userIdParam = context.Request.Query["userId"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(userIdParam))
+            {
+                if (!long.TryParse(userIdParam, out long requestedUserId) || requestedUserId != activeClient.User.Id)
+                {
+                    return Results.Unauthorized();
+                }
+            }
+
+            string? emailParam = context.Request.Query["email"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(emailParam) &&
+                !string.Equals(emailParam.Trim(), activeClient.User.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Unauthorized();
+            }
+
+            long userId = activeClient.User.Id;
+            if (activeClient.User.IsGuest || Domain.User.IsGuestId(userId))
+            {
+                return Results.BadRequest(new { ok = false, error = "Guest sessions do not have a saved account to delete." });
+            }
+
+            Domain.Lobby? activeTable = lm.GetLobbyForClient(activeClient);
+            if (activeTable is not null)
+            {
+                lm.RemovePlayerFromLobby(activeClient, activeTable.Id);
+            }
+
+            tm.RemoveTokenForClientIfPresent(activeClient);
+            activeClient.IsLoggedIn = false;
+            activeClient.User = null;
+
+            bool deleted = await userRepo.DeleteUser(userId);
+            if (!deleted)
+            {
+                return Results.NotFound(new { ok = false, error = "Account not found." });
+            }
+
+            await presence.BroadcastRosterAsync();
+            return Results.Ok(new { ok = true, deletedUserId = userId });
+        });
     }
 
     private static readonly string[] OAuthTrimEnvKeys =
@@ -556,7 +574,7 @@ public class Program
         await wsClient.ClosedTask;
     }
 
-    private static async Task SeedReferenceDataIfNeededAsync(IServiceProvider services, ILogger logger)
+    public static async Task SeedReferenceDataIfNeededAsync(IServiceProvider services, ILogger logger)
     {
         const int maxAttempts = 5;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -710,6 +728,32 @@ public class Program
                             )");
                     }
                     catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS Bans (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                user_id BIGINT NOT NULL,
+                                start_time DATETIME NOT NULL,
+                                end_time DATETIME NOT NULL,
+                                reason VARCHAR(512) NULL
+                            )");
+                    }
+                    catch { }
+                    try
+                    {
+                        await db.Database.ExecuteSqlRawAsync(@"
+                            CREATE TABLE IF NOT EXISTS LiveOpsConfigs (
+                                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                                config_version INT NOT NULL DEFAULT 1,
+                                config_json LONGTEXT NOT NULL,
+                                updated_at_utc DATETIME NOT NULL,
+                                updated_by VARCHAR(128) NOT NULL DEFAULT 'system'
+                            )");
+                    }
+                    catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN is_premium TINYINT(1) NOT NULL DEFAULT 0"); } catch { }
+                    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN unlocked_items_json VARCHAR(4096) NOT NULL DEFAULT '[]'"); } catch { }
                 }
 
                 if (!await db.Dominos.AnyAsync())
@@ -725,6 +769,21 @@ public class Program
                     await db.Dominos.AddRangeAsync(tiles);
                     await db.SaveChangesAsync();
                     logger.LogInformation("Seeded {count} standard domino tiles into database.", tiles.Count);
+                }
+
+                if (!await db.LiveOpsConfigs.AnyAsync())
+                {
+                    LiveOpsConfigDto defaultConfig = LiveOpsConfigDto.CreateDefault();
+                    LiveOpsConfigEntity configEntity = new()
+                    {
+                        ConfigVersion = defaultConfig.ConfigVersion,
+                        ConfigJson = LiveOpsConfigService.SerializeConfig(defaultConfig),
+                        UpdatedAtUtc = DateTime.UtcNow,
+                        UpdatedBy = "system"
+                    };
+                    await db.LiveOpsConfigs.AddAsync(configEntity);
+                    await db.SaveChangesAsync();
+                    logger.LogInformation("Seeded default LiveOpsConfig (version={Version}) into database.", configEntity.ConfigVersion);
                 }
 
                 logger.LogInformation("Database schema ready (relational={IsRelational}).", isRelational);

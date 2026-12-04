@@ -50,6 +50,7 @@ public class Client : IClient
     public UserDto User { get; private set; }
     public List<FriendDto> Friends { get; private set; } = new();
     public List<FriendRequestDto> FriendRequests { get; private set; } = new();
+    public Guid SessionToken => userToken;
 
     private Guid userToken;
 

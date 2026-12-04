@@ -60,6 +60,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
     public DbSet<SocialChatMessageEntity> SocialChatMessages { get; set; }
 
+    public DbSet<LiveOpsConfigEntity> LiveOpsConfigs { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<AvatarEntity>(entity =>
@@ -372,6 +374,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.Property(e => e.OnlineMatchesLast7Days).HasDefaultValue(0).HasColumnName("online_matches_last_7_days");
             entity.Property(e => e.LastOnlineMatchUtc).HasColumnName("last_online_match_utc");
             entity.Property(e => e.AbandonedMatches).HasDefaultValue(0).HasColumnName("abandoned_matches");
+            entity.Property(e => e.IsPremium).HasDefaultValue(false).HasColumnName("is_premium");
+            entity.Property(e => e.UnlockedItemsJson).HasDefaultValue("[]").HasColumnName("unlocked_items_json");
             entity.Property(e => e.Birthdate).HasColumnName("birthday");
             entity.Property(e => e.NationalityId).HasColumnName("nationality");
             entity.Property(e => e.RankId).HasColumnName("rank");
@@ -630,6 +634,19 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 .WithMany()
                 .HasForeignKey(e => e.RecipientUserId)
                 .OnDelete(DeleteBehavior.ClientSetNull);
+        });
+
+        modelBuilder.Entity<LiveOpsConfigEntity>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+
+            entity.ToTable("LiveOpsConfigs");
+
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.ConfigVersion).HasDefaultValue(1).HasColumnName("config_version");
+            entity.Property(e => e.ConfigJson).HasColumnName("config_json");
+            entity.Property(e => e.UpdatedAtUtc).HasColumnName("updated_at_utc");
+            entity.Property(e => e.UpdatedBy).HasMaxLength(128).HasDefaultValue("system").HasColumnName("updated_by");
         });
     }
 }

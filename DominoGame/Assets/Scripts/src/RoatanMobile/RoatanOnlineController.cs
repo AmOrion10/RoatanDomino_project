@@ -12,6 +12,7 @@ using DominoCommon.com.domino.common.Scripts.Networking.Dto;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Chat;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Game;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Lobby;
+using DominoCommon.com.domino.common.Scripts.Networking.Dto.LiveOps;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.Teams;
 using DominoCommon.com.domino.common.Scripts.Networking.Dto.User;
 using DominoCommon.com.domino.common.Scripts.Networking.Frame.MessageFrame;
@@ -246,6 +247,17 @@ public class RoatanOnlineController : MonoBehaviour
     private Image hubPlayersTabImg;
     private Image hubLeaderboardTabImg;
     private Image hubTeamsTabImg;
+    private GameObject hubTeamsTabObj;
+    private GameObject hubTeamsProBadgeObj;
+    private GameObject lbTeamsSubTabObj;
+    private GameObject lbTeamsProBadgeObj;
+    private GameObject createTableCardObj;
+    private GameObject createTableProBadgeObj;
+    private GameObject joinCodeProBadgeObj;
+    private GameObject createVerticalStyleBtnObj;
+    private GameObject createVerticalStyleProBadgeObj;
+    private GameObject lobbyVerticalStyleProBadgeObj;
+    private Image onlineHandDockImg;
     private Image hubChatTabImg;
     private Image hubTablesTabIconImg;
     private Image hubPlayersTabIconImg;
@@ -685,11 +697,37 @@ public class RoatanOnlineController : MonoBehaviour
         BuildGuestGateModal(safeRoot);
         RoatanLocalization.LanguageChanged += RefreshLocalizedTexts;
         RoatanGameSettings.SettingsChanged += OnOnlineGameSettingsChanged;
+        RoatanVisualAssets.ThemeApplied += OnOnlineThemeApplied;
+        if (RoatanRemoteConfigManager.Instance != null)
+        {
+            RoatanRemoteConfigManager.Instance.OnConfigUpdated += OnOnlineRemoteConfigUpdated;
+        }
         ServerEndpointChanged += SyncServerEndpointFieldsFromPrefs;
         Application.deepLinkActivated += OnDeepLinkActivated;
         RefreshLocalizedTexts();
         RefreshOnlineSettingsHud();
+        RefreshOnlineLiveOpsGates();
         onlineRoot.SetActive(false);
+    }
+
+    private void OnOnlineThemeApplied(RoatanThemeDefinition theme)
+    {
+        _ = theme;
+        if (onlineHandDockImg != null)
+        {
+            onlineHandDockImg.sprite = RoatanVisualAssets.WoodFrameSprite;
+        }
+        onlineBoardView?.RefreshThemeVisuals();
+        if (onlineGameView != null && onlineGameView.activeSelf)
+        {
+            RebuildOnlineHandUI();
+        }
+    }
+
+    private void OnOnlineRemoteConfigUpdated(PlayerConfigResponseDto response)
+    {
+        _ = response;
+        RefreshOnlineLiveOpsGates();
     }
 
     private void SyncCreateTableDefaultsFromSettings()
@@ -779,6 +817,11 @@ public class RoatanOnlineController : MonoBehaviour
         CancelPendingOAuthFlow();
         RoatanLocalization.LanguageChanged -= RefreshLocalizedTexts;
         RoatanGameSettings.SettingsChanged -= OnOnlineGameSettingsChanged;
+        RoatanVisualAssets.ThemeApplied -= OnOnlineThemeApplied;
+        if (RoatanRemoteConfigManager.Instance != null)
+        {
+            RoatanRemoteConfigManager.Instance.OnConfigUpdated -= OnOnlineRemoteConfigUpdated;
+        }
         ServerEndpointChanged -= SyncServerEndpointFieldsFromPrefs;
         Application.deepLinkActivated -= OnDeepLinkActivated;
         UnsubscribeClient();
@@ -1174,6 +1217,7 @@ public class RoatanOnlineController : MonoBehaviour
             }
 
             SetFeedback(RoatanLocalization.T("server_connected"), RoatanVisualAssets.PalmGreen);
+            RoatanRemoteConfigManager.Instance?.RefreshConfig(force: true);
             if (waitingForConnectToCheckRejoin && pendingSavedSession != null)
             {
                 waitingForConnectToCheckRejoin = false;
@@ -1479,7 +1523,10 @@ public class RoatanOnlineController : MonoBehaviour
 
     public static string GetActiveOrSavedServerEndpoint()
     {
-        if (Networking.Instance != null && !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl))
+        if (Networking.Instance != null &&
+            !Networking.Instance.IsOfflineMode &&
+            Networking.Instance.IsConnected &&
+            !string.IsNullOrWhiteSpace(Networking.Instance.CurrentServerUrl))
         {
             return Networking.Instance.CurrentServerUrl;
         }
@@ -2023,6 +2070,7 @@ public class RoatanOnlineController : MonoBehaviour
         if (directChallengeModal != null) directChallengeModal.SetActive(false);
         if (incomingDirectChallengeModal != null) incomingDirectChallengeModal.SetActive(false);
         if (guestGateModal != null) guestGateModal.SetActive(false);
+        RoatanRemoteConfigManager.Instance?.ClearAuthenticatedSession(refreshNow: true);
         ShowSubView(authView);
     }
 
@@ -2101,7 +2149,20 @@ public class RoatanOnlineController : MonoBehaviour
     private void RequestCreateLobby()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (!CheckOnlineFeatureOrShowPremium(
+                RoatanRemoteConfigManager.FeatureCustomPrivateTables,
+                "Custom Private Tables",
+                "Creating custom online tables requires Roatán Domino Premium."))
+        {
+            return;
+        }
         if (!EnsureConnectedForRequest()) return;
+
+        if (createBoardTableStyle == RoatanTableStyle.Vertical &&
+            !IsOnlineFeatureAccessible(RoatanRemoteConfigManager.FeatureVerticalTableStyle))
+        {
+            createBoardTableStyle = RoatanTableStyle.Horizontal;
+        }
 
         string tableName = string.IsNullOrWhiteSpace(createLobbyNameInput.text)
             ? "Roatan Table"
@@ -2130,6 +2191,14 @@ public class RoatanOnlineController : MonoBehaviour
         if (!EnsureConnectedForRequest() || currentLobby == null) return;
         if (!IsLocalPlayerTableHost() || localReady) return;
         if (currentLobby.RoatanTableStyle == style) return;
+        if (style == RoatanTableStyle.Vertical &&
+            !CheckOnlineFeatureOrShowPremium(
+                RoatanRemoteConfigManager.FeatureVerticalTableStyle,
+                "Vertical Table Style",
+                "Vertical Table Style requires Roatán Domino Premium."))
+        {
+            return;
+        }
 
         RoatanSoundFX.Instance?.PlayTap();
         subscribedClient.AddToSendQueue(MessageFrameBuilder.UpdateLobbySettingsFrame(new LobbySettingsUpdateDto
@@ -2142,6 +2211,13 @@ public class RoatanOnlineController : MonoBehaviour
     private void RequestJoinByCode()
     {
         RoatanSoundFX.Instance?.PlayTap();
+        if (!CheckOnlineFeatureOrShowPremium(
+                RoatanRemoteConfigManager.FeatureCustomPrivateTables,
+                "Custom Private Tables",
+                "Joining private tables by code requires Roatán Domino Premium."))
+        {
+            return;
+        }
         if (!EnsureConnectedForRequest()) return;
         if (string.IsNullOrWhiteSpace(joinCodeInput.text))
         {
@@ -2463,6 +2539,19 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Automatically download & cache social profile photo (Google/Facebook) if we have an AvatarUrl without cached bytes yet
         UserDto user = subscribedClient?.User;
+        if (!isGuest && user != null && user.Id > 0)
+        {
+            string sessionToken = subscribedClient is Client concreteClient && concreteClient.SessionToken != Guid.Empty
+                ? concreteClient.SessionToken.ToString()
+                : string.Empty;
+            RoatanRemoteConfigManager.Instance?.SetAuthenticatedSession(user.Id, sessionToken, refreshNow: true);
+        }
+        else
+        {
+            RoatanRemoteConfigManager.Instance?.ClearAuthenticatedSession(refreshNow: true);
+        }
+        RefreshOnlineLiveOpsGates();
+
         if (!isGuest && user != null && !string.IsNullOrWhiteSpace(user.AvatarUrl) && string.IsNullOrWhiteSpace(user.AvatarBase64))
         {
             StartCoroutine(AdoptSocialPhotoCoroutine(user.AvatarUrl, silent: true));
@@ -2930,16 +3019,35 @@ public class RoatanOnlineController : MonoBehaviour
                 }
                 else
                 {
-                    Button watchBtn = CreatePillButton(row.transform, "BtnSpectateLive", "", RoatanVisualAssets.BrightLagoon, new Vector2(320f, 0f), new Vector2(220f, 86f), 23, () =>
+                    RoatanRemoteConfigManager liveCfg = RoatanRemoteConfigManager.Instance;
+                    bool spectateEnabled = liveCfg == null || liveCfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureSpectateLive);
+                    bool spectateRequiresPremium = false;
+                    bool spectateAccessible = liveCfg == null || liveCfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureSpectateLive, out spectateRequiresPremium);
+
+                    if (spectateEnabled)
                     {
-                        RoatanSoundFX.Instance?.PlayTap();
-                        if (!EnsureConnectedForRequest()) return;
-                        subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = captured.Id }));
-                        SetFeedback($"Joining {captured.Name} as spectator...", RoatanVisualAssets.IslandGold);
-                    });
-                    CreateIcon(watchBtn.transform, "EyeIco", RoatanVisualAssets.IconEyeSprite, Color.white, new Vector2(-76f, 0f), new Vector2(30f, 30f));
-                    TMP_Text watchLbl = CreateText(watchBtn.transform, "WatchTxt", "Watch Live", 24, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(166f, 52f));
-                    watchLbl.raycastTarget = false;
+                        Button watchBtn = CreatePillButton(row.transform, "BtnSpectateLive", "", RoatanVisualAssets.BrightLagoon, new Vector2(320f, 0f), new Vector2(220f, 86f), 23, () =>
+                        {
+                            RoatanSoundFX.Instance?.PlayTap();
+                            if (!CheckOnlineFeatureOrShowPremium(
+                                    RoatanRemoteConfigManager.FeatureSpectateLive,
+                                    "Spectate Live Matches",
+                                    "Live Match Spectating requires Roatán Domino Premium."))
+                            {
+                                return;
+                            }
+                            if (!EnsureConnectedForRequest()) return;
+                            subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = captured.Id }));
+                            SetFeedback($"Joining {captured.Name} as spectator...", RoatanVisualAssets.IslandGold);
+                        });
+                        CreateIcon(watchBtn.transform, "EyeIco", RoatanVisualAssets.IconEyeSprite, Color.white, new Vector2(-76f, 0f), new Vector2(30f, 30f));
+                        TMP_Text watchLbl = CreateText(watchBtn.transform, "WatchTxt", "Watch Live", 24, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(166f, 52f));
+                        watchLbl.raycastTarget = false;
+                        if (!spectateAccessible && spectateRequiresPremium)
+                        {
+                            CreateOnlineGoldProBadge(watchBtn.transform, new Vector2(74f, 32f));
+                        }
+                    }
                 }
             }
             else
@@ -3510,6 +3618,13 @@ public class RoatanOnlineController : MonoBehaviour
                         tracker.ActionButton.onClick.AddListener(() =>
                         {
                             RoatanSoundFX.Instance?.PlayTap();
+                            if (!CheckOnlineFeatureOrShowPremium(
+                                    RoatanRemoteConfigManager.FeatureSpectateLive,
+                                    "Spectate Live Matches",
+                                    "Live Match Spectating requires Roatán Domino Premium."))
+                            {
+                                return;
+                            }
                             if (!EnsureConnectedForRequest()) return;
                             subscribedClient.AddToSendQueue(MessageFrameBuilder.JoinAsSpectatorFrame(new JoinSpectatorDto { GameId = matchId }));
                             SetFeedback($"Joining {matchName} as spectator...", RoatanVisualAssets.IslandGold);
@@ -6478,6 +6593,7 @@ public class RoatanOnlineController : MonoBehaviour
 
         // Compact Create Table Card (Mode Pills, Board Layout Style, Host Timers, Sliders Icon & Private Table Code Row)
         GameObject createCard = CreateCard(hubView.transform, "CreateTableCard", RoatanVisualAssets.DeepNavyCard, new Vector2(0f, 250f), new Vector2(972f, 584f));
+        createTableCardObj = createCard;
         CreateOutline(createCard.transform, new Color(0.95f, 0.74f, 0.24f, 0.80f));
 
         CreateText(createCard.transform, "CreateHdr", "Create Table", 30, FontStyles.Bold, Color.white, new Vector2(-286f, 254f), new Vector2(340f, 44f)).alignment = TextAlignmentOptions.MidlineLeft;
@@ -6561,11 +6677,25 @@ public class RoatanOnlineController : MonoBehaviour
             Button bsb = CreatePillButton(boardStyleRow.transform, $"CreateBoardStyle_{capturedBoardStyle}", boardStyleLabels[i], RoatanVisualAssets.InactiveSlate, new Vector2(boardStyleXs[i], 0f), new Vector2(316f, 42f), 22, () =>
             {
                 RoatanSoundFX.Instance?.PlayTap();
+                if (capturedBoardStyle == RoatanTableStyle.Vertical &&
+                    !CheckOnlineFeatureOrShowPremium(
+                        RoatanRemoteConfigManager.FeatureVerticalTableStyle,
+                        "Vertical Table Style",
+                        "Vertical Table Style requires Roatán Domino Premium."))
+                {
+                    return;
+                }
                 createBoardTableStyle = capturedBoardStyle;
                 RefreshCreateLobbySelections();
             });
             CreateOutline(bsb.transform, new Color(0.95f, 0.74f, 0.24f, 0.55f));
             createBoardTableStyleBtns[capturedBoardStyle] = bsb.GetComponent<Image>();
+            if (capturedBoardStyle == RoatanTableStyle.Vertical)
+            {
+                createVerticalStyleBtnObj = bsb.gameObject;
+                createVerticalStyleProBadgeObj = CreateOnlineGoldProBadge(bsb.transform, new Vector2(114f, 0f));
+                createVerticalStyleProBadgeObj.SetActive(false);
+            }
         }
 
         // Host Turn Timer (5s–60s, 5s steps) + Auto-Skip Timer (0s–30s, 5s steps) Row
@@ -6616,11 +6746,15 @@ public class RoatanOnlineController : MonoBehaviour
         Button createBtn = CreatePillButton(createCard.transform, "BtnCreateTable", "Create Table", RoatanVisualAssets.VibrantGreen, new Vector2(0f, -134f), new Vector2(912f, 68f), 31, RequestCreateLobby);
         CreateOutline(createBtn.transform, new Color(0.95f, 0.74f, 0.24f, 0.70f));
         createLobbyBtnLabel = createBtn.GetComponentInChildren<TMP_Text>();
+        createTableProBadgeObj = CreateOnlineGoldProBadge(createBtn.transform, new Vector2(390f, 0f));
+        createTableProBadgeObj.SetActive(false);
 
         // Private Table Code + Join Code Row integrated at bottom of Create Table Card
         joinCodeInput = CreateInputField(createCard.transform, "JoinCodeInput", "Private Table Code", "", new Vector2(-156f, -218f), new Vector2(598f, 64f));
         Button codeBtn = CreatePillButton(createCard.transform, "BtnJoinCode", "Join Code", RoatanVisualAssets.BrightLagoon, new Vector2(304f, -218f), new Vector2(302f, 64f), 27, RequestJoinByCode);
         joinCodeBtnLabel = codeBtn.GetComponentInChildren<TMP_Text>();
+        joinCodeProBadgeObj = CreateOnlineGoldProBadge(codeBtn.transform, new Vector2(106f, 24f));
+        joinCodeProBadgeObj.SetActive(false);
 
         RefreshCreateLobbySelections();
 
@@ -6638,8 +6772,11 @@ public class RoatanOnlineController : MonoBehaviour
         CreateNavTabButton(listCard.transform, "TabLeaderboard", "Ranks", RoatanVisualAssets.IconTrophySprite, RoatanVisualAssets.InactiveSlate, new Vector2(-64f, tabY), new Vector2(146f, tabH), 20, () => SelectHubBrowserTab(HubBrowserTab.Leaderboard), out hubLeaderboardTabImg, out hubLeaderboardTabIconImg, out hubLeaderboardTabLabel);
 
         Button teamsTabBtn = CreateNavTabButton(listCard.transform, "TabTeams", "Teams", RoatanVisualAssets.IconShieldSprite, RoatanVisualAssets.InactiveSlate, new Vector2(90f, tabY), new Vector2(148f, tabH), 20, () => SelectHubBrowserTab(HubBrowserTab.Teams), out hubTeamsTabImg, out hubTeamsTabIconImg, out hubTeamsTabLabel);
+        hubTeamsTabObj = teamsTabBtn.gameObject;
         hubTeamsPendingBadgeObj = CreateExclamationBadge(teamsTabBtn.transform, "TeamsPendingBadge", RoatanVisualAssets.NotificationGold, new Vector2(1f, 1f), new Vector2(-6f, -4f), 26f);
         hubTeamsPendingBadgeObj.SetActive(false);
+        hubTeamsProBadgeObj = CreateOnlineGoldProBadge(teamsTabBtn.transform, new Vector2(32f, 30f));
+        hubTeamsProBadgeObj.SetActive(false);
 
         Button chatTabBtn = CreateNavTabButton(listCard.transform, "TabSocialChat", "Chat", RoatanVisualAssets.IconChatSprite, RoatanVisualAssets.InactiveSlate, new Vector2(244f, tabY), new Vector2(146f, tabH), 20, () => SelectHubBrowserTab(HubBrowserTab.Chat), out hubChatTabImg, out hubChatTabIconImg, out hubChatTabLabel);
         hubChatBellBadgeObj = CreateChatBellBadge(chatTabBtn.transform, out hubChatBellGlowImg, out hubChatBellIconImg);
@@ -6781,10 +6918,13 @@ public class RoatanOnlineController : MonoBehaviour
             RoatanSoundFX.Instance?.PlayTap();
             SelectLeaderboardSubTab(showTeams: true);
         });
+        lbTeamsSubTabObj = lbTeamsBtn.gameObject;
         CreateIcon(lbTeamsBtn.transform, "LbTIco", RoatanVisualAssets.IconShieldSprite, Color.white, new Vector2(-88f, 0f), new Vector2(28f, 28f));
         lbTeamsSubTabImg = lbTeamsBtn.GetComponent<Image>();
         lbTeamsSubTabLabel = CreateText(lbTeamsBtn.transform, "LbTTxt", "Teams", 26, FontStyles.Bold, Color.white, new Vector2(18f, 0f), new Vector2(200f, 44f));
         lbTeamsSubTabLabel.raycastTarget = false;
+        lbTeamsProBadgeObj = CreateOnlineGoldProBadge(lbTeamsBtn.transform, new Vector2(174f, 0f));
+        lbTeamsProBadgeObj.SetActive(false);
 
         // --- Players Sub-View ---
         lbPlayersSubViewObj = new GameObject("PlayersLeaderboardSubView");
@@ -6943,6 +7083,11 @@ public class RoatanOnlineController : MonoBehaviour
             CreateOutline(lsb.transform, new Color(0.95f, 0.74f, 0.24f, 0.62f));
             lobbyTableStyleBtnRefs[capturedStyle] = lsb;
             lobbyTableStyleBtns[capturedStyle] = lsb.GetComponent<Image>();
+            if (capturedStyle == RoatanTableStyle.Vertical)
+            {
+                lobbyVerticalStyleProBadgeObj = CreateOnlineGoldProBadge(lsb.transform, new Vector2(76f, 20f));
+                lobbyVerticalStyleProBadgeObj.SetActive(false);
+            }
         }
 
         // Full-Width Icon Button: Invite Online Players (Online bots are locked server-side to Relaxed pacing & competitive AI)
@@ -7377,7 +7522,8 @@ public class RoatanOnlineController : MonoBehaviour
         dockRect.pivot = new Vector2(0.5f, 0f);
         dockRect.sizeDelta = new Vector2(0f, 294f);
         dockRect.anchoredPosition = Vector2.zero;
-        handDock.AddComponent<Image>().sprite = RoatanVisualAssets.WoodFrameSprite;
+        onlineHandDockImg = handDock.AddComponent<Image>();
+        onlineHandDockImg.sprite = RoatanVisualAssets.WoodFrameSprite;
 
         GameObject scrollObj = new GameObject("HandScroll");
         scrollObj.transform.SetParent(handDock.transform, false);
@@ -8474,6 +8620,8 @@ public class RoatanOnlineController : MonoBehaviour
                 return "You already host an active table.";
             case ErrorTypes.GuestActionNotAllowed:
                 return GuestIncognitoPromptMessage;
+            case ErrorTypes.AccountBanned:
+                return "This account has been suspended. Please contact support for assistance.";
             default:
                 return fallback;
         }
@@ -8481,6 +8629,15 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void SelectHubBrowserTab(HubBrowserTab tab, bool autoSelectUnreadDm = true)
     {
+        if (tab == HubBrowserTab.Teams &&
+            !CheckOnlineFeatureOrShowPremium(
+                RoatanRemoteConfigManager.FeatureTeamsCrews,
+                "Teams & Crews",
+                "Teams & Crews requires Roatán Domino Premium to create crews, recruit padnas, and enter team challenges."))
+        {
+            return;
+        }
+
         activeHubTab = tab;
         if (hubTablesScrollObj != null) hubTablesScrollObj.SetActive(tab == HubBrowserTab.Tables);
         if (hubPlayersScrollObj != null) hubPlayersScrollObj.SetActive(tab == HubBrowserTab.Players);
@@ -9609,6 +9766,15 @@ public class RoatanOnlineController : MonoBehaviour
 
     private void SelectLeaderboardSubTab(bool showTeams)
     {
+        if (showTeams &&
+            !CheckOnlineFeatureOrShowPremium(
+                RoatanRemoteConfigManager.FeatureTeamsCrews,
+                "Teams & Crews",
+                "Crew Leaderboards & Teams require Roatán Domino Premium."))
+        {
+            return;
+        }
+
         leaderboardShowingTeams = showTeams;
         if (lbPlayersSubViewObj != null) lbPlayersSubViewObj.SetActive(!showTeams);
         if (lbTeamsSubViewObj != null) lbTeamsSubViewObj.SetActive(showTeams);
@@ -11096,6 +11262,94 @@ public class RoatanOnlineController : MonoBehaviour
         }
     }
 
+    private bool IsOnlineFeatureAccessible(string featureKey)
+    {
+        RoatanRemoteConfigManager cfg = RoatanRemoteConfigManager.Instance;
+        return cfg == null || cfg.CanAccessFeature(featureKey, out _);
+    }
+
+    private bool CheckOnlineFeatureOrShowPremium(string featureKey, string fallbackLabel, string defaultMessage)
+    {
+        RoatanRemoteConfigManager cfg = RoatanRemoteConfigManager.Instance;
+        if (cfg == null) return true;
+        if (cfg.CanAccessFeature(featureKey, out bool requiresPremium))
+        {
+            return true;
+        }
+
+        if (requiresPremium)
+        {
+            string label = cfg.GetFeatureLabel(featureKey, fallbackLabel);
+            RoatanMobileApp.Instance?.ShowGoPremiumModal(label, defaultMessage);
+        }
+        return false;
+    }
+
+    private void RefreshOnlineLiveOpsGates()
+    {
+        RoatanRemoteConfigManager cfg = RoatanRemoteConfigManager.Instance;
+
+        // 1. Teams & Crews
+        bool teamsEnabled = cfg == null || cfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureTeamsCrews);
+        bool teamsRequiresPremium = false;
+        bool teamsAccessible = cfg == null || cfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureTeamsCrews, out teamsRequiresPremium);
+
+        if (hubTeamsTabObj != null) hubTeamsTabObj.SetActive(teamsEnabled);
+        if (hubTeamsProBadgeObj != null) hubTeamsProBadgeObj.SetActive(teamsEnabled && !teamsAccessible && teamsRequiresPremium);
+        if (lbTeamsSubTabObj != null) lbTeamsSubTabObj.SetActive(teamsEnabled);
+        if (lbTeamsProBadgeObj != null) lbTeamsProBadgeObj.SetActive(teamsEnabled && !teamsAccessible && teamsRequiresPremium);
+        if ((!teamsEnabled || !teamsAccessible) && activeHubTab == HubBrowserTab.Teams)
+        {
+            SelectHubBrowserTab(HubBrowserTab.Tables);
+        }
+        if ((!teamsEnabled || !teamsAccessible) && leaderboardShowingTeams)
+        {
+            SelectLeaderboardSubTab(showTeams: false);
+        }
+
+        // 2. Custom Private Tables
+        bool customTablesEnabled = cfg == null || cfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureCustomPrivateTables);
+        bool customTablesRequiresPremium = false;
+        bool customTablesAccessible = cfg == null || cfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureCustomPrivateTables, out customTablesRequiresPremium);
+
+        if (createTableCardObj != null) createTableCardObj.SetActive(customTablesEnabled);
+        bool showCustomPro = customTablesEnabled && !customTablesAccessible && customTablesRequiresPremium;
+        if (createTableProBadgeObj != null) createTableProBadgeObj.SetActive(showCustomPro);
+        if (joinCodeProBadgeObj != null) joinCodeProBadgeObj.SetActive(showCustomPro);
+
+        // 3. Vertical Table Style (Create Table & Lobby)
+        bool verticalEnabled = cfg == null || cfg.IsFeatureEnabled(RoatanRemoteConfigManager.FeatureVerticalTableStyle);
+        bool verticalRequiresPremium = false;
+        bool verticalAccessible = cfg == null || cfg.CanAccessFeature(RoatanRemoteConfigManager.FeatureVerticalTableStyle, out verticalRequiresPremium);
+        bool showVerticalPro = verticalEnabled && !verticalAccessible && verticalRequiresPremium;
+
+        if (createVerticalStyleBtnObj != null) createVerticalStyleBtnObj.SetActive(verticalEnabled);
+        if (createVerticalStyleProBadgeObj != null) createVerticalStyleProBadgeObj.SetActive(showVerticalPro);
+        if (lobbyTableStyleBtnRefs.TryGetValue(RoatanTableStyle.Vertical, out Button lobbyVertBtn) && lobbyVertBtn != null)
+        {
+            lobbyVertBtn.gameObject.SetActive(verticalEnabled);
+        }
+        if (lobbyVerticalStyleProBadgeObj != null) lobbyVerticalStyleProBadgeObj.SetActive(showVerticalPro);
+
+        if ((!verticalEnabled || !verticalAccessible) && createBoardTableStyle == RoatanTableStyle.Vertical)
+        {
+            createBoardTableStyle = RoatanTableStyle.Horizontal;
+            RefreshCreateLobbySelections();
+        }
+    }
+
+    private GameObject CreateOnlineGoldProBadge(Transform parent, Vector2 anchoredPos)
+    {
+        GameObject pill = CreateCard(parent, "OnlineProBadge", RoatanVisualAssets.OrientationGold, anchoredPos, new Vector2(82f, 30f));
+        Image pillImg = pill.GetComponent<Image>();
+        pillImg.raycastTarget = false;
+        CreateOutline(pill.transform, new Color(0.05f, 0.13f, 0.22f, 0.95f));
+        CreateIcon(pill.transform, "ProLock", RoatanVisualAssets.IconLockSprite, new Color(0.05f, 0.13f, 0.22f, 1f), new Vector2(-21f, 0f), new Vector2(16f, 16f));
+        TMP_Text txt = CreateText(pill.transform, "ProTxt", "PRO", 15, FontStyles.Bold, new Color(0.05f, 0.13f, 0.22f, 1f), new Vector2(10f, 0f), new Vector2(56f, 26f));
+        txt.raycastTarget = false;
+        return pill;
+    }
+
     private static string FormatLobbyRulesBadge(
         MatchFormat? format,
         TableStyle? style,
@@ -11638,6 +11892,10 @@ public class RoatanOnlineController : MonoBehaviour
         }
 
         PlayerPrefs.Save();
+        if (Networking.Instance != null && !string.IsNullOrWhiteSpace(displayUrl))
+        {
+            Networking.Instance.SetConfiguredServerUrl(displayUrl);
+        }
         ServerEndpointChanged?.Invoke();
     }
 
